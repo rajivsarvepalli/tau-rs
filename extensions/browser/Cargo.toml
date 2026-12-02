@@ -1,0 +1,24 @@
+[package]
+name = "tau-ext-browser"
+description = "Tau extension: read, screenshot and inspect live web pages through a real headless browser over the Chrome DevTools Protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+tau-ai = { path = "../../crates/tau-ai" }
+chromiumoxide = { version = "0.9", default-features = false, features = ["bytes"] }
+serde_json = { workspace = true }
+futures-util = { workspace = true }
+base64 = "0.22"
+url = "2"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+
+[lints]
+workspace = true

@@ -34,10 +34,12 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Six small extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Seven extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured
-answer, and a gate that holds back shell commands that are hard to undo. Each is one short
-file with its tests.
+answer, a gate that holds back shell commands that are hard to undo, and
+[browser](../../extensions/browser/src/lib.rs), which reads a live web page through a real
+headless Chrome. The first six are one short file each with their tests; the browser one is
+larger and depends on a crate and a browser you install.
 
 ## Writing one
 
