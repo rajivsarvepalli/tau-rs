@@ -846,7 +846,7 @@ the session — a session locks only while it writes — and the code says so ra
 stronger claim. What it does guarantee is that no append can land on a name that has just been taken
 away.
 
-### 12. A 64 KB listing and a 64 KB pipe: a test that failed only when the machine was busy
+### 25. A 64 KB listing and a 64 KB pipe: a test that failed only when the machine was busy
 
 `a_reader_that_goes_away_ends_a_listing_quietly` is about `tau models --all | head -1`: the reader
 closes the pipe, the writes after that fail, and the program dies of `SIGPIPE` with status 141 and
@@ -874,7 +874,7 @@ done. All three are an assertion about a *race* where the race was never forced.
 them out: make the timing part of the test's preconditions, and let the precondition fail by name
 when it stops holding.
 
-### 25. Telling the model which repository it is in, and only what can be known
+### 26. Telling the model which repository it is in, and only what can be known
 
 The four built-in tools read, write, edit and run. None of them is told about Git. A model starting
 a session in a repository knows the working directory and nothing else: not the branch, not whether
@@ -937,7 +937,7 @@ word until I typed it to myself expecting a diff: a word that is not one of the 
 name, and the question a name answers is the diff. A command that makes you read its usage line
 before you can ask it a simple thing is a command you stop using.
 
-### 26. A gate that reads the conversation
+### 27. A gate that reads the conversation
 
 `extensions/seen-before-write` holds back a `write` whose file nobody in the conversation has been
 shown. It is the first extension here whose answer is not in itself: the gate walks
@@ -970,7 +970,7 @@ Two ways out are in the design rather than added to it: an empty file is nothing
 missing one is what `write` is for. A person who finds the guard wrong about their file system has
 `tau uninstall tau-ext-seen-before-write`, which is the same way out of `permission-gate`.
 
-### 27. A gate for the files whose names say what they hold
+### 28. A gate for the files whose names say what they hold
 
 `extensions/keep-secrets` stops the model from reading `.env`, `~/.ssh/id_ed25519`,
 `credentials.json` and their like into the conversation, on the argument that a file whose *name*
@@ -1006,7 +1006,7 @@ to run, and the second spelling is the one the refusal message recommends. A pro
 `sessions/` folder of its own is not guarded; only Tau's `.tau/sessions` is, because that is where
 the whole saved conversations of every project live, including the one being read.
 
-### 28. The tab title, which was already set
+### 29. The tab title, which was already set
 
 [The list of differences](../docs/upstream.md) said this version set the terminal's tab title and
 did not move it, where the Python version animates it while a run is going. It was wrong in both
@@ -1038,7 +1038,7 @@ The list of differences moved from "Not here" to "The same", and the interface g
 tab shows, which it had never done — the page described the sidebar, the meters and the keys, and not
 the one string visible when the window was not.
 
-### 29. A formatter that tells the model it formatted
+### 30. A formatter that tells the model it formatted
 
 `extensions/format-on-write` is a hook on the far side of a tool call: after `write` or `edit` puts a
 file down, it runs the project's formatter over it, compares the bytes, and adds a line to the result
@@ -1069,7 +1069,7 @@ A test asserts the whole of the real path — the shipped entry point, a Rust fi
 and says plainly which way it went, so that a machine without `rustfmt` on the path reports that fact
 instead of reporting a failure of an extension it never got to run.
 
-### 30. A pin, not a sandbox
+### 31. A pin, not a sandbox
 
 `extensions/hands-off` refuses `write` and `edit` on paths a project pins in `.tau/pins` or a person
 gives to `/pin`. It is the second file-name gate here after `keep-secrets`, and building a second one
