@@ -238,17 +238,11 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-<<<<<<< HEAD
-  [the guide](guides/extensions.md) shows how. The Python version's six examples are all here,
-  and so are six this version has that it does not: browser, memory, search, checkpoints,
-  background, and plan-mode.
-  `/undo`, which puts a file back the way it was before the model changed it, is not in the
-  Python version in any form.
-=======
-  [the guide](guides/extensions.md) shows how. Six of the nine examples here are the Python
-  version's own six, rewritten; the others are things this version's examples do that it has
-  no equivalent for.
->>>>>>> 539d902 (README and upstream.md: the examples are nine, and six of them are the same six)
+  [the guide](guides/extensions.md) shows how. Six of the seventeen examples here are the Python
+  version's own six, rewritten; the others are things this version's examples do that it has no
+  equivalent for: search, checkpoints, background, plan-mode, recall, tasks, budget, changes, and
+  git-context. `/undo`, which puts a file back the way it was before the model changed it, is not in
+  the Python version in any form.
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.
 - A tool that draws its own call and result (`render_call`, `render_result`). The interface
