@@ -1,6 +1,10 @@
-#![allow(clippy::unwrap_used)]
 //! The extension end to end: a session opened in a repository is told about it, and a session
 //! opened anywhere else is not.
+//
+// These tests set up real repositories, which is a great deal of `unwrap` before the thing being
+// asserted on. The house style for a file under `tests/` is to allow it there: clippy's
+// allow-unwrap-in-tests covers `#[cfg(test)]` code, not a separate test target.
+#![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
 
