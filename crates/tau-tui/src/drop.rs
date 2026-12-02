@@ -10,6 +10,14 @@ use std::path::Path;
 /// The words of a line as a shell would cut it: quotes group, and outside Windows a
 /// backslash takes the next character as it is. `None` when a quote is never closed.
 pub fn shell_words(text: &str) -> Option<Vec<String>> {
+    words(text, !cfg!(windows))
+}
+
+/// The same, with the question the platform answers put as an argument: does a backslash stand for an
+/// escape outside quotes, and inside them for another backslash? A parameter as well as a `cfg!` so
+/// that either platform's pair of rules can be checked on the machine that is not it — which is how
+/// the mismatch between [`quoted`] and this was found at all.
+fn words(text: &str, backslash_escapes: bool) -> Option<Vec<String>> {
     let (mut words, mut word, mut started) = (Vec::new(), String::new(), false);
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -28,15 +36,16 @@ pub fn shell_words(text: &str) -> Option<Vec<String>> {
                 loop {
                     match chars.next()? {
                         '"' => break,
-                        // Inside double quotes a backslash only escapes a quote or itself, and only
-                        // where a backslash escapes anything at all. On Windows it does not: a path
-                        // is made of them, and `C:\work` in a paste means one separator.
-                        '\\' if !cfg!(windows) && chars.peek().is_some_and(|next| matches!(next, '"' | '\\')) => word.extend(chars.next()),
+                        // A backslash escapes a quote everywhere, and itself only where a backslash
+                        // is an escape character to begin with. On Windows it is not one: a path is
+                        // made of them, and `C:\work` in a paste means one separator, so leaving the
+                        // doubling there in place would eat a path's own spelling.
+                        '\\' if chars.peek().is_some_and(|next| *next == '"' || (*next == '\\' && backslash_escapes)) => word.extend(chars.next()),
                         inner => word.push(inner),
                     }
                 }
             }
-            '\\' if !cfg!(windows) => {
+            '\\' if backslash_escapes => {
                 started = true;
                 word.extend(chars.next());
             }
@@ -144,15 +153,24 @@ mod tests {
 
     #[test]
     fn a_written_path_reads_back_as_the_path_it_was_written_from() {
-        // The two halves of this file have to agree, or a dropped file arrives in the prompt as a
-        // path that names nothing. Both spellings are asserted on every platform: a Unix path has no
-        // backslash to double and a Windows one has little else, so either alone can only show half
-        // the rule, and the half it hides is the half that broke the Windows run.
-        for path in ["/work/my shot.png", "C:\\work\\my shot.png", "weird \"name\".md"] {
-            let written = written(path);
-            let words = shell_words(&written).unwrap_or_else(|| panic!("{path} written as {written} does not read back"));
-            assert_eq!(words, [path.to_owned()], "{path} went out as {written} and came back as {words:?}");
+        // Writer and reader are the two halves of one rule and must agree, or a dropped file arrives
+        // in the prompt as a path that names nothing. Both platforms' pairs are asked on whichever
+        // machine this runs, because the mismatch that reached a Windows runner was invisible from
+        // the one that wrote it: a Unix path has no backslash to get wrong.
+        for (path, escapes) in [
+            ("/work/my shot.png", true),
+            ("/work/my shot.png", false),
+            (r#"C:\work\my shot.png"#, true),
+            (r#"C:\work\my shot.png"#, false),
+            ("weird \"name\".md", true),
+            ("weird \"name\".md", false),
+        ] {
+            let written = quoted(path, escapes);
+            let words = words(&written, escapes).unwrap_or_else(|| panic!("{path} written as {written} does not read back"));
+            assert_eq!(words, [path.to_owned()], "{path} (escaping: {escapes}) went out as {written} and came back as {words:?}");
         }
+        // And the host picks the pair it should.
+        assert_eq!(written(r#"C:\work\my shot.png"#), quoted(r#"C:\work\my shot.png"#, !cfg!(windows)));
     }
 
     #[test]

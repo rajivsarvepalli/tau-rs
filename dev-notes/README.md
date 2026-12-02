@@ -383,6 +383,30 @@ the narrower thing: a diversion, not a firewall. Nothing intercepts a client tha
 environment, and a test that opened a raw socket to an address would sail past this. The claim kept
 to is the one that covers every request the suite can make.
 
+**The sixth Windows round found the guard itself lying, and a path written two ways.**
+
+The CI step that proves the suite reaches nothing pointed every proxy variable at a dead port and
+asked `curl` whether an external request still worked, failing the job if it did. On Windows the
+runner answered `curl` through its own system proxy: the request succeeded, the check went the other
+way, and the step printed that the network was out of reach while a client on the machine disagreed.
+It asks `tau_ai::http::client` now — the builder every provider request here goes through, built with
+`system-proxy`, so it is the client whose agreement matters — in a test that is `#[ignore]`d because
+it asserts a request *fails* and is therefore untrue on any ordinary machine. Both directions were run
+before this was believed: open network, "was reached (status 200 OK)"; guarded, "refused as it must
+be". A guard that has only ever been seen in the state it hopes for has not been tested.
+
+The other one was a dropped file. `written` escaped backslashes inside the quotes it adds, which is
+right for a POSIX shell and wrong on the one platform whose paths are made of them: dropping
+`C:\work\my shot.png` put `C:\\work\\my shot.png` in the prompt, a path no Windows shell means.
+`shell_words` had it right already and declined to treat a backslash as an escape there, so the two
+halves of one file disagreed about what a backslash is, and the interface test for a dropped file was
+the seam that showed it.
+
+Both are parameterized now — `quoted(path, backslash_escapes)`, `words(text, backslash_escapes)` — the
+`cfg!` kept only to choose the argument. That is what lets a macOS machine assert the Windows pair,
+which matters here because the mismatch was written on macOS, agreed with its own test on macOS, and
+was wrong only where it could be seen. The round-trip test asks both pairs on whichever host runs it.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -401,6 +425,8 @@ These were made during the build without asking. Each can be made the other way.
 | Without a terminal, a prompt is answered in print mode. | Refusing to start without `-p`, as the Python version does. |
 | The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | A hook of an extension that fails blocks what it was handling. | Letting it pass. |
+| The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
+| Platform-dependent quoting is a parameter, with `cfg!` only choosing what to pass. | A `cfg!` branch, which can only ever be tested on the machine it is not. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |
