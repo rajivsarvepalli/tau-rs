@@ -50,7 +50,8 @@ struct Fixture {
 
 fn fixture(turns: impl IntoIterator<Item = FakeTurn>) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    // The plain spelling, which is what a session records as its directory.
+    let base = crate::fsutil::plain_path(&root.path().canonicalize().unwrap());
     let cwd = base.join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     let paths = TauPaths::new(base.join("home/.tau"), base.join("home/.agents"));
@@ -1316,6 +1317,13 @@ async fn an_extension_brings_a_provider_with_its_own_models_and_its_own_code() {
     assert!(session.model_choices().iter().any(|choice| choice.provider == "house" && choice.model == "house-model" && choice.usable));
 }
 
+/// Whether a word can be a file name here. `/help` answers to `?` as well, and `?.md` is a name
+/// Windows refuses. Nothing else a built-in command answers to is punctuation, so on the
+/// platforms that take `?` this is true of every name.
+fn usable_as_a_file_name(name: &str) -> bool {
+    !cfg!(windows) || !name.contains(['?', '<', '>', ':', '"', '|', '*', '?'])
+}
+
 #[tokio::test]
 async fn a_prompt_template_cannot_take_the_name_of_any_built_in_command() {
     let fixture = fixture([]);
@@ -1325,13 +1333,19 @@ async fn a_prompt_template_cannot_take_the_name_of_any_built_in_command() {
     let reserved = crate::commands::reserved_command_names();
     assert!(reserved.len() > 25 && reserved.contains(&"model") && reserved.contains(&"think"), "{reserved:?}");
     for name in reserved.iter().copied().chain(["review"]) {
+        // `/help` answers to `?` as well, and `?.md` is a name Windows refuses. A name this file
+        // system cannot hold is not a name a template could ever have, so it is left out rather
+        // than worked around: the rule under test is about the command names.
+        if !usable_as_a_file_name(name) {
+            continue;
+        }
         std::fs::write(prompts.join(format!("{name}.md")), "Do the thing.").unwrap();
     }
     let session = fixture.open().await;
     let loaded: Vec<String> = session.prompt_templates().into_iter().map(|template| template.name).collect();
     assert_eq!(loaded, ["review"]);
     let said: Vec<String> = session.diagnostics().iter().map(|diagnostic| diagnostic.format()).collect();
-    for name in reserved {
+    for name in reserved.iter().copied().filter(|name| usable_as_a_file_name(name)) {
         let expected = format!("the name is taken by the built-in /{name} command; template ignored");
         assert!(said.iter().any(|line| line.contains(&expected)), "nothing was said about {name}.md");
     }
@@ -1871,7 +1885,7 @@ async fn what_was_decided_for_one_project_does_not_go_with_a_session_of_another(
     ask(&session, "hello").await;
     let started_in = session.session_id();
     let resumed = session.switch_to(SessionTarget::Resume(elsewhere.clone())).await.unwrap();
-    assert_eq!(resumed.cwd(), other.canonicalize().unwrap());
+    assert_eq!(resumed.cwd(), crate::fsutil::plain_path(&other.canonicalize().unwrap()));
     assert!(!loads_project_files(&resumed), "the approval was for the project Tau was started in");
     // Coming back, the approval for this project still stands: it was for the run.
     let back = resumed.switch_to(SessionTarget::Resume(started_in.clone())).await.unwrap();

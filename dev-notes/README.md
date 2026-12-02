@@ -246,6 +246,182 @@ and gives shutdown handlers one shared deadline. A title request returns a candi
 it can time out during compaction, and cannot save a name while the run that asked for it
 is still able to fail. Recovery uses the current turn and call order, even with reused IDs.
 
+### 11. Continuous integration
+
+Everything above was built and checked on one machine, running macOS. [The list of
+differences](../docs/upstream.md) said it plainly: "This version has been built and run on
+macOS only. The code has paths for Linux and for Windows, and nobody has run them."
+
+`.github/workflows/ci.yml` runs the three documented checks on Linux, macOS and Windows on
+every push and pull request, with clippy's warnings made errors, and the ignored `tau
+install` test on a merge to `main`. Nothing in it contacts a model: the suite is scripted
+from end to end, so a run needs no key and no network.
+
+The first run found what that sentence had predicted. On Windows **no file lock could be taken
+at all**, and so no session could be written: `File::lock` and `File::lock_shared` go to
+`LockFileEx`, which asks the handle for write access and for read access respectively, and Tau
+opened every lock file for appending alone. Eight tests in `tau-agent`'s session storage failed
+with `Access is denied (os 5)` -- the storage tests, and with them every saved session, every
+credential, every remembered state. Lock files are now opened for reading and writing
+(`crates/tau-agent/src/session/storage.rs`, `crates/tau-coding/src/fsutil.rs`), and the session
+file for writing beside appending, so that the rollback of a failed write can truncate it back
+to where it started. None of this shows on Unix, where `flock` never looks at how the handle was
+opened; `a_lock_file_takes_both_an_exclusive_and_a_shared_lock` says what the access is for.
+
+Two runs of `tau install` found two more things of the same kind, both about a path being a
+different thing in different places.
+
+`Path::canonicalize` answers on Windows with a *verbatim* path (`\\?\C:\...`), which is for the
+Win32 file system alone: `git` refuses to make a directory whose name begins with the prefix, so
+no Git source could be installed there, and the generated host manifest was full of paths no
+other program wanted. `fsutil::plain_path` takes the prefix off when what is left still means the
+same thing and keeps it where the old length limit, or a final dot the file system would hide,
+needs it. The first version of that helper did nothing at all, because the prefix was written with
+the wrong count of backslashes inside a raw string -- and its own test agreed with it, because it
+was written against the same wrong literals. The Windows run repeating the same message as before
+the fix is what showed it. The manifest now writes `/` between the parts of a path, which Cargo
+reads on every platform and a person can read without counting backslashes.
+
+And a clone folder is a path, not only a name: `~/.tau/extensions/src/<the whole source, written
+with `%` and hex for everything a file system dislikes>`, with `.git/objects/pack/pack-<40
+hex>.keep` git makes inside it. On a CI runner that is past the 260 characters git for Windows
+works to by default, with nothing else on the machine being long -- `Filename too long`, and
+`git clone failed` saying nothing else, because a git run that was not shown to the terminal
+discarded its stderr. So: `git` is called with `core.longpaths=true` (its own answer to its own
+limit, ignored on Unix), `LONGEST_CLONE_NAME` is 110 rather than 150 because a name has to be
+measured against the path it is the first part of, and a git that was not shown now has what it
+said taken back and put into the error message.
+
+Four more failures came from the next Windows run, and it is worth saying which of them were
+the program's and which were the tests'.
+
+**The program's: line endings.** The catalog is held to a digest of its own bytes, taken from the
+Python version's file. On Windows a checkout rewrites newlines as CRLF, the bytes change without
+anyone changing anything, and the test reports that the data differs from the reference. The fix is
+`.gitattributes`, not a looser test: the files whose bytes are the point -- the catalog, the
+fixtures, the docs the references are compared against -- are stored with `\n` and checked out that
+way, everywhere. Rust writes `\n` wherever it runs, so nothing in the program was ever served by
+the other spelling.
+
+**The tests'.** `destination_for` was checked against `/tmp`, which is a directory on the two
+platforms where the test had been run and a plain word on the third; it uses a temporary directory
+now. A trust test wrote its JSON by hand around `path.display()`, which produces `C:\Users\...`,
+and backslashes in a JSON string are escapes -- so the file it "read from the Python version" was
+not JSON at all, and the test passed only where a path has no backslash in it. The project
+directory names are compared against digests read from the Python version *on POSIX paths*, so the
+numbers stay where they were read and the rule they illustrate -- a slug of the parts and six hex
+characters -- is checked on every platform. And a template test wrote one file per reserved command
+name, including `?`, which is an alias of `/help` and not a name Windows allows.
+
+**The bash tool's timeout test** asserted that a killed command reports no exit code and that a
+backgrounded child was killed with its group. Both are true on Unix, where the group is killed; on
+Windows there are no process groups, the shell itself is stopped and answers with a code. The
+assertions are behind `cfg(unix)` now, and [the tools reference](../docs/reference/tools.md) says
+what Windows does instead of leaving the reader to find out.
+
+The last Windows failure was the trust test again, and this time it was not the test. A canonicalized
+Windows path is written `\\?\\C:\\work\\project`. That is a Win32 spelling, and `canonicalize` answers with
+it here. The trust file is *shared* with the Python version, which writes `C:\\work\\project`. So a
+decision saved by this version named a directory the other version has never heard of, and a
+decision saved there was never found here — the two were silently keeping two sets of rules, one
+per spelling. It took a Windows runner to see, because on Unix a path has one spelling and the test
+cannot tell whether the code is comparing names or places.
+
+`TrustStore` now keeps paths in the plain spelling on both sides — read, written, and looked up —
+and the same change went into where a session records its working directory, which is the other
+place a resolved path is written down rather than used. The rule is short: **canonicalize to find
+a thing, and drop the prefix before keeping its name.** `fsutil::plain_path` already existed for
+exactly that reason (`git` could not make a folder named `\\?\\...`), and this was the same bug in a
+second file with a second reader.
+
+A Linux run found a fifth thing, and it is a pattern worth naming: four interface tests waited with
+`settle()` and then asserted what they expected to see. `settle()` stops as soon as nothing is in
+flight -- and a bookmark confirmation, a branch summary, and the end of an interrupted run are not
+"in flight" in the sense it means, so on a busy machine it stopped first and the assertion failed.
+They wait for the thing itself now (`until`), which is what the testing page says to do and what
+these four had not been told.
+
+Two more came from the next Windows runs, and they are the same bug wearing two faces: **a directory was
+recorded in whichever spelling the code that touched it last had.**
+
+A session resumed from a file, or from the Python version's index, resolves the directory it was
+started in. Left as `canonicalize` answers it, that becomes the session's working directory in the
+verbatim spelling — and a working directory is not merely shown, it is *matched*: against the saved
+trust decision for the project, and against the project folder whose `AGENTS.md` is loaded. So a
+resumed session sat in the same files as its own project and belonged to no project: no decision
+matched, the question was asked a second time, the instructions were not read. The tests that caught
+it are exactly those three symptoms (`loads_project_files(&fork)`, "the question was put once"),
+which is what makes them worth having.
+
+The other face is in `trust.json` itself. Its entries are sorted by the path *as text*, because that
+is the order the Python version writes them in and the file is shared. A fixture that says
+`base.join("work/project")` gets a path whose text mixes separators — and `/` is a lower byte than
+`\`, so `work/project` sorts *before* `work\a-new-one`, where the same directory named natively
+sorts after it. The order in a shared file is part of the shared format, so a hand-written slash in a
+test fixture was changing the order the assertions compare. Both fixtures join part by part now, with
+a note about why the spelling is the point.
+
+The last Windows failure was neither the program's nor a test's. It was **the CI's own proof of
+isolation**, and it failed by passing. The test step points `HTTP_PROXY`, `HTTPS_PROXY` and
+`ALL_PROXY` at a port where nothing listens, and used to begin by asking `curl` whether an external
+request still worked, failing the job if it did. On Windows that check went the wrong way: the runner
+answered `curl` through its own system proxy, the request succeeded, and the step reported that the
+network was out of reach while a client on the machine disagreed. Had the guard agreed with itself the
+job would have been green and the claim in its comment would have been false — which is the case the
+check was written to catch, arriving as a failure of the check rather than of a test.
+
+It asks `tau_ai::http::client` now, the builder every provider request in this repository goes
+through, in a test that is `#[ignore]`d because it asserts that a request *fails* and is therefore
+untrue on any ordinary machine. `reqwest` is built here with `system-proxy`, so the client and `curl`
+can disagree about the same environment, and the client is the one whose agreement matters. The two
+directions were both run before this was believed: with the network open the probe fails with
+"was reached (status 200 OK)", and with the proxy variables set it passes. A guard that has only ever
+been run in the state it hopes for has not been tested.
+
+What it proves is narrower than the first version's comment claimed, and the documentation now says
+the narrower thing: a diversion, not a firewall. Nothing intercepts a client that ignores the proxy
+environment, and a test that opened a raw socket to an address would sail past this. The claim kept
+to is the one that covers every request the suite can make.
+
+**The sixth Windows round found the guard itself lying, and a path written two ways.**
+
+The CI step that proves the suite reaches nothing pointed every proxy variable at a dead port and
+asked `curl` whether an external request still worked, failing the job if it did. On Windows the
+runner answered `curl` through its own system proxy: the request succeeded, the check went the other
+way, and the step printed that the network was out of reach while a client on the machine disagreed.
+It asks `tau_ai::http::client` now — the builder every provider request here goes through, built with
+`system-proxy`, so it is the client whose agreement matters — in a test that is `#[ignore]`d because
+it asserts a request *fails* and is therefore untrue on any ordinary machine. Both directions were run
+before this was believed: open network, "was reached (status 200 OK)"; guarded, "refused as it must
+be". A guard that has only ever been seen in the state it hopes for has not been tested.
+
+The other one was a dropped file. `written` escaped backslashes inside the quotes it adds, which is
+right for a POSIX shell and wrong on the one platform whose paths are made of them: dropping
+`C:\work\my shot.png` put `C:\\work\\my shot.png` in the prompt, a path no Windows shell means.
+`shell_words` had it right already and declined to treat a backslash as an escape there, so the two
+halves of one file disagreed about what a backslash is, and the interface test for a dropped file was
+the seam that showed it.
+
+Both are parameterized now — `quoted(path, backslash_escapes)`, `words(text, backslash_escapes)` — the
+`cfg!` kept only to choose the argument. That is what lets a macOS machine assert the Windows pair,
+which matters here because the mismatch was written on macOS, agreed with its own test on macOS, and
+was wrong only where it could be seen. The round-trip test asks both pairs on whichever host runs it.
+
+A third Windows failure was not a bug in the code at all, and is worth keeping because it changed what
+the test claims. `a_panic_that_ends_the_process_gives_the_terminal_back_first` watches a child process
+that panics twice — the second time from a destructor, while the first panic is still unwinding — and
+asserted that the child exits with the code its own panic hook chose, after printing the line that gives
+the terminal back. On Unix it does. On Windows the child came back with `0xC0000409` and **nothing on
+stderr**: Rust ends a panic-in-unwinding there by aborting the process outright, and a hook is not
+reached, so neither the exit code nor the ordering the test was built to check can be observed.
+
+The test now says that, in both directions. It asserts the abort status on Windows, and it asserts that
+the hook's own line is *absent* — so the day a Rust release changes this and the hook does run, the test
+fails and the claim in these files goes out of date loudly instead of quietly. And the gap it documents
+is real rather than rhetorical: that one panic, on that one platform, can leave a terminal in the
+alternate screen, which is listed under "Platforms" in the differences rather than left for a user to
+find.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -262,7 +438,11 @@ These were made during the build without asking. Each can be made the other way.
 | The version is 0.5.0. | Continuing the Python version's numbering. |
 | The trust question opens on "Not now" and takes no key for a moment. | Opening on "Trust this folder", as the Python version does. |
 | Without a terminal, a prompt is answered in print mode. | Refusing to start without `-p`, as the Python version does. |
+| The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | A hook of an extension that fails blocks what it was handling. | Letting it pass. |
+| The panic-in-a-destructor test asserts Windows's abort status and the hook's absence. | Dropping the assertion on Windows, which would go wrong in silence the other way. |
+| The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
+| Platform-dependent quoting is a parameter, with `cfg!` only choosing what to pass. | A `cfg!` branch, which can only ever be tested on the machine it is not. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |

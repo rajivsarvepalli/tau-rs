@@ -250,8 +250,20 @@ fixed route settings.
 
 **Platforms**
 
-- This version has been built and run on macOS only. The code has paths for Linux and for
-  Windows, and nobody has run them.
+- The test suite runs on Linux, macOS and Windows in CI (`.github/workflows/ci.yml`), and that
+  has already found three Windows-only bugs: a lock file opened for appending alone cannot be
+  locked there, so no session could be written; a canonicalized path carries a `\\?\` prefix that
+  `git` will not accept, so no extension could be installed from a repository; and a clone folder
+  named for its whole source can pass the 260-character limit on the path. The program itself has
+  been driven by hand on macOS only; nobody has yet run the interface on the other two.
+- A panic in a destructor while another panic is unwinding ends the process by aborting on Windows,
+  before any panic hook runs. The terminal is not given back in that one case, where on Unix the hook
+  restores it first. It is a narrow hole — the panic has to come from a `Drop` while another panic is
+  already unwinding — and nothing Tau does on purpose reaches it, but it is a difference and not an
+  untested claim.
+- Two things are Unix-only in this version, because the system beneath them is: stopping a command
+  stops its whole process group (on Windows it stops the shell, and what the shell started may
+  finish by itself), and running the interface in a pseudo-terminal is tested only there.
 
 ## Using both, or moving over
 

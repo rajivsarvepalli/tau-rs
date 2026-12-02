@@ -135,7 +135,7 @@ fn program(script: &str) -> (tempfile::TempDir, std::path::PathBuf, nix::pty::Op
     use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 
     let root = tempfile::tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = tau_coding::fsutil::plain_path(&root.path().canonicalize().unwrap());
     std::fs::create_dir_all(base.join("project")).unwrap();
     let answers = base.join("script.json");
     std::fs::write(&answers, script).unwrap();

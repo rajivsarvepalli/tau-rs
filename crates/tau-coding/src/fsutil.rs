@@ -18,6 +18,39 @@ fn sibling(path: &Path, prefix: &str, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{prefix}{name}{suffix}"))
 }
 
+/// The path as other programs, and other people, expect to see it.
+///
+/// On Windows `Path::canonicalize` answers with a *verbatim* path: `\\?\C:\Users\you\...`. That
+/// form exists for the Win32 file system, which needs it for a name past the old 260-character
+/// limit or one that ends in a space or a dot. Everything else finds it strange: `git` refuses to
+/// create a directory whose name begins `\\?\`, `cargo` has no use for it, and a message that
+/// names a file of Tau's that way is harder to read than the same path written plainly. The
+/// prefix is taken off when what is left is a drive path short enough not to need it, and kept
+/// when the path may.
+pub fn plain_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        // Written as raw strings, because the prefix is backslashes and a path is made of them.
+        const VERBATIM: &str = r"\\?\";
+        const VERBATIM_UNC: &str = r"\\?\UNC\";
+        let text = path.display().to_string();
+        // A shared folder is `\\server\share` to everything, and `\\?\UNC\server\share` to a
+        // verbatim path.
+        if let Some(shared) = text.strip_prefix(VERBATIM_UNC) {
+            return PathBuf::from(format!(r"\\{shared}"));
+        }
+        if let Some(rest) = text.strip_prefix(VERBATIM)
+            // Past the old length limit, or with a final dot or space the file system hides, the
+            // prefix is what keeps the path meaning the same thing. It stays.
+            && rest.len() < 250
+            && !rest.ends_with(['.', ' '])
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Replace `path` with `contents` in one step, readable by the owner only. A reader sees
 /// either the old file or the new one, never a partial write.
 pub fn write_private_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -64,11 +97,17 @@ impl FileLock {
         Ok(Self { file })
     }
 
+    /// Open a lock file so that it can be locked on every platform.
+    ///
+    /// Reading and writing, not appending: on Windows the access a lock asks for is the access
+    /// the handle carries, so a handle opened only to append cannot take an exclusive lock, and
+    /// one opened only to read cannot take a shared one. `create` does not empty the file --
+    /// nothing is written to a lock file, and it is never truncated.
     fn open(lock_file: &Path) -> std::io::Result<File> {
         if let Some(parent) = lock_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        private(OpenOptions::new().create(true).append(true)).open(lock_file)
+        private(OpenOptions::new().create(true).read(true).write(true)).open(lock_file)
     }
 }
 
@@ -81,6 +120,25 @@ impl Drop for FileLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_path_takes_off_only_what_a_path_does_not_need() {
+        // On every platform, a path that is not verbatim is left exactly as it was.
+        assert_eq!(plain_path(Path::new("/srv/tau/.tau/bin")), PathBuf::from("/srv/tau/.tau/bin"));
+        assert_eq!(plain_path(Path::new("relative/with\\backslash")), PathBuf::from("relative/with\\backslash"));
+        // On Windows this is what a canonicalize answers with, and what git and cargo are then
+        // handed. Raw strings, because the whole test is backslashes.
+        #[cfg(windows)]
+        {
+            assert_eq!(plain_path(Path::new(r"\\?\C:\Users\you\.tau")), PathBuf::from(r"C:\Users\you\.tau"));
+            assert_eq!(plain_path(Path::new(r"\\?\UNC\server\share\tau")), PathBuf::from(r"\\server\share\tau"));
+            // Past the old length limit, or with a final dot the file system would hide, the
+            // prefix is what keeps the path meaning the same thing. It stays on.
+            let long = format!(r"\\?\C:\{}", "x".repeat(300));
+            assert_eq!(plain_path(Path::new(&long)), PathBuf::from(&long));
+            assert_eq!(plain_path(Path::new(r"\\?\C:\dir\file.")), PathBuf::from(r"\\?\C:\dir\file."));
+        }
+    }
 
     #[test]
     fn atomic_writes_replace_the_file_privately_and_leave_no_temporaries() {

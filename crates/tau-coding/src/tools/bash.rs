@@ -544,9 +544,15 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(error.message, "start\n\nCommand timed out after 1.5 seconds");
         assert_eq!(error.details["timedOut"], true);
-        assert!(error.details["exitCode"].is_null());
+        // On Unix the command is stopped by killing its process group, so nothing reports an exit
+        // code. Windows has no process groups: the child itself is killed there and answers with
+        // a code, and what the shell had started is left to finish. That difference is in the
+        // tools reference under "Platforms"; the test says so rather than hiding it.
+        #[cfg(unix)]
+        assert!(error.details["exitCode"].is_null(), "{:?}", error.details);
         // That something does not happen can only be seen by letting its time pass.
         tokio::time::sleep(Duration::from_millis(2500)).await;
+        #[cfg(unix)]
         assert!(!directory.path().join("leaked.txt").exists(), "the background child was killed with the group");
     }
 

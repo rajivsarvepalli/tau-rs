@@ -82,7 +82,10 @@ Run a shell command in the working directory.
   temporary directory, and the result names it.
 - A command that exits with a status other than 0 is an error result that includes its
   output and the status.
-- Interrupting Tau, or the timeout, stops the command and everything it started.
+- Interrupting Tau, or the timeout, stops the command and everything it started: the whole process
+  group is killed, so a build's compiler processes and a server's children go with the shell. On
+  Windows there are no process groups, so the shell is stopped and what it started may finish on
+  its own; the timeout, the interrupt, and the message that says which happened all work the same.
 - `shell_command_prefix` in [`config.toml`](configuration.md) is run before every command,
   for example to load aliases.
 

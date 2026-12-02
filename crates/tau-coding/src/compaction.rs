@@ -379,18 +379,19 @@ pub fn fallback_summary(messages: &[Arc<AgentMessage>]) -> String {
     lines.join("\n")
 }
 
-/// Run one request without tools and return its final message. `Err` holds the failed message.
-pub async fn complete(provider: &dyn ModelProvider, request: StreamRequest, signal: CancellationToken) -> Result<AssistantMessage, AssistantMessage> {
+/// Run one request without tools and return its final message. `Err` holds the failed message,
+/// boxed: it is a whole answer, and the ok one is the same size.
+pub async fn complete(provider: &dyn ModelProvider, request: StreamRequest, signal: CancellationToken) -> Result<AssistantMessage, Box<AssistantMessage>> {
     let model = request.model.clone();
     let mut stream = provider.stream(request, signal);
     while let Some(event) = stream.next().await {
         match event {
             AssistantMessageEvent::Done { message, .. } => return Ok(message),
-            AssistantMessageEvent::Error { error, .. } => return Err(error),
+            AssistantMessageEvent::Error { error, .. } => return Err(error.into()),
             _ => {}
         }
     }
-    Err(AssistantMessage::failure(model, StopReason::Error, "The provider ended the response without a result"))
+    Err(AssistantMessage::failure(model, StopReason::Error, "The provider ended the response without a result").into())
 }
 
 /// What the messages of a summary request pass through before they are sent. An error stops
@@ -431,10 +432,10 @@ impl Summarizer {
     }
 
     /// One plain request with a system prompt and a single user message.
-    pub async fn ask(&self, system: &str, prompt: String, signal: &CancellationToken) -> Result<AssistantMessage, AssistantMessage> {
+    pub async fn ask(&self, system: &str, prompt: String, signal: &CancellationToken) -> Result<AssistantMessage, Box<AssistantMessage>> {
         let mut messages = vec![Message::User(UserMessage::new(prompt))];
         if let Some(filter) = &self.filter {
-            messages = filter(messages).await.map_err(|reason| AssistantMessage::failure(self.model.clone(), StopReason::Error, reason))?;
+            messages = filter(messages).await.map_err(|reason| Box::new(AssistantMessage::failure(self.model.clone(), StopReason::Error, reason)))?;
         }
         let request = StreamRequest {
             model: self.model.clone(),

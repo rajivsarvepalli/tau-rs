@@ -9,6 +9,49 @@ cargo fmt --all --check
 All three must be clean before a change is done. The tests need no network, no account and no
 model: they run the same on a plane.
 
+`.github/workflows/ci.yml` runs them on every push to `main` and on every pull request, on
+Linux, macOS and Windows. The lint job turns clippy's warnings into errors, so one cannot be
+scrolled past. The `tau install` test, which builds a second Tau in release mode, is ignored by
+default and runs on a merge to `main` and on a manual run (`gh workflow run ci.yml`).
+
+CI sets no provider key and asks for no model. It does not set `TAU_OFFLINE` either, because a
+session's offline state comes from its own `Config`: a test that wants one sets it there, and
+the run is the same whichever way a shell happens to be configured. That switch is not a wall — it
+is a setting, and a session that reads it stops asking its provider for the model's limits, so a
+test that asserts what happens when the answer arrives would be asserting something that never
+happened.
+
+## The network is shut off, and said to be shut off
+
+Believing "no test uses the network" is the same mistake as believing "no test writes outside its
+directory": one test that does makes every later run depend on someone else's service, and the
+failure shows up weeks later in a job that has nothing to do with the change.
+
+So the test step of CI points every proxy variable — `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` — at a
+port where nothing listens, and keeps loopback direct through `NO_PROXY`, because the suite's own
+scripted servers bind to `127.0.0.1` and talking to one of them is not using the network. A request
+that tries to leave the machine now fails in a moment with *connection refused* rather than
+succeeding, or hanging on a timeout far away.
+
+The same step asks first whether the guard works, and **fails the job if the request succeeds**:
+`cargo test -p tau-ai --test network_guard -- --ignored` asks [`tau_ai::http::client`](../../crates/tau-ai/tests/network_guard.rs),
+the builder every provider request in this repository goes through, whether it can reach
+`https://example.com`. A guard that does not bite is worse than no guard, because the green check
+that follows would be evidence of something that was never tested.
+
+The probe is made with that client rather than with `curl` for a reason. The first version asked
+`curl`, and on Windows the runner answered `curl` through its own system proxy while the environment
+said otherwise: the step printed that the network was out of reach, and a client on the machine
+disagreed. `reqwest` is built here with `system-proxy`, so it is the client whose behaviour matters,
+and the one question worth asking is whether *it* can leave.
+
+Two things this catches and one thing it does not. It catches a test that reaches a real provider,
+and a test that reaches a model-config URL someone added to a fixture. It does not catch a test that
+talks to an address outside loopback *without* going through the proxy environment — nothing here
+intercepts that, and a firewall rule would need root on the runner. What it does make impossible is
+the accident: the ordinary mistake of writing `https://api.example.com` into a test and having it
+work on your machine.
+
 ## How that is possible
 
 Every layer is tested against the layer below it, and the bottom is scripted.

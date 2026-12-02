@@ -692,6 +692,14 @@ mod tests {
         let cwd = Path::new("/work");
         assert_eq!(destination_for(cwd, "0123456789abcdef", ExportFormat::Html, None), Path::new("/work/tau-session-01234567.html"));
         assert_eq!(destination_for(cwd, "abc", ExportFormat::Markdown, Some(Path::new("notes/out.md"))), Path::new("/work/notes/out.md"));
-        assert_eq!(destination_for(cwd, "abc", ExportFormat::Jsonl, Some(Path::new("/tmp"))), Path::new("/tmp/tau-session-abc.jsonl"));
+        // A destination that is a directory takes the default name inside it. Any directory will
+        // do; `/tmp` was the one this test was written beside, and it is not a thing that exists
+        // on every platform.
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(
+            destination_for(cwd, "abc", ExportFormat::Jsonl, Some(directory.path())),
+            directory.path().join("tau-session-abc.jsonl"),
+            "an existing directory is where the file goes"
+        );
     }
 }

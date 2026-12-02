@@ -33,7 +33,11 @@ const SCRIPTED_PROVIDER: &str = "[[providers]]\nname = \"scripted\"\ndisplay_nam
 /// `root/home/.tau` and the working directory `root/project`; nothing outside `root` is read
 /// or written. Session naming and model discovery are off, so the script is not disturbed.
 pub fn scripted_options(root: &Path, provider: &FakeProvider) -> Result<SessionOptions, SessionError> {
-    let root = root.canonicalize().map_err(|error| SessionError::Setup(error.to_string()))?;
+    // Resolved, then in the plain spelling, because that is what a session keeps: a test that
+    // compares what a session says about its own directory against the canonicalized path is
+    // comparing it against one platform's habit. The two are the same path on Unix, which is why
+    // this only shows up on Windows.
+    let root = crate::fsutil::plain_path(&root.canonicalize().map_err(|error| SessionError::Setup(error.to_string()))?);
     let cwd = root.join("project");
     std::fs::create_dir_all(&cwd).map_err(|error| SessionError::Setup(error.to_string()))?;
     let (parsed, _) = Config::parse(SCRIPTED_PROVIDER, "testing").map_err(|error| SessionError::Setup(error.0))?;

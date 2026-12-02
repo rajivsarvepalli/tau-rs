@@ -10,6 +10,14 @@ use std::path::Path;
 /// The words of a line as a shell would cut it: quotes group, and outside Windows a
 /// backslash takes the next character as it is. `None` when a quote is never closed.
 pub fn shell_words(text: &str) -> Option<Vec<String>> {
+    words(text, !cfg!(windows))
+}
+
+/// The same, with the question the platform answers put as an argument: does a backslash stand for an
+/// escape outside quotes, and inside them for another backslash? A parameter as well as a `cfg!` so
+/// that either platform's pair of rules can be checked on the machine that is not it — which is how
+/// the mismatch between [`quoted`] and this was found at all.
+fn words(text: &str, backslash_escapes: bool) -> Option<Vec<String>> {
     let (mut words, mut word, mut started) = (Vec::new(), String::new(), false);
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -28,13 +36,16 @@ pub fn shell_words(text: &str) -> Option<Vec<String>> {
                 loop {
                     match chars.next()? {
                         '"' => break,
-                        // Inside double quotes a backslash only escapes a quote or itself.
-                        '\\' if chars.peek().is_some_and(|next| matches!(next, '"' | '\\')) => word.extend(chars.next()),
+                        // A backslash escapes a quote everywhere, and itself only where a backslash
+                        // is an escape character to begin with. On Windows it is not one: a path is
+                        // made of them, and `C:\work` in a paste means one separator, so leaving the
+                        // doubling there in place would eat a path's own spelling.
+                        '\\' if chars.peek().is_some_and(|next| *next == '"' || (*next == '\\' && backslash_escapes)) => word.extend(chars.next()),
                         inner => word.push(inner),
                     }
                 }
             }
-            '\\' if !cfg!(windows) => {
+            '\\' if backslash_escapes => {
                 started = true;
                 word.extend(chars.next());
             }
@@ -92,12 +103,33 @@ fn existing(word: &str) -> Option<String> {
     (Path::new(&path).is_absolute() && Path::new(&path).exists()).then_some(path)
 }
 
-/// A path as it is written in a prompt: in double quotes when it has a space in it.
+/// A path as it is written in a prompt: in double quotes when it has a space in it, with what the
+/// quotes would otherwise hide escaped.
+///
+/// A backslash is escaped only where a shell reading the prompt would take it as an escape, which is
+/// the rule [`shell_words`] follows when this version reads the same text back. On Windows the answer
+/// is that it escapes nothing: the first version doubled every separator in a dropped path, so a file
+/// at `C:\work\my shot.png` was pasted into the prompt as `C:\\work\\my shot.png`, which no
+/// Windows shell, and no one reading the transcript, means. A test on Unix cannot see this at all,
+/// because a Unix path has no backslash in it to double; it took the Windows runner.
 fn written(path: &str) -> String {
+    quoted(path, !cfg!(windows))
+}
+
+/// The same, with the question the platform answers put as an argument: does a backslash escape
+/// anything where this will be read? A parameter rather than a `cfg!` because the Windows half of the
+/// first version of this rule was written on macOS, agreed with its own test on macOS, and was wrong
+/// in the only place it could be seen. Asking both halves of the rule as an argument lets either
+/// machine check what the other one does.
+fn quoted(path: &str, backslash_escapes: bool) -> String {
     if !path.contains(char::is_whitespace) {
         return path.to_owned();
     }
-    format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+    let escaped = match backslash_escapes {
+        true => path.replace('\\', "\\\\").replace('"', "\\\""),
+        false => path.replace('"', "\\\""),
+    };
+    format!("\"{escaped}\"")
 }
 
 /// What a paste becomes when it is nothing but absolute paths of files that exist: those
@@ -118,6 +150,49 @@ pub fn dropped_paths(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_written_path_reads_back_as_the_path_it_was_written_from() {
+        // Writer and reader are the two halves of one rule and must agree, or a dropped file arrives
+        // in the prompt as a path that names nothing. Both platforms' pairs are asked on whichever
+        // machine this runs, because the mismatch that reached a Windows runner was invisible from
+        // the one that wrote it: a Unix path has no backslash to get wrong.
+        for (path, escapes) in [
+            ("/work/my shot.png", true),
+            ("/work/my shot.png", false),
+            (r#"C:\work\my shot.png"#, true),
+            (r#"C:\work\my shot.png"#, false),
+            ("weird \"name\".md", true),
+            ("weird \"name\".md", false),
+        ] {
+            let written = quoted(path, escapes);
+            let words = words(&written, escapes).unwrap_or_else(|| panic!("{path} written as {written} does not read back"));
+            assert_eq!(words, [path.to_owned()], "{path} (escaping: {escapes}) went out as {written} and came back as {words:?}");
+        }
+        // And the host picks the pair it should.
+        assert_eq!(written(r#"C:\work\my shot.png"#), quoted(r#"C:\work\my shot.png"#, !cfg!(windows)));
+    }
+
+    #[test]
+    fn a_windows_path_keeps_the_separators_it_arrived_with() {
+        // The rule differs by platform, so the test says both halves of it. Doubling a backslash is
+        // right inside POSIX double quotes, where a backslash escapes; on Windows a backslash is a
+        // separator and escapes nothing, so the same code turned `C:\work\my shot.png` into a path no
+        // Windows shell means and no person reading the transcript means.
+        let path = r#"C:\work\my shot.png"#;
+        // The Windows half, asked for by name, on whichever machine this runs.
+        assert_eq!(quoted(path, false), "\"C:\\work\\my shot.png\"", "a Windows path doubled its separators");
+        // And the POSIX half, which really does escape, so that the rule above is not simply "never
+        // escape anything" with a test that agrees with it.
+        assert_eq!(quoted(path, true), "\"C:\\\\work\\\\my shot.png\"", "a POSIX path left its backslashes bare");
+        // The host gets the half it should, from the same two calls.
+        assert_eq!(written(path), quoted(path, !cfg!(windows)));
+        // A quote needs escaping wherever it appears, and a path with no space needs nothing at all.
+        assert_eq!(quoted("a\"b c.md", false), "\"a\\\"b c.md\"");
+        assert_eq!(quoted("a\"b c.md", true), "\"a\\\"b c.md\"");
+        assert_eq!(quoted("/work/plain.png", true), "/work/plain.png");
+        assert_eq!(quoted("C:\\work\\plain.png", false), "C:\\work\\plain.png");
+    }
 
     #[test]
     fn a_line_is_cut_into_words_the_way_a_shell_does_it() {

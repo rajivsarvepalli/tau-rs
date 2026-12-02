@@ -452,7 +452,12 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, SessionError> {
     if !resolved.is_dir() {
         return Err(SessionError::Setup(format!("Not a directory: {}", resolved.display())));
     }
-    Ok(resolved)
+    // The plain spelling of a resolved path, because what this returns is recorded in the
+    // session's header: the working directory is shown in listings and exports, and it names
+    // which project a session belongs to. On Windows the resolved spelling carries a `\\?\\` the
+    // Python version never writes, and a session recorded that way is a session whose own
+    // directory reads as another project's.
+    Ok(crate::fsutil::plain_path(&resolved))
 }
 
 fn id_taken(session_id: &str) -> SessionError {
@@ -534,8 +539,13 @@ async fn open_target(options: &SessionOptions, manager: &SessionManager, cwd: Pa
                 from_file.or_else(|| record.as_ref().and_then(|record| record.cwd.clone()))
             }
         };
-        // A session works in the directory it was started in, when that still exists.
-        let recorded = started_in.map(PathBuf::from).and_then(|path| path.canonicalize().ok());
+        // A session works in the directory it was started in, when that still exists. Resolved,
+        // and then in the plain spelling, because this becomes the session's working directory:
+        // recorded in its header, shown as where it happened, and matched against the trust
+        // decision for the project. Left in the resolved spelling on Windows it is the same
+        // directory under a name nothing else uses, and a session resumed from a file silently
+        // belongs to no project -- no saved decision matches it, and its AGENTS.md is not loaded.
+        let recorded = started_in.map(PathBuf::from).and_then(|path| path.canonicalize().ok()).map(|path| crate::fsutil::plain_path(&path));
         let cwd = match recorded.filter(|recorded| recorded.is_dir() && *recorded != cwd) {
             Some(recorded) => {
                 // Worth saying out loud: the tools will run somewhere other than where Tau was started.

@@ -1,0 +1,28 @@
+# Line endings, pinned.
+#
+# Two tests compare whole files by digest: the provider catalog against a digest taken from the
+# Python version's source, and each documentation reference against the code. A checkout that
+# rewrites newlines as CRLF changes those bytes without anyone changing anything, and the test
+# then reports that the data differs. So the files whose bytes are the point are stored with `\n`
+# and checked out that way, on every platform. Rust writes `\n` wherever it runs, and nothing in
+# the program depends on a platform's line endings.
+* text=auto eol=lf
+
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.md text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.py text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.lock text eol=lf
+
+# Binaries, which no normalization may touch.
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.ico binary

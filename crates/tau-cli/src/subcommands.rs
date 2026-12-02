@@ -30,7 +30,9 @@ fn current_dir(cwd: Option<PathBuf>) -> Result<PathBuf, String> {
         Some(cwd) => cwd,
         None => std::env::current_dir().map_err(|error| format!("could not find the current directory: {error}"))?,
     };
-    cwd.canonicalize().map_err(|error| format!("could not open {}: {error}", cwd.display()))
+    // Resolved, then plain: this is the path a session records as where it happened, and on
+    // Windows the resolved spelling has a `\\?\\` in front that no other program puts there.
+    Ok(tau_coding::fsutil::plain_path(&cwd.canonicalize().map_err(|error| format!("could not open {}: {error}", cwd.display()))?))
 }
 
 /// The configuration and the catalog built from it, with what was wrong with the file.

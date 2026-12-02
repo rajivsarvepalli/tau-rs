@@ -246,11 +246,16 @@ impl JsonlSessionStorage {
     /// The lock file beside the session file. The folder is made only when `make_folder` says
     /// so: a storage that has seen its file does not make it again after it was moved away
     /// with its folder, for that would leave a folder and a lock file with no session in them.
+    ///
+    /// The handle is opened for reading and writing, not for appending, whatever it is used for.
+    /// On Windows the access a lock needs is the access the handle was opened with: an exclusive
+    /// lock wants write, a shared lock wants read, and a handle with neither cannot be locked at
+    /// all (`LockFileEx` answers `ERROR_ACCESS_DENIED`). Nothing is ever written to a lock file.
     fn lock_file(&self, make_folder: bool) -> std::io::Result<File> {
         if make_folder && let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        open_private(OpenOptions::new().create(true).append(true), &self.lock_path)
+        open_private(OpenOptions::new().create(true).read(true).write(true), &self.lock_path)
     }
 
     /// Take the write lock of this session's file, for as long as the returned file is kept.
@@ -276,7 +281,10 @@ impl JsonlSessionStorage {
         // Where the file was seen, opening it is the one step that finds it there or not, and
         // it makes nothing: a file that is moved after the check above is not made again by
         // this write.
-        let mut file = match open_private(OpenOptions::new().create(!seen).append(true).read(true), &self.path) {
+        // `write` is asked for beside `append` because the rollback below truncates the file
+        // back to where it was, and on Windows that needs a handle with write access. Writes
+        // still go to the end: that is what `append` is.
+        let mut file = match open_private(OpenOptions::new().create(!seen).append(true).read(true).write(true), &self.path) {
             Err(error) if seen && error.kind() == std::io::ErrorKind::NotFound => return Err(gone()),
             file => file?,
         };
@@ -531,6 +539,38 @@ mod tests {
             }
         }
         check_storage(&RefusesNothing(InMemorySessionStorage::default())).await.unwrap();
+    }
+
+    /// A lock does not live in the lock file's bytes; it lives in the access the handle carries.
+    /// On Windows that access is what `LockFileEx` checks, so a handle opened only to append
+    /// cannot be locked at all -- which is every lock Tau takes, and every session write.
+    #[tokio::test]
+    async fn a_lock_file_takes_both_an_exclusive_and_a_shared_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = JsonlSessionStorage::new(directory.path().join("s.jsonl"), None);
+
+        let first = storage.lock_file(true).unwrap();
+        let second = storage.lock_file(false).unwrap();
+        first.lock_shared().unwrap();
+        second.lock_shared().unwrap();
+        // Two shared locks are held, so an exclusive one is not available.
+        let third = storage.lock_file(false).unwrap();
+        assert!(third.try_lock().is_err(), "a shared lock must hold an exclusive one back");
+        second.unlock().unwrap();
+        first.unlock().unwrap();
+
+        third.lock().unwrap();
+        let fourth = storage.lock_file(false).unwrap();
+        assert!(fourth.try_lock_shared().is_err(), "an exclusive lock must hold a shared one back");
+        third.unlock().unwrap();
+        // With the locks let go, a write goes through. They are held to the end of the handle,
+        // so a write that starts while one is still taken waits for it -- which is the point.
+        fourth.lock_shared().unwrap();
+        fourth.unlock().unwrap();
+        drop(third);
+        drop(fourth);
+        storage.append(&[message("a", None, "one")]).await.unwrap();
+        assert_eq!(storage.read().await.unwrap().entries.len(), 1);
     }
 
     #[tokio::test]

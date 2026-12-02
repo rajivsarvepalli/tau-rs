@@ -7,7 +7,6 @@ version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-description = "A small, readable terminal coding agent: the Rust rewrite of Tau."
 
 [workspace.dependencies]
 tau-ai = { path = "crates/tau-ai", version = "0.5.0" }
@@ -44,6 +43,10 @@ uuid = { version = "1", features = ["v4"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
+
+[workspace.lints.cargo]
+# A field no member uses is a field that goes stale.
+unused_workspace_package_fields = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

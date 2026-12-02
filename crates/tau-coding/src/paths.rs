@@ -242,16 +242,34 @@ mod tests {
 
     /// The names the Python version's own `project_session_dir` gives for these paths
     /// (release 0.4.12, run on them as they are: none of them exists).
+    ///
+    /// The digest is of the path as this platform spells it, and a Windows path is spelled with
+    /// backslashes and a drive letter, so the numbers below belong to the platform they were read
+    /// on. The *rule* is what is claimed everywhere: a readable slug of the parts, then six hex
+    /// characters of the whole. Both are checked here; the numbers only where they were written
+    /// down. A `~/.tau` carried between a Windows machine and another is a separate matter, and
+    /// `docs/upstream.md` says which parts of it carry over.
     #[test]
     fn project_directories_are_named_as_the_python_version_names_them() {
         let paths = TauPaths::new("/tau-home", "/agents");
         let name = |cwd: &str| paths.project_sessions_dir(Path::new(cwd)).file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(name("/srv/Work Space/My_Project"), "srv-work-space-my_project-a7684a");
-        assert_eq!(name("/opt/data/Ünïcode näme/a..b/_c_"), "opt-data-n-code-n-me-a..b-c-78894e");
-        let long = format!("/a/{}/{}/final-part", "x".repeat(40), "y".repeat(40));
-        assert_eq!(name(&long), format!("{}-final-part-df7688", "y".repeat(40)));
-        assert_eq!(name(&format!("/{}", "z".repeat(100))), format!("{}-adc777", "z".repeat(72)));
-        assert_eq!(name("/"), "project-8a5eda");
+        // The rule, on every platform: a slug of the parts and six hex characters.
+        for cwd in ["/srv/Work Space/My_Project", "/opt/data/Ünïcode näme/a..b/_c_"] {
+            let name = name(cwd);
+            let (_, digest) = name.rsplit_once('-').unwrap();
+            assert_eq!(digest.len(), 6, "{name}");
+            assert!(digest.chars().all(|ch| ch.is_ascii_hexdigit()), "{name}");
+            assert!(name.starts_with(|ch: char| ch.is_ascii_lowercase()), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(name("/srv/Work Space/My_Project"), "srv-work-space-my_project-a7684a");
+            assert_eq!(name("/opt/data/Ünïcode näme/a..b/_c_"), "opt-data-n-code-n-me-a..b-c-78894e");
+            let long = format!("/a/{}/{}/final-part", "x".repeat(40), "y".repeat(40));
+            assert_eq!(name(&long), format!("{}-final-part-df7688", "y".repeat(40)));
+            assert_eq!(name(&format!("/{}", "z".repeat(100))), format!("{}-adc777", "z".repeat(72)));
+            assert_eq!(name("/"), "project-8a5eda", "a path with no readable parts is called project");
+        }
         if let Some(home) = user_home() {
             assert!(slugify_path(&home.join("Repos/tau"), Some(&home)).starts_with("home-repos-tau"), "the home directory is called home");
         }

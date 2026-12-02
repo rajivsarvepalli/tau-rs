@@ -1,0 +1,140 @@
+# The checks the development section of the README names, run on every push and every
+# pull request, on each of the three platforms the code has paths for.
+#
+#   cargo fmt --all --check
+#   cargo clippy --workspace --all-targets
+#   cargo test --workspace
+#
+# Nothing here contacts a model or a provider, and the test jobs prove it rather than trusting it:
+# they point every proxy variable at a port where nothing listens, and ask the HTTP client this
+# repository actually uses whether it can still reach out. It is a diversion rather than a firewall:
+# what is proved is that no client honouring the proxy environment can leave, which covers every
+# request the suite makes. See docs/internals/testing.md.
+#
+# `tau install` is tested by a test that is ignored by default, because it builds Tau in
+# release mode. It runs on a merge to main and on a manual run, where the extra minutes do
+# not stand between a change and the branch.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Also run the tests that are ignored by default (they build Tau in release mode)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep the output small and the crates.io index quiet.
+  CARGO_TERM_COLOR: always
+  CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+  # No key for a provider is set here, and no test asks for one. TAU_OFFLINE is deliberately
+  # not set: the suite reads it through the configuration of a session, and a test that wants
+  # a session offline or online says so in its own Config. See docs/internals/testing.md.
+
+# The environment of the test run: every proxy variable points at a port where nothing listens, so
+# a request that tries to leave the machine fails in a moment with "connection refused" instead of
+# succeeding, or hanging on someone else's timeout.
+#
+# `NO_PROXY` keeps loopback direct, because the suite's own scripted servers listen on 127.0.0.1 and
+# a test talking to one is not using the network. Without it the guard would break the tests it is
+# here to protect.
+#
+# `TAU_OFFLINE` is deliberately not set. It is not a guard but a setting: a session that reads it
+# stops asking its provider for the model's limits, so a test that asserts what happens when the
+# answer arrives would be asserting something that never happened. Blocking the network changes no
+# behaviour; that switch does.
+
+jobs:
+  style:
+    name: Format and lints
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt --all --check
+        run: cargo fmt --all --check
+      # The workspace lints are warnings by default; a warning fails the job here, so that
+      # what clippy has found cannot be scrolled past.
+      - name: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Build first, with the network available: a missing crate should be reported as that, and
+      # not as a connection refused to a port nobody listens on.
+      - name: cargo test --no-run
+        run: cargo test --workspace --locked --all-targets --no-run
+      # On Windows the proxy environment is only half the story: `reqwest` is built with
+      # `system-proxy`, and the runner image has a working system proxy of its own, which a client
+      # may answer to instead. So the machine's own setting is pointed at the same dead port, with
+      # loopback left alone for the same reason as `NO_PROXY`. If this step is ever refused (it needs
+      # the rights the runner user has and a runner that lets it be asked), the guard downstream fails
+      # and says so; it is not silently skipped.
+      - name: The system proxy is out of reach too
+        if: runner.os == 'Windows'
+        run: netsh winhttp set proxy proxy-server="http=127.0.0.1:1;https=127.0.0.1:1" bypass-list="127.0.0.1;localhost"
+
+      # One step, because the guard and what it guards are one claim: the suite passes *without*
+      # reaching anything. The check comes first and fails the job when a request *works* — a guard
+      # that does not bite turns a green run into a lie about someone else's uptime.
+      #
+      # It asks the question of `tau_ai::http::client`, the builder every provider request here goes
+      # through. It used to ask `curl`, and on Windows the runner answered `curl` through its own
+      # system proxy while the environment said otherwise: the step claimed the network was out of
+      # reach, and a client on the machine disagreed. See crates/tau-ai/tests/network_guard.rs.
+      - name: The suite passes with the network out of reach
+        shell: bash
+        env:
+          HTTP_PROXY: http://127.0.0.1:1
+          HTTPS_PROXY: http://127.0.0.1:1
+          ALL_PROXY: socks5h://127.0.0.1:1
+          NO_PROXY: 127.0.0.1,localhost,::1
+        run: |
+          cargo test --locked -p tau-ai --test network_guard -- --ignored --nocapture
+          cargo test --workspace --locked --all-targets
+          # The documentation examples are compiled and run here too, and `#![doc]` links are
+          # checked by the references' own tests in the step above.
+          cargo test --workspace --locked --doc
+
+  ignored:
+    name: The slow tests (tau install, end to end)
+    # A merge to main, or a manual run with `full` asked for.
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test -p tau-cli --test install -- --ignored
+        run: cargo test -p tau-cli --test install --locked --release -- --ignored --nocapture
