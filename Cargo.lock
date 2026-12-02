@@ -2410,6 +2410,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-hands-off"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "tau-agent",
+ "tau-coding",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "tau-ext-hello-tool"
 version = "0.5.0"
 dependencies = [

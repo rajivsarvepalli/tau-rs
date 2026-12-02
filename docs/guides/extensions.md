@@ -34,9 +34,11 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Eight extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Nine extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured
 answer, a gate that holds back shell commands that are hard to undo,
+[hands-off](../../extensions/hands-off/src/lib.rs), a gate that keeps the agent out of the files a
+project pins,
 [browser](../../extensions/browser/src/lib.rs), which reads a live web page through a real
 headless Chrome, and [memory](../../extensions/memory/src/lib.rs), notes the agent keeps
 between sessions. Most are one short file with their tests; browser and memory are larger and
@@ -178,6 +180,26 @@ fn before_tool_call<'a>(&'a self, call: &'a ToolCall, _context: &'a ExtensionCon
     })
 }
 ```
+
+A gate can hold a *place* as well as a command.
+[hands-off](../../extensions/hands-off/src/lib.rs) refuses `write` and `edit` on paths listed in
+`.tau/pins` or given to `/pin`, and the refusal says which of the two set it, because "who said no" is
+the first thing a person asks and the first thing a model needs in order to route the question. Three
+rules in it are worth copying in any gate that works on paths:
+
+- The path a call names and the path a pin holds are both resolved against the project and folded, so
+  `db/x.sql`, `./db/x.sql` and `db/../db/x.sql` are one file. A gate that compared strings would hold
+  back writes it had every reason to allow, which is the failure that makes a guard get uninstalled.
+- A file that does not exist yet is still pinned. Much of the point is a file that must never be
+  created, and a check that starts by asking the file system has already answered the wrong question.
+- Reading is never held back, and the reason is in the header rather than implied: looking is not what
+  a pin is for, and a guard that stopped `read` would leave the model unable to find out why its own
+  change was refused.
+
+What it does not claim is the useful part of the documentation. A shell can write anything, so `bash`
+is not covered; a pin is a speed bump against an honest mistake, and the sentence in the refusal that
+says *do not make a copy under another name* is there because the failure mode of a refused write is a
+cleverer refused write, which no gate can see coming.
 
 Ordinary hooks are called in the order the extensions were installed. If one panics, Tau reports
 it, and what the hook was handling does not pass, because a hook that can change something

@@ -131,6 +131,9 @@ two problems, and the other two could not be shown from its code:
 - **Flags**: `-c` to continue the last session, `--no-session`, `--tools`, `--no-tools`,
   `--no-skills`, `--no-context-files`, `--max-turns`. `--offline` is new as a flag only: the
   Python version has the switch as the variable `TAU_OFFLINE`, which works here too.
+- **Gates on files, not only on commands**: `hands-off` keeps the agent out of paths the project
+  pins in `.tau/pins` or with `/pin`. The Python version has no equivalent, and it is not on by
+  default here either.
 - **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/context`, `/resources`, `/help`
   (also `/?`), and `/status` as another name for `/session`.
 - **Export to Markdown**, next to HTML and JSONL.
@@ -236,7 +239,8 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how, and the six examples are the same six.
+  [the guide](guides/extensions.md) shows how, and six of the nine examples here are the Python
+  version's own six, in Rust.
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.
 - A tool that draws its own call and result (`render_call`, `render_result`). The interface
