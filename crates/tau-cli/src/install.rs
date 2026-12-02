@@ -359,18 +359,52 @@ fn git_source(source: &str) -> Result<Option<GitSource>, String> {
     Ok(Some(GitSource { url, reference: reference.map(str::to_owned) }))
 }
 
+/// What every git call is given, before its subcommand.
+///
+/// `core.longpaths` is Git for Windows' own answer to the 260-character limit. A clone folder is
+/// `~/.tau/extensions/src/<name>`, and `<name>` is the whole source written with anything a file
+/// system dislikes turned into `%` and its code: a long address, plus a pack file's `.keep` beside
+/// it, passes the limit on a machine where nothing else is long. Unix git ignores the setting.
+const GIT_SETTINGS: [&str; 2] = ["-c", "core.longpaths=true"];
+
 /// Run git. `shown` says whether its own output goes to the terminal.
+///
+/// A git that failed and said nothing is the thing that costs an afternoon, so when its output
+/// was not shown as it happened it is taken back and put into the message.
 fn git(arguments: &[&str], shown: bool) -> Result<(), String> {
-    let output = |shown: bool| if shown { Stdio::inherit() } else { Stdio::null() };
-    let status = Command::new("git").args(arguments).stdin(Stdio::null()).stdout(output(shown)).stderr(output(shown)).status();
-    match status.map_err(|error| format!("could not run git: {error}"))? {
-        status if status.success() => Ok(()),
-        _ => Err(format!("git {} failed", arguments.join(" "))),
+    let mut command = Command::new("git");
+    command.args(GIT_SETTINGS).args(arguments).stdin(Stdio::null());
+    if shown {
+        return match command.stdout(Stdio::inherit()).stderr(Stdio::inherit()).status() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!("git {} failed ({status})", arguments.join(" "))),
+            Err(error) => Err(format!("could not run git: {error}")),
+        };
     }
+    let output = command.output().map_err(|error| format!("could not run git: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = |bytes: &Vec<u8>| clean_last_line(&String::from_utf8_lossy(bytes));
+    let mut reason = said(&output.stderr);
+    if reason.is_empty() {
+        reason = said(&output.stdout);
+    }
+    let code = output.status.code().map(|code| format!(" with code {code}")).unwrap_or_default();
+    Err(format!("git {} failed{code}: {reason}", arguments.join(" ")))
 }
 
-/// How long the name of a clone folder may be.
-const LONGEST_CLONE_NAME: usize = 150;
+/// The last thing git wrote, which is the line that carries the reason. Progress is written over
+/// carriage returns and ends with a newline, so both are taken as ends of a line here.
+fn clean_last_line(text: &str) -> String {
+    text.split(['\n', '\r']).rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_owned()
+}
+
+/// How long the name of a clone folder may be. A folder of its own is what keeps two sources
+/// apart, but a name at the limit leaves a file system's own length for everything git puts
+/// inside it -- `.git/objects/pack/pack-<40 hex>.keep` is 55 characters on its own -- so this is
+/// measured against the path, not just against the 255 a single name may be.
+const LONGEST_CLONE_NAME: usize = 110;
 
 /// The name of the folder a source is cloned into. Every character that is not a letter, a
 /// digit, `.`, `-` or `_` is written as `%` and its code, so two sources never share a name.
@@ -402,7 +436,8 @@ fn clone_name(source: &GitSource) -> String {
 
 /// The address a clone's `origin` remote points to, or `None` if that cannot be read.
 fn cloned_from(shown: &str) -> Option<String> {
-    let output = Command::new("git").args(["-C", shown, "remote", "get-url", "origin"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let output =
+        Command::new("git").args(GIT_SETTINGS).args(["-C", shown, "remote", "get-url", "origin"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
@@ -669,6 +704,34 @@ mod tests {
         let read = read_registry(&paths);
         assert_eq!(read.extensions, registry.extensions);
         assert_eq!(read.built_for.as_deref(), Some("0.5.0"));
+    }
+
+    #[test]
+    fn a_clone_name_leaves_room_for_what_git_puts_inside_it() {
+        // The name is only the first part of a path git has to create. A pack file's `.keep`
+        // beside it is 55 characters of its own, so the cap is measured against the whole path
+        // and not against what one file system name may be.
+        let long = format!("https://example.com/{}/repository", "a/very/long/way/down".repeat(12));
+        let name = clone_name(&GitSource { url: long, reference: Some("some/tag".to_owned()) });
+        assert_eq!(name.len(), LONGEST_CLONE_NAME);
+        assert!(name.ends_with("repository@some%2Ftag"), "{name}");
+        assert!(name[..16].bytes().all(|byte| byte.is_ascii_hexdigit()), "{name}");
+    }
+
+    #[test]
+    fn a_git_failure_carries_what_git_said() {
+        // "git clone failed" with nothing else is what sent me looking through a CI log for the
+        // reason. When the output was not shown as it happened, it comes back with the error.
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let error = git(&["-C", "no-such-directory-anywhere", "status"], false).unwrap_err();
+        assert!(error.contains("git -C no-such-directory-anywhere status failed"), "{error}");
+        assert!(error.contains("fatal:"), "the reason git gave: {error}");
+        // The last line is the one with the reason, and progress written over carriage returns
+        // does not become part of it.
+        assert_eq!(clean_last_line("one\ntwo\rthree\r\n"), "three");
+        assert_eq!(clean_last_line(""), "");
     }
 
     #[test]
