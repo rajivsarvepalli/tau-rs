@@ -27,8 +27,12 @@ impl Sandbox {
         Self { root }
     }
 
+    /// The project directory as Tau records it. Canonicalizing is what the program does to find
+    /// a place; the plain spelling is what it keeps, and on Windows the two differ by a `\\?\\`
+    /// prefix. A test that compares what a session says about its directory has to compare against
+    /// the spelling the session was written with, or it is asserting a detail of the platform.
     fn project(&self) -> PathBuf {
-        self.root.path().join("project").canonicalize().unwrap()
+        tau_coding::fsutil::plain_path(&self.root.path().join("project").canonicalize().unwrap())
     }
 
     /// `tau` in the project, with the model's scripted turns, not started yet.
