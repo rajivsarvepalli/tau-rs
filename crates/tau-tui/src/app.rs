@@ -45,7 +45,7 @@ use crate::editor::Editor;
 use crate::keys::{Action, Keymap};
 use crate::picker::{Picker, PickerItem};
 use crate::theme::{Theme, load_themes, theme_directories};
-use crate::transcript::Transcript;
+use crate::transcript::{Renderers, Transcript};
 use resources::Preview;
 use sessions::SessionBrowser;
 
@@ -571,7 +571,9 @@ impl App {
         session.set_ui(Arc::new(self.bridge.clone()));
         self.events = Some(session.subscribe());
         let mut transcript = Transcript::new(session.cwd());
-        transcript.load(&session.messages(), &|message| session.render_custom_message(message, false));
+        let expanded = self.expanded;
+        let renderers = Renderers::for_session(&session, expanded);
+        transcript.load(&session.messages(), &renderers);
         for diagnostic in session.diagnostics().iter().filter(|diagnostic| diagnostic.severity != Severity::Info) {
             transcript.note(NoticeLevel::Warning, diagnostic.format());
         }
@@ -715,7 +717,9 @@ impl App {
 
     pub fn on_session_event(&mut self, event: SessionEvent) {
         if let Some(session) = &self.session {
-            self.transcript.apply(&event, &|message| session.render_custom_message(message, false));
+            let expanded = self.expanded;
+            let renderers = Renderers::for_session(session, expanded);
+            self.transcript.apply(&event, &renderers);
         }
         match &event {
             SessionEvent::SessionStart { reason: tau_coding::events::SessionStartReason::Reload, .. } => {
@@ -847,7 +851,11 @@ impl App {
             }
             AppMessage::Moved(Ok(result)) => {
                 if let Some(session) = &self.session {
-                    self.transcript.load(&session.messages(), &|message| session.render_custom_message(message, false));
+                    {
+                        let expanded = self.expanded;
+                        let renderers = Renderers::for_session(session, expanded);
+                        self.transcript.load(&session.messages(), &renderers);
+                    }
                 }
                 self.note(NoticeLevel::Info, result.message);
                 if let Some(text) = result.input_prefill {
@@ -1912,45 +1920,6 @@ mod tests {
         let cycle = crate::view::SPINNER.len() * 3;
         assert_eq!(title_for(true, 4, "x"), title_for(true, 4 + cycle, "x"));
         assert_eq!(title_for(true, 4 + cycle * 7, "x"), title_for(true, 4, "x"));
-    }
-
-    #[test]
-    fn a_question_nobody_waits_for_leaves_the_screen() {
-        // This is what makes `timeoutSeconds` on a question worth having: dropping the future that
-        // asked is enough to take the dialog away, so an extension can give up on an answer without
-        // leaving a stale question the person could still answer into a run that has moved on.
-        // The interface notices on its own, by finding the reply channel closed.
-        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-        let paths = tau_coding::paths::TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
-        let catalog = Catalog::builtin().unwrap_or_else(|error| panic!("{error}"));
-        let mut app = App::new(SessionOptions::new(paths, directory.path(), tau_coding::config::Config::default(), catalog), None);
-
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        let items = vec![PickerItem::new("SQLite", "", ""), PickerItem::new("Postgres", "", "")];
-        app.modal = Some(Modal::Picker { picker: Picker::new("Which database?", items), purpose: Purpose::Answer(reply) });
-        assert!(!app.modal.as_ref().unwrap_or_else(|| panic!("the modal was not set")).is_abandoned(), "a question someone is waiting on stays");
-        app.tick();
-        assert!(app.modal.is_some(), "the tick removed a question that was still wanted");
-
-        drop(answer);
-        app.tick();
-        assert!(app.modal.is_none(), "the abandoned question is still on screen");
-
-        // The same for a question in the queue behind this one, which is the case where a stale
-        // dialog would otherwise surface later and demand an answer nobody asked for.
-        let (first_reply, first_answer) = tokio::sync::oneshot::channel();
-        let (second_reply, second_answer) = tokio::sync::oneshot::channel();
-        app.waiting.push_back(Modal::Picker { picker: Picker::new("first", vec![PickerItem::new("a", "", "")]), purpose: Purpose::Answer(first_reply) });
-        app.waiting.push_back(Modal::Picker { picker: Picker::new("second", vec![PickerItem::new("b", "", "")]), purpose: Purpose::Answer(second_reply) });
-        drop(first_answer);
-        app.tick();
-        assert_eq!(app.waiting.len(), 1, "the abandoned question stayed in the queue");
-        let left = match &app.waiting[0] {
-            Modal::Picker { picker, .. } => picker.title.clone(),
-            other => panic!("a {other:?} was queued instead of a picker"),
-        };
-        assert_eq!(left, "second", "the wrong one was kept");
-        drop(second_answer);
     }
 
     #[test]

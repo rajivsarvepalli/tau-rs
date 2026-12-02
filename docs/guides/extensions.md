@@ -182,6 +182,7 @@ other examples use it.
 | `api.register_provider(table)` | A provider, or changes to a built-in one: the same table as in `config.toml`. |
 | `api.register_provider_factory(name, factory)` | Your own `ModelProvider` for a provider's models, for a local runtime for example. |
 | `api.register_message_renderer(custom_type, renderer)` | How messages of one custom type are shown. |
+| `api.register_tool_renderer(tool_name, renderer)` | How one tool's call and its result are shown. Any tool, including a built-in one. |
 
 A command:
 
@@ -498,6 +499,40 @@ Where it sits in the order: your `--approve` outranks a policy, because that fla
 decision (so you can overrule it and have that stick) and before the prompt (so you are not asked to
 decide something already refused). A policy that panics has no opinion, and the session opens.
 
+### Drawing a tool
+
+`register_message_renderer` decides how a message *you* made is shown.
+`register_tool_renderer` decides how a *call* is shown: the line under its mark, and the text of its
+result. It is keyed by the tool's name, so an extension can draw its own tool, and can also draw
+`read`, `bash`, or a tool another extension added.
+
+```rust
+impl ToolRenderer for SearchRenderer {
+    fn render_call(&self, call: &ToolCallView) -> Option<String> {
+        let pattern = call.arguments.get("pattern")?.as_str()?;
+        Some(format!("{} \"{pattern}\"", call.name))
+    }
+
+    fn render_result(&self, result: &ToolResultView) -> Option<String> {
+        // `None` means "draw it the plain way", which is what Ctrl+O asks for.
+        (!result.expanded).then(|| "40 matches in 6 files (Ctrl+O shows them)".to_owned())
+    }
+}
+```
+
+Three things about the contract:
+
+- `None` from either method keeps Tau's own rendering. An extension that only cares about results
+  implements one method; the other has a default.
+- `render_result` is told whether the person has opened the fold (`Ctrl+O`). A renderer that ignores
+  `expanded` and always returns a summary makes the fold a lie: the whole text is never on screen.
+- The **model is shown the real arguments and the real result.** This draws the transcript, not the
+  conversation. `[search](../../extensions/search/src/lib.rs)` uses it for exactly that: a search
+  that returns two hundred lines is two hundred lines for the model and one line for the person
+  until they ask.
+
+A renderer that panics is caught, its answer dropped, and the tool is drawn the plain way. The
+guard is in one place (`DrawOpinions`), so every front end behaves the same about it.
 ## Testing one
 
 `tau-coding` has a `testing` feature with a session whose model is a script you write.

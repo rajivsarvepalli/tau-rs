@@ -253,8 +253,6 @@ fixed route settings.
 
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.
-- A tool that draws its own call and result (`render_call`, `render_result`). The interface
-  draws every tool the same way.
 - `-e`, `--extension` and `--project-extensions` as ways to *load* code. Extensions are compiled
   in, and none comes from a project. What the flags are used for is here: `--without-extension`,
   `[extensions] off` in your own settings, and the same table in a trusted project's
