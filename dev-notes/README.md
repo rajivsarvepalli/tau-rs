@@ -937,6 +937,39 @@ word until I typed it to myself expecting a diff: a word that is not one of the 
 name, and the question a name answers is the diff. A command that makes you read its usage line
 before you can ask it a simple thing is a command you stop using.
 
+### 26. A gate that reads the conversation
+
+`extensions/seen-before-write` holds back a `write` whose file nobody in the conversation has been
+shown. It is the first extension here whose answer is not in itself: the gate walks
+`context.session.messages()` each time and works out what the model was given. What that reading
+turned up:
+
+- **A reading says which lines it returned, and how many were there.** A `read` that stopped at its
+  limit showed the beginning of a file, not the file, and the rest may have changed in ways the
+  beginning cannot show. The details the `read` tool already returns carry the answer, so this needed
+  no new field anywhere.
+- **The comparison is of time, not of contents.** A tool result carries the moment it was returned;
+  a file carries the moment it was last written. Two readings of the same file that differ only in a
+  change made in the same millisecond look unchanged, and a file copied in from another machine can
+  arrive with a time older than the reading it replaced. Both are said in the reason the model gets,
+  because a guard that is sometimes wrong has to at least be honest about it.
+- **`cat main.rs` is not `cat src/main.rs`.** The first version of this matched a command against a
+  path's last component, which credited one file with readings of another that shared its name. A
+  command has to carry the path as this project resolves it, absolute or spelled from the project.
+- **A result this program cannot read has shown nothing.** The first version guessed from the fields
+  it could see and answered "the beginning of it" for a result shape it did not recognise, which held
+  a write back with a reason that was not true. Unrecognised now means unseen.
+- **A branch nobody is on stops counting, and says so differently.** After `/tree` moves back past a
+  reading, the write that follows is refused as *never shown*, not as *shown and then changed*. The
+  conversation is the whole store, which is what makes a resumed session know what it was shown
+  before it was saved without anything being kept for the purpose.
+- **`!!` shows the person and nothing to the model**, so it opens no file. `!` shows both, so it does.
+  The rule is about what the model was given, not about which tool gave it.
+
+Two ways out are in the design rather than added to it: an empty file is nothing to lose, and a
+missing one is what `write` is for. A person who finds the guard wrong about their file system has
+`tau uninstall tau-ext-seen-before-write`, which is the same way out of `permission-gate`.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -956,8 +989,9 @@ These were made during the build without asking. Each can be made the other way.
 | The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | A hook of an extension that fails blocks what it was handling. | Letting it pass. |
 | The panic-in-a-destructor test asserts Windows's abort status and the hook's absence. | Dropping the assertion on Windows, which would go wrong in silence the other way. |
-| The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | Platform-dependent quoting is a parameter, with `cfg!` only choosing what to pass. | A `cfg!` branch, which can only ever be tested on the machine it is not. |
+| A `write` over a file nobody was shown is held back by an extension, not by the tool. | Making `write` refuse, which changes what the model is told about every project. |
+| The seen-before-write gate compares a result's timestamp with the file's last write, and says so. | Keeping a digest of every reading, which a restart loses and a branch cannot be reasoned about. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |
