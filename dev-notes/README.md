@@ -1374,3 +1374,33 @@ Both tests were checked against a `killpg` removed from `ProcessGroup::kill`: ea
 about three seconds with its own message, and passes with it restored. Synchronising on
 something the tool already has to do is the only version of this that is both deterministic
 and still a test.
+
+### 36. Git spells a Windows path one way and Tau spells it another
+
+`a_real_repository_is_described_from_its_own_files` failed only on Windows, at the assertion
+that says what the repository root is:
+
+```
+left:  "C:/Users/runneradmin/AppData/Local/Temp/.tmpz2AeGK/project"
+right: "\\\\?\\C:\\Users\\runneradmin\\AppData\\Local\\Temp\\.tmpz2AeGK\\project"
+```
+
+Git returns `C:/...` because Git pretends to be POSIX on Windows. The test compared against
+`std::fs::canonicalize`, which returns the *verbatim* `\\?\C:\...` form. Two honest spellings
+of one directory, and the extension had been showing the model the Git one.
+
+The reason that matters is not cosmetics. Everything else in the sentence the model is given --
+the path of each changed file, the working directory -- comes from a `Path`. A model handed two
+spellings of one directory in one message learns that paths in this tool cannot be compared,
+and the natural response is to stop comparing them and start guessing.
+
+So `rev-parse --show-toplevel` is now resolved: `canonicalize()`, then `plain_path()` to take
+the verbatim prefix back off, which is the spelling the rest of Tau uses and the one that keeps
+long paths working. A root that will not resolve is still reported as Git said it, because
+dropping it would make a repository look like the directory it was found in -- a wrong answer
+of the kind that is invisible.
+
+The lesson for the test is the one this repository already has written down: a Windows-only
+assertion written on a macOS machine proves nothing until it runs on Windows. Here the *test*
+was also wrong -- it asserted Git's spelling, which is neither spelling Tau uses -- and it had
+been passing on macOS only because the two agree when there is no `C:` and no verbatim prefix.
