@@ -33,9 +33,17 @@ scripted servers bind to `127.0.0.1` and talking to one of them is not using the
 that tries to leave the machine now fails in a moment with *connection refused* rather than
 succeeding, or hanging on a timeout far away.
 
-The same step asks first whether the guard works: it tries an external HTTPS request and **fails the
-job if the request succeeds**. A guard that does not bite is worse than no guard, because the green
-check that follows would be evidence of something that was never tested.
+The same step asks first whether the guard works, and **fails the job if the request succeeds**:
+`cargo test -p tau-ai --test network_guard -- --ignored` asks [`tau_ai::http::client`](../../crates/tau-ai/tests/network_guard.rs),
+the builder every provider request in this repository goes through, whether it can reach
+`https://example.com`. A guard that does not bite is worse than no guard, because the green check
+that follows would be evidence of something that was never tested.
+
+The probe is made with that client rather than with `curl` for a reason. The first version asked
+`curl`, and on Windows the runner answered `curl` through its own system proxy while the environment
+said otherwise: the step printed that the network was out of reach, and a client on the machine
+disagreed. `reqwest` is built here with `system-proxy`, so it is the client whose behaviour matters,
+and the one question worth asking is whether *it* can leave.
 
 Two things this catches and one thing it does not. It catches a test that reaches a real provider,
 and a test that reaches a model-config URL someone added to a fixture. It does not catch a test that

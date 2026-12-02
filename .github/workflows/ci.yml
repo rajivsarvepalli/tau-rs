@@ -6,8 +6,10 @@
 #   cargo test --workspace
 #
 # Nothing here contacts a model or a provider, and the test jobs prove it rather than trusting it:
-# they point every proxy variable at a port where nothing listens, and fail the job if a request
-# still gets through. See docs/internals/testing.md.
+# they point every proxy variable at a port where nothing listens, and ask the HTTP client this
+# repository actually uses whether it can still reach out. It is a diversion rather than a firewall:
+# what is proved is that no client honouring the proxy environment can leave, which covers every
+# request the suite makes. See docs/internals/testing.md.
 #
 # `tau install` is tested by a test that is ignored by default, because it builds Tau in
 # release mode. It runs on a merge to main and on a manual run, where the extra minutes do
@@ -88,9 +90,24 @@ jobs:
       # not as a connection refused to a port nobody listens on.
       - name: cargo test --no-run
         run: cargo test --workspace --locked --all-targets --no-run
+      # On Windows the proxy environment is only half the story: `reqwest` is built with
+      # `system-proxy`, and the runner image has a working system proxy of its own, which a client
+      # may answer to instead. So the machine's own setting is pointed at the same dead port, with
+      # loopback left alone for the same reason as `NO_PROXY`. If this step is ever refused (it needs
+      # the rights the runner user has and a runner that lets it be asked), the guard downstream fails
+      # and says so; it is not silently skipped.
+      - name: The system proxy is out of reach too
+        if: runner.os == 'Windows'
+        run: netsh winhttp set proxy proxy-server="http=127.0.0.1:1;https=127.0.0.1:1" bypass-list="127.0.0.1;localhost"
+
       # One step, because the guard and what it guards are one claim: the suite passes *without*
       # reaching anything. The check comes first and fails the job when a request *works* — a guard
       # that does not bite turns a green run into a lie about someone else's uptime.
+      #
+      # It asks the question of `tau_ai::http::client`, the builder every provider request here goes
+      # through. It used to ask `curl`, and on Windows the runner answered `curl` through its own
+      # system proxy while the environment said otherwise: the step claimed the network was out of
+      # reach, and a client on the machine disagreed. See crates/tau-ai/tests/network_guard.rs.
       - name: The suite passes with the network out of reach
         shell: bash
         env:
@@ -99,11 +116,7 @@ jobs:
           ALL_PROXY: socks5h://127.0.0.1:1
           NO_PROXY: 127.0.0.1,localhost,::1
         run: |
-          if curl -sS --max-time 10 https://example.com -o /dev/null 2> /dev/null; then
-            echo "::error::an external HTTPS request succeeded, so the proxy guard is not in place"
-            exit 1
-          fi
-          echo "external requests fail, as they must for what follows"
+          cargo test --locked -p tau-ai --test network_guard -- --ignored --nocapture
           cargo test --workspace --locked --all-targets
           # The documentation examples are compiled and run here too, and `#![doc]` links are
           # checked by the references' own tests in the step above.

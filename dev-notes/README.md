@@ -361,6 +361,28 @@ sorts after it. The order in a shared file is part of the shared format, so a ha
 test fixture was changing the order the assertions compare. Both fixtures join part by part now, with
 a note about why the spelling is the point.
 
+The last Windows failure was neither the program's nor a test's. It was **the CI's own proof of
+isolation**, and it failed by passing. The test step points `HTTP_PROXY`, `HTTPS_PROXY` and
+`ALL_PROXY` at a port where nothing listens, and used to begin by asking `curl` whether an external
+request still worked, failing the job if it did. On Windows that check went the wrong way: the runner
+answered `curl` through its own system proxy, the request succeeded, and the step reported that the
+network was out of reach while a client on the machine disagreed. Had the guard agreed with itself the
+job would have been green and the claim in its comment would have been false — which is the case the
+check was written to catch, arriving as a failure of the check rather than of a test.
+
+It asks `tau_ai::http::client` now, the builder every provider request in this repository goes
+through, in a test that is `#[ignore]`d because it asserts that a request *fails* and is therefore
+untrue on any ordinary machine. `reqwest` is built here with `system-proxy`, so the client and `curl`
+can disagree about the same environment, and the client is the one whose agreement matters. The two
+directions were both run before this was believed: with the network open the probe fails with
+"was reached (status 200 OK)", and with the proxy variables set it passes. A guard that has only ever
+been run in the state it hopes for has not been tested.
+
+What it proves is narrower than the first version's comment claimed, and the documentation now says
+the narrower thing: a diversion, not a firewall. Nothing intercepts a client that ignores the proxy
+environment, and a test that opened a raw socket to an address would sail past this. The claim kept
+to is the one that covers every request the suite can make.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -377,6 +399,7 @@ These were made during the build without asking. Each can be made the other way.
 | The version is 0.5.0. | Continuing the Python version's numbering. |
 | The trust question opens on "Not now" and takes no key for a moment. | Opening on "Trust this folder", as the Python version does. |
 | Without a terminal, a prompt is answered in print mode. | Refusing to start without `-p`, as the Python version does. |
+| The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | A hook of an extension that fails blocks what it was handling. | Letting it pass. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
