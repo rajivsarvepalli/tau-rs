@@ -136,6 +136,8 @@ pub struct SessionOptions {
     /// Trust the project's own files for this run (`Some(true)`), or not (`Some(false)`).
     /// It is a decision about the project the session opens in. A session of another
     /// project that the run goes on to is decided on its own.
+    /// Names of extensions not to use for this session, added to what the configuration says.
+    pub extensions_off: Vec<String>,
     pub trust_override: Option<bool>,
     /// Asks the user about an unknown project. Without it, an unknown project is not trusted.
     pub trust_prompt: Option<Arc<dyn TrustPrompt>>,
@@ -186,6 +188,7 @@ impl SessionOptions {
             allowed_tools: None,
             skills_enabled: true,
             context_files_enabled: true,
+            extensions_off: Vec::new(),
             trust_override: None,
             trust_prompt: None,
             extensions: Vec::new(),
@@ -712,6 +715,12 @@ impl CodingSession {
             diagnostics.push(ResourceDiagnostic::new("project-trust", severity, format_trust_diagnostic(&trust.0, &trust.1)));
         }
 
+        // Extensions are filtered after trust, because a project's own file is one of the places
+        // that can turn one off and an untrusted project gets no say.
+        let (exclusions, notes) = crate::extensions::extension_exclusions(&options.paths, &options.config, &cwd, trust.1.trusted, &options.extensions_off);
+        diagnostics.extend(notes);
+        let (extensions, unmatched) = crate::extensions::apply_extensions_off(&extensions, &exclusions);
+        diagnostics.extend(unmatched.into_iter().map(|message| ResourceDiagnostic::new("extensions", Severity::Warning, message)));
         let registrations = register_extensions(&extensions, &cwd, &options.paths);
         diagnostics.extend(registrations.problems.iter().map(|problem| ResourceDiagnostic::new("extension", Severity::Warning, problem.clone())));
         let mut catalog = options.catalog.clone().with_user_tables(registrations.providers.clone()).map_err(|error| SessionError::Setup(error.0))?;

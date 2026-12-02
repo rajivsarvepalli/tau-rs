@@ -151,6 +151,13 @@ impl TauPaths {
         cwd.join(".agents")
     }
 
+    /// The project's own settings file. Only some tables of it are read; see
+    /// [`crate::config::Config::load_project`] -- a project file that appeared to set a global
+    /// preference and did nothing would be worse than one that cannot exist.
+    pub fn project_config_file(&self, cwd: &Path) -> PathBuf {
+        self.project_tau_dir(cwd).join("config.toml")
+    }
+
     /// The directory holding the sessions of one project, for example
     /// `sessions/home-repos-tau-a1b2c3`.
     pub fn project_sessions_dir(&self, cwd: &Path) -> PathBuf {

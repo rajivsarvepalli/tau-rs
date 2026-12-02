@@ -735,6 +735,14 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
         Command::Doctor => doctor(paths, extensions),
         Command::Install { source, force } => install::install(paths, source.as_deref(), force),
         Command::Uninstall { name } => install::uninstall(paths, &name),
-        Command::Extensions { json } => install::list(paths, extensions, json),
+        Command::Extensions { json } => {
+            // Both files are read for display, a project's even when nothing has decided its trust,
+            // because "what would be left out here" is the question `tau extensions` is asked to
+            // answer. `list` says where each name came from; a session applies the trust rule.
+            let (config, _) = tau_coding::config::Config::load(&paths.config_file()).unwrap_or_default();
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[]);
+            install::list(paths, extensions, &off, json)
+        }
     }
 }

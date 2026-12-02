@@ -178,6 +178,12 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
         _ => None,
     };
     options.extensions = if args.no_extensions { Vec::new() } else { extensions };
+    options.extensions_off = args.without_extension.iter().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect();
+    if args.no_extensions {
+        // Nothing is in use, so a name to leave out cannot fail to match. Reporting the whole list
+        // as unmatched would turn one flag into a page of complaints about the other.
+        options.extensions_off.clear();
+    }
     options.max_turns = args.max_turns;
     options.docs = install::documentation();
     if args.auto_compact_threshold.is_some() {

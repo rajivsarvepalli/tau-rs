@@ -35,6 +35,12 @@ impl Sandbox {
         tau_coding::fsutil::plain_path(&self.root.path().join("project").canonicalize().unwrap())
     }
 
+    /// The Tau home the sandboxed run is given, which is where its `config.toml` has to be for the
+    /// run to read it.
+    fn tau_home(&self) -> PathBuf {
+        self.root.path().join("user/.tau")
+    }
+
     /// `tau` in the project, with the model's scripted turns, not started yet.
     fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
         let script = self.root.path().join("script.json");
@@ -831,4 +837,41 @@ fn a_run_is_not_ended_by_a_standard_error_that_nobody_reads() {
     let mut command = sandbox.command(&["hello"], &["-p", "say hello"]);
     let output = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(writer).output().unwrap();
     assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "hello\n"));
+}
+
+#[test]
+fn a_name_left_out_by_flag_that_matches_nothing_is_said_out_loud() {
+    // The stock binary has no extensions, which is the clearest place to check that an exclusion
+    // nobody can satisfy is reported rather than swallowed: the flag was typed, a name was given,
+    // and nothing in this build answers to it.
+    let sandbox = Sandbox::new();
+    let said = sandbox.tau(&["hello"], &["--without-extension", "search", "-p", "say hello"], None);
+    assert_eq!(said.status, 0, "{}", said.stderr);
+    assert_eq!(said.stdout, "hello\n");
+    assert!(
+        said.stderr.contains("search turned off by --without-extension names no extension of this build"),
+        "the unmatched name passed without a word: {:?}",
+        said.stderr
+    );
+}
+
+#[test]
+fn the_extensions_listing_shows_what_your_settings_leave_out() {
+    let sandbox = Sandbox::new();
+    // Nothing has made the home yet: a run creates it, and this writes settings before one.
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(sandbox.tau_home().join("config.toml"), "[extensions]\noff = [\"browser\"]\n").unwrap();
+    let listed = sandbox.tau(&[], &["extensions", "--json"], None);
+    assert_eq!(listed.status, 0, "{}", listed.stderr);
+    let read: Value = serde_json::from_str(&listed.stdout).unwrap();
+    let off = read["off"].as_array().unwrap_or_else(|| panic!("no `off` in {}", listed.stdout));
+    assert_eq!(off.len(), 1, "{}", listed.stdout);
+    assert_eq!(off[0]["name"], "browser");
+    assert!(off[0]["source"].as_str().is_some_and(|source| source.ends_with("config.toml")), "{off:?}");
+    // The name is shown apart, not subtracted: `tau extensions` is where you see what the binary has.
+    assert!(
+        read["inThisTau"].as_array().unwrap().is_empty(),
+        "the stock build has no extensions to leave out, so nothing should appear as removed: {}",
+        read["inThisTau"]
+    );
 }

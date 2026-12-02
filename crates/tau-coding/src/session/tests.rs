@@ -1,3 +1,4 @@
+mod extensions_off;
 mod huggingface;
 mod lifecycle;
 mod naming;
@@ -47,6 +48,7 @@ struct Fixture {
     paths: TauPaths,
     cwd: PathBuf,
     provider: FakeProvider,
+    extensions: Vec<Arc<dyn crate::extensions::Extension>>,
 }
 
 fn fixture(turns: impl IntoIterator<Item = FakeTurn>) -> Fixture {
@@ -56,7 +58,7 @@ fn fixture(turns: impl IntoIterator<Item = FakeTurn>) -> Fixture {
     let cwd = base.join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     let paths = TauPaths::new(base.join("home/.tau"), base.join("home/.agents"));
-    Fixture { _root: root, paths, cwd, provider: FakeProvider::new(turns) }
+    Fixture { _root: root, paths, cwd, provider: FakeProvider::new(turns), extensions: Vec::new() }
 }
 
 impl Fixture {
@@ -67,11 +69,18 @@ impl Fixture {
         let mut options = SessionOptions::new(self.paths.clone(), &self.cwd, config, catalog);
         options.provider = Some("fake".to_owned());
         options.provider_override = Some(Arc::new(self.provider.clone()));
+        options.extensions = self.extensions.clone();
         options
     }
 
     async fn open(&self) -> CodingSession {
         CodingSession::open(self.options()).await.unwrap()
+    }
+
+    /// Extensions to hand the session, as `tau install` would have put them in the binary.
+    fn with_extensions(mut self, extensions: Vec<Arc<dyn crate::extensions::Extension>>) -> Self {
+        self.extensions = extensions;
+        self
     }
 }
 

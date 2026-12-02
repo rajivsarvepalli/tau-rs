@@ -83,6 +83,7 @@ counterparts in `~/.tau`. Tau writes nothing there.
 |---|---|
 | `AGENTS.md` (or `CLAUDE.md`) | [Instructions](../guides/project-instructions.md) for this project, in the root and in any directory below it. |
 | `.tau/AGENTS.md`, `.agents/AGENTS.md` | More instructions. |
+| `.tau/config.toml` | The project's own settings, read for `[extensions] off` only, and only once the project is trusted. Anything else in it is reported as not read. See [configuration](configuration.md#leaving-an-extension-out). |
 | `.tau/skills/`, `.agents/skills/` | The project's skills. |
 | `.tau/prompts/`, `.agents/prompts/` | The project's prompt templates. |
 | `.tau/SYSTEM.md`, `.tau/APPEND_SYSTEM.md` | The project's system prompt files. |

@@ -431,6 +431,74 @@ pub(crate) fn name_extensions(extensions: &[Arc<dyn Extension>]) -> (Vec<NamedEx
     (named, problems)
 }
 
+/// An extension left out of a run, and who said so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Excluded {
+    /// The extension's name, as it gave it.
+    pub name: String,
+    /// What asked for it: one of the two files, or the flag. A person reading "keep-secrets is
+    /// off" needs to know which file to open to change it, so the source is carried rather than
+    /// the names being flattened into one set.
+    pub source: String,
+}
+
+/// Names to leave out of a run, in the order they were said, each with the place that said it.
+///
+/// Three places can turn a compiled-in extension off: the user's `config.toml`, the project's own
+/// `.tau/config.toml` -- only when that project is trusted -- and `--without-extension` for one
+/// run. There is no list that turns one *on*, because what is available is decided by which crates
+/// `tau install` put into the binary. These settings only subtract, which is also why a project
+/// file cannot add an extension it thought of: the person's own build is the ceiling.
+///
+/// The second value is what the project's file said about settings this one table cannot set.
+pub fn extension_exclusions(
+    paths: &TauPaths,
+    config: &crate::config::Config,
+    cwd: &Path,
+    trusted: bool,
+    extra: &[String],
+) -> (Vec<Excluded>, Vec<crate::resources::ResourceDiagnostic>) {
+    let mut off: Vec<Excluded> =
+        config.extensions.off.iter().map(|name| Excluded { name: name.clone(), source: paths.config_file().display().to_string() }).collect();
+    let mut notes = Vec::new();
+    if trusted {
+        let path = paths.project_config_file(cwd);
+        // A project file that cannot be read or parsed is a diagnostic and not a session that
+        // fails to open: trusting a project and finding a typo in its file happen together.
+        match crate::config::Config::load_project(&path) {
+            Ok((project, found)) => {
+                notes.extend(found);
+                off.extend(project.extensions.off.iter().map(|name| Excluded { name: name.clone(), source: path.display().to_string() }));
+            }
+            Err(error) => notes.push(crate::resources::ResourceDiagnostic::new("config", crate::resources::Severity::Warning, error.0)),
+        }
+    }
+    off.extend(extra.iter().map(|name| Excluded { name: name.clone(), source: "--without-extension".to_owned() }));
+    (off, notes)
+}
+
+/// Drop the excluded extensions, and report an exclusion that matched nothing.
+///
+/// It filters the *named* list, so a name that was going to be shadowed is matched by the name it
+/// would have been reached under -- which is the name `tau extensions` shows and the only spelling
+/// a person could have copied into a config file.
+///
+/// A name that matches nothing has to be said out loud.
+///
+/// A name that matches nothing has to be said out loud. `off = ["keep-sekrets"]` leaves the thing
+/// the person meant to remove running, and the mistake is invisible from the file -- the list of
+/// what the binary has lives elsewhere. Silence here would be a hole in the one setting whose whole
+/// purpose is removing something.
+pub(crate) fn apply_extensions_off(extensions: &[NamedExtension], off: &[Excluded]) -> (Vec<NamedExtension>, Vec<String>) {
+    let kept: Vec<NamedExtension> = extensions.iter().filter(|named| !off.iter().any(|excluded| excluded.name == named.name)).cloned().collect();
+    let unmatched = off
+        .iter()
+        .filter(|excluded| !extensions.iter().any(|named| named.name == excluded.name))
+        .map(|excluded| format!("{} turned off by {} names no extension of this build; `tau extensions` lists what it has", excluded.name, excluded.source))
+        .collect();
+    (kept, unmatched)
+}
+
 /// Collect what every extension registers for a session in `cwd`.
 pub fn collect_registrations(extensions: &[Arc<dyn Extension>], cwd: &Path, paths: &TauPaths) -> Registrations {
     let (extensions, problems) = name_extensions(extensions);
@@ -470,4 +538,56 @@ pub mod prelude {
     pub use super::{Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, UiBridge};
     pub use crate::events::{NoticeLevel, SessionEvent};
     pub use crate::session::{CodingSession, ExtensionSession, SessionHandle, StreamingBehavior};
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Excluded, NamedExtension, apply_extensions_off};
+    use crate::extensions::Extension;
+    use std::sync::Arc;
+
+    struct Named(&'static str);
+
+    impl Extension for Named {
+        fn name(&self) -> &str {
+            self.0
+        }
+    }
+
+    fn named(names: &[&'static str]) -> Vec<NamedExtension> {
+        names.iter().map(|name| NamedExtension { name: (*name).to_owned(), extension: Arc::new(Named(name)) as Arc<dyn Extension> }).collect()
+    }
+
+    fn off(name: &'static str, source: &'static str) -> Excluded {
+        Excluded { name: name.to_owned(), source: source.to_owned() }
+    }
+
+    #[test]
+    fn an_excluded_name_removes_that_one_extension_only() {
+        let (kept, unmatched) = apply_extensions_off(&named(&["search", "memory"]), &[off("search", "config.toml")]);
+        assert_eq!(kept.iter().map(|named| named.name.as_str()).collect::<Vec<_>>(), ["memory"]);
+        assert!(unmatched.is_empty(), "{unmatched:?}");
+    }
+
+    #[test]
+    fn a_name_that_matches_nothing_is_reported_with_the_place_that_said_it() {
+        // Both halves of the message matter: which name, and which file to open. A build with no
+        // extensions at all still reports it, because a name typed into a config file against the
+        // stock binary is exactly as wrong as anywhere else.
+        let (kept, unmatched) = apply_extensions_off(&named(&["memory"]), &[off("keep-sekrets", "/home/u/.tau/config.toml")]);
+        assert_eq!(kept.iter().map(|named| named.name.as_str()).collect::<Vec<_>>(), ["memory"]);
+        assert_eq!(unmatched, ["keep-sekrets turned off by /home/u/.tau/config.toml names no extension of this build; `tau extensions` lists what it has"]);
+    }
+
+    #[test]
+    fn several_names_in_several_places_all_apply() {
+        let exclusions = [off("search", "a"), off("memory", "b"), off("browser", "c")];
+        let (kept, unmatched) = apply_extensions_off(&named(&["search", "memory", "tasks"]), &exclusions);
+        assert_eq!(kept.iter().map(|named| named.name.as_str()).collect::<Vec<_>>(), ["tasks"]);
+        // Only the one that named nothing is complained about, and it is the third.
+        assert_eq!(unmatched.len(), 1, "{unmatched:?}");
+        assert!(unmatched[0].contains("browser"), "{}", unmatched[0]);
+    }
 }
