@@ -146,17 +146,10 @@ impl ExtensionSession {
     ///
     /// An extension that keeps state of its own has to answer two questions when it is asked for
     /// it: which type is mine, and which of these entries still count. This answers the second by
-    /// reading only the current line, so a value saved in a branch that was abandoned does not
+    /// walking only the current line, so a value saved in a branch that was abandoned does not
     /// come back. The last of what it returns is the current one; all of them are the history.
     pub fn custom_entries(&self, custom_type: &str) -> Vec<serde_json::Value> {
-        self.inner
-            .line()
-            .iter()
-            .filter_map(|entry| match &entry.kind {
-                tau_agent::session::EntryKind::Custom { custom_type: written, data } if written == custom_type => Some(data.clone()),
-                _ => None,
-            })
-            .collect()
+        self.inner.custom_data(custom_type)
     }
 
     pub async fn continue_run(&self) -> Result<PromptOutcome, SessionError> {

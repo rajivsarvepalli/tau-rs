@@ -98,7 +98,8 @@ turns.
 ## More tools
 
 [Extensions](../guides/extensions.md) add tools, and can replace one of these four by
-registering a tool with its name. `tau --tools read,bash` limits a run to the tools named,
+registering a tool with its name — [tasks](../../extensions/tasks/src/lib.rs), for example,
+adds `tasks`, the list of steps being kept for the job. `tau --tools read,bash` limits a run to the tools named,
 and `tau --no-tools` gives the model none.
 
 The [search](../../extensions/search/src/lib.rs) example adds two tools of its own, `search`

@@ -22,7 +22,7 @@ mod tree;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1036,6 +1036,31 @@ impl CodingSession {
             // damaged file, and the whole of it is the honest answer rather than nothing.
             None => core.entries.clone(),
         }
+    }
+
+    /// The data stored on the current line by [`append_custom_entry`](Self::append_custom_entry),
+    /// under one type, oldest first.
+    ///
+    /// This walks the line without copying the entries it passes: a caller that asks before every
+    /// model request is asking often, and a session can hold ten thousand entries. What it
+    /// returns are the values it matched.
+    pub fn custom_data(&self, custom_type: &str) -> Vec<serde_json::Value> {
+        let core = self.core();
+        let by_id: HashMap<&str, &SessionEntry> = core.entries.iter().map(|entry| (entry.id.as_str(), entry)).collect();
+        let mut found = Vec::new();
+        let mut id = core.leaf_id.as_deref();
+        let mut seen = HashSet::new();
+        while let Some(current) = id.filter(|id| seen.insert(*id)) {
+            let Some(entry) = by_id.get(current) else { break };
+            if let EntryKind::Custom { custom_type: written, data } = &entry.kind
+                && written == custom_type
+            {
+                found.push(data.clone());
+            }
+            id = entry.parent_id.as_deref();
+        }
+        found.reverse();
+        found
     }
 
     /// The replay of the active branch.
