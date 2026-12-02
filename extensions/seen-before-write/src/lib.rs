@@ -160,7 +160,8 @@ fn seen(context: &ExtensionContext, path: &Path) -> Shown {
                 // taken on faith here: `cat notes.md` showed the file, and its time says whether it
                 // is still that file.
                 let whole = !bash.truncated;
-                step(whole, bash.timestamp, written)
+                // A shell command that printed a file is a reading of it, not an authorship of it.
+                step(whole, bash.timestamp, written, false)
             }
             _ => continue,
         };
@@ -189,15 +190,37 @@ fn covered(details: &Value, shown: i64, written: Option<i64>) -> Shown {
     if !whole && details.get("totalLines").is_none() && details.get("created").is_none() && details.get("diff").is_none() {
         return Shown::Never;
     }
-    step(whole, shown, written)
+    // A `write` or an `edit` means the model put those bytes there itself; a `read`, a `cat`, a
+    // search are readings, which somebody else may have raced.
+    let wrote_it = details.get("created").is_some() || details.get("diff").is_some();
+    step(whole, shown, written, wrote_it)
 }
 
 /// The answer for one reading: the whole file, the beginning of it, nothing since, or nothing at all.
-fn step(whole: bool, shown: i64, written: Option<i64>) -> Shown {
+fn step(whole: bool, shown: i64, written: Option<i64>, wrote_it: bool) -> Shown {
     // `None` is a file with no last-write time to be had, which is treated as unchanged: the guard
     // is about overwriting what nobody has seen, and a file whose time cannot be read is not the
     // case to start refusing on.
-    let moved = written.is_some_and(|written| written > shown);
+    //
+    // A file whose last write is in the *same millisecond* as the reading, however, says nothing
+    // about which came first -- and the question this answers is whether the model's picture is
+    // still current. So the comparison is `>=`, failing closed: being wrong in that direction costs
+    // one extra `read`, while being wrong the other way overwrites a change somebody made, which is
+    // the whole reason the extension exists. Not a theoretical worry -- on a busy runner the test
+    // `a_file_that_changed_after_it_was_read_is_not_the_file_that_was_read` wrote its file in the
+    // millisecond the read finished, the strict `>` found nothing moved, and the write ran.
+    // A file whose last write is in the *same millisecond* as the reading says nothing about which
+    // came first, so equality counts as moved: being wrong that way costs one extra `read`, being
+    // wrong the other way overwrites a change somebody just made. That is what a strict `>` got
+    // wrong on a busy runner.
+    //
+    // Equality is *expected*, though, when the covering answer was itself a write -- the file's
+    // last-write time is that write's own timestamp, by construction. Counting it as moved made the
+    // model's second edit of a file it had just written refuse itself, which is what the first
+    // version of this fix did on Windows, where two calls share a millisecond routinely rather than
+    // rarely. So the tie is spent by what the last answer was: a reading may have been raced, a
+    // write was not.
+    let moved = written.is_some_and(|written| written > shown || (!wrote_it && written == shown));
     match (whole, moved) {
         (true, false) => Shown::Whole,
         (true, true) => Shown::Stale,
@@ -378,12 +401,23 @@ mod tests {
 
     #[test]
     fn a_file_written_after_the_reading_is_a_different_file() {
-        assert!(matches!(step(true, 100, Some(90)), Shown::Whole), "unchanged since");
-        assert!(matches!(step(true, 100, Some(110)), Shown::Stale), "written after");
-        assert!(matches!(step(false, 100, Some(110)), Shown::Stale), "part shown and written after");
+        assert!(matches!(step(true, 100, Some(90), false), Shown::Whole), "unchanged since");
+        assert!(matches!(step(true, 100, Some(110), false), Shown::Stale), "written after");
+        // The same millisecond is not evidence of an ordering. This is the case a busy runner
+        // lands on: the reading and the person's save finish within one tick, `>` finds nothing
+        // moved, and a write over a file nobody has seen runs.
+        assert!(matches!(step(true, 100, Some(100), false), Shown::Stale), "a write in the same millisecond as the read was treated as unchanged");
+        assert!(matches!(step(false, 100, Some(100), false), Shown::Stale), "part shown, same millisecond");
+        // The half the first version of this fix got wrong: equality after the model's OWN write is
+        // the ordinary case -- that is what writing a file does to its timestamp -- and holding it
+        // made a model's second edit of a file it had just written refuse itself. On Windows, where
+        // two calls share a millisecond routinely, `>=` alone broke
+        // `a_file_the_conversation_wrote_is_a_file_it_knows` on the first run after it landed.
+        assert!(matches!(step(true, 100, Some(100), true), Shown::Whole), "the model was told its own write had changed the file");
+        assert!(matches!(step(false, 100, Some(110), false), Shown::Stale), "part shown and written after");
         // A file with no last-write time to be had is treated as unchanged: the guard is about
         // overwriting what nobody has seen, not about file systems that cannot answer questions.
-        assert!(matches!(step(true, 100, None), Shown::Whole));
+        assert!(matches!(step(true, 100, None, false), Shown::Whole));
     }
 
     #[test]

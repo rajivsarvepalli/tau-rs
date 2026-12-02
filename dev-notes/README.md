@@ -1571,3 +1571,56 @@ be asked whether it has arrived, ask it. This is the fourth time this session a 
 synchronization has been replaced by a signal from the thing being timed (`ready.txt`, the
 first-line grace, the stop-vs-drain ordering, and now the interrupt), which suggests it wants to be
 a rule rather than four repairs.
+
+### 41. The same millisecond is not an ordering
+
+`seen-before-write` asks whether a file moved since the model was shown it, and compared with
+`>`: a file whose last write is *newer* than the reading is stale. On a busy ubuntu runner,
+`a_file_that_changed_after_it_was_read_is_not_the_file_that_was_read` failed -- the write ran,
+over a file the model had never seen in its current state.
+
+The person's editor had saved in the **same millisecond** the read finished. `100 > 100` is
+false, so the guard decided the file had not changed, from evidence that says nothing of the
+sort.
+
+It is now `>=`, which fails closed, and the reason is that the two directions do not cost the
+same thing. Being wrong one way costs one extra `read` in a case measured in milliseconds;
+being wrong the other way overwrites a change a person made a heartbeat ago, which is the
+entire event this extension was written to prevent. A guard that needs a tie-break should
+spend the tie on the side that is hard to undo.
+
+Two notes on the shape of it.
+
+`None` -- a file whose time cannot be read -- is still treated as unchanged, and that is *not*
+inconsistent with failing closed: the guard is about overwriting what nobody has seen, and an
+unreadable timestamp is not evidence that something was seen. The two `None` decisions look
+similar and answer different questions, which is worth writing down because the next reader
+will try to make them agree.
+
+And the unit assertion is the cheap one: equality after a *reading* must be `Stale`. The
+integration test that caught this can fail to catch it -- it depends on a millisecond collision
+a quiet machine never produces -- but the equality case has no such dependence.
+
+**Then my fix broke something else, and Windows said so.** `>=` on its own treats equality after
+the model's **own write** as a change too -- but that equality is the ordinary case: writing a
+file is exactly what sets its timestamp. So a model editing a file it had just written was
+refused by its own earlier edit, in `a_file_the_conversation_wrote_is_a_file_it_knows`. On macOS
+the two calls rarely share a millisecond; on Windows they do routinely, which is why only CI
+found it -- and why the branch that fixes a data-loss race was itself reverted by a
+correctness-free annoyance on the platform it was being tested on.
+
+The rule is now split by *what the last answer was*:
+
+```rust
+let moved = written.is_some_and(|written| written > shown || (!wrote_it && written == shown));
+```
+
+A reading may have been raced by a save in the same tick, so equality is a change. A write
+produced that equality itself, so it is not. Each half is tested against the failure it
+prevents: put `>` back and the reading case fails; put `>=` back and the writing case fails.
+A rule with a case distinction needs an assertion for each side of it, or the next
+simplification looks like progress.
+
+The general shape: `>=` was *failing closed*, which is usually right, and it was still wrong,
+because the two kinds of equality mean different things. A tie-break rule is not one decision;
+it is one decision per situation that can produce a tie.
