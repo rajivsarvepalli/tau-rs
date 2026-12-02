@@ -2433,6 +2433,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-changes"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "tau-coding",
+ "tokio",
+]
+
+[[package]]
 name = "tau-ext-checkpoints"
 version = "0.5.0"
 dependencies = [

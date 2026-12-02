@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Fifteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Sixteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -51,6 +51,8 @@ are for:
   said in it, from inside the one you are in.
 - [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
   can see, and reads it back from the conversation so a resume does not lose it.
+- [changes](../../extensions/changes/src/lib.rs) answers "which files did we touch" from the
+  conversation itself, so it follows the branch you are on.
 - [budget](../../extensions/budget/src/lib.rs) holds the doing tools back once a session has spent
   what you said it may.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,

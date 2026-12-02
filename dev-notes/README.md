@@ -776,6 +776,37 @@ would have woken it.
 The three tests together say the whole behaviour: a silent command says it is waiting, a talking
 command is never told it is silent, and a fast command sends nothing at all.
 
+### 23. "Which files did we touch", answered from the conversation
+
+`/changes` (an extension, not a command in the core) reads the session's own messages for `write`
+and `edit` calls, pairs each with the result that answered it, and lists the files in the order they
+were first touched — with the last attempt's outcome said, because "we edited it, then the next edit
+failed" is a different truth from "we edited it".
+
+It needs no new surface in Tau, which is the point of writing it as an example: `session.messages()`
+is already the conversation, `tool_call_id` already ties an answer to its question, and the tools
+already report `created` in their result details. The listing is a fold over things that were always
+in the session.
+
+Two decisions in it are about honesty rather than features.
+
+**It follows the branch.** The conversation is what the model is reading, so it is what "what we did"
+means. `messages()` is the active path already, and the test goes back over a branch to prove it:
+a file written on a line of conversation the person abandoned is not something this session changed.
+The file on disk still holds the entry; the answer does not count it.
+
+**One file, however many ways it was named.** A model says `src/a.rs`, then `./src/a.rs`, then the
+absolute path, and means one file. Grouping on the words would show three rows — or two, which is
+worse, because it looks like a real distinction — and nothing on the screen would tell a person the
+rows were the same file. So paths are taken from the session's directory, the parts that say "here"
+are dropped, and anything inside the project is shown relative to it. Nothing is resolved through
+the file system: a write that failed created nothing to resolve, and the list is about attempts as
+much as successes, which is also why it says "last attempt failed" rather than only counting the
+ones that worked.
+
+The sentence it ends with is the one that matters most: *what a shell command changed is not here*.
+A list of changes that is quietly incomplete is worse than a shorter list that says what it left out.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
