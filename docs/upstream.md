@@ -239,7 +239,7 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how, and six of the nine examples here are the Python
+  [the guide](guides/extensions.md) shows how, and six of the ten examples here are the Python
   version's own six, in Rust.
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.

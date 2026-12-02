@@ -277,6 +277,35 @@ another name instead*, because the actual failure mode of a refused write is a c
 which no gate can see coming — the sentence is aimed at the model, and the paragraph is aimed at the
 person deciding whether to install this.
 
+### 12. A hand-off written from the record, not from a summary
+
+`extensions/handoff` answers a question that comes up every time a session gets long: how do you start
+again without losing what was established? It writes a Markdown digest of the session — the first
+prompt, the files a tool reported changing and in what order, the last thing the model said — taken
+from the conversation, with nothing generated.
+
+The design decision is the one worth keeping: **a hand-off must be checkable against the record.** A
+summary a model writes can leave out the one constraint that matters, and there is no way to tell from
+reading it that it did. A digest assembled from tool results cannot leave out a file that was changed,
+because the file list *is* the tool results. What it cannot do is explain why, and the header says so
+instead of pretending otherwise.
+
+- **A blank section is a lie by omission.** A session that changed no files gets `(no files were
+  changed)` written out, not an empty heading: a reader who finds nothing there reads "nothing
+  changed", which is a different and worse claim than "this session did not get that far". Same for a
+  session that was never asked anything — which happens, and is worth seeing.
+- **It recognises its own file.** `HANDOFF.md` is a name a person may have notes under, so the marker
+  line decides whether overwriting is what was meant, and an existing file that is not ours is refused
+  with the way out in the same sentence. A second `/handoff` in the same session replaces the first,
+  because that is what asking twice means.
+- **The closing is the newest thing said; the ask stays the oldest.** A test asserted the opposite and
+  was wrong: a hand-off that "updated" the original question would be describing a different task than
+  the one the next session is picking up.
+
+It needed two accessors on `ExtensionSession` (`session_id`, `session_name`), which is the second time
+an extension has wanted the session's own identity — anything that writes a line about a session needs
+what it is called — so they were added there rather than worked around.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -294,6 +323,7 @@ These were made during the build without asking. Each can be made the other way.
 | The trust question opens on "Not now" and takes no key for a moment. | Opening on "Trust this folder", as the Python version does. |
 | Without a terminal, a prompt is answered in print mode. | Refusing to start without `-p`, as the Python version does. |
 | A hook of an extension that fails blocks what it was handling. | Letting it pass. |
+| A session digest is assembled from the record, never generated. | A model-written summary, which cannot be checked against what happened. |
 | `/pin`, `/unpin` and the gate read through one function. | A lazily loaded list, which let the command say "nothing is pinned" while the gate refused writes. |
 | A pinned path is folded by hand, not with `canonicalize`. | Asking the file system, which cannot answer about a file that must never be created. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
