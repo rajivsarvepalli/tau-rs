@@ -580,15 +580,23 @@ mod tests {
         );
         assert_eq!(fixture.store.nearest(&fixture.project).unwrap().map(|(path, _)| path), Some(Path::new(kept).to_path_buf()));
 
-        // A path has two spellings on Windows, and this version reads a canonicalized one. Where
-        // the plain spelling is kept — which is everywhere but a path long enough to need the
-        // verbatim form — the other name of the same directory still finds the decision.
-        #[cfg(windows)]
-        {
-            let verbatim = format!(r"\\\\?\\{}", fixture.project.display());
-            assert!(!verbatim.contains(kept.as_ref()), "the plain spelling is what was written: {kept}");
-            assert!(fixture.store.nearest(Path::new(&verbatim)).unwrap().is_some(), "{verbatim} is the same directory and is still trusted");
-        }
+        // A path has two spellings on Windows, and this version reads a canonicalized one: the
+        // plain spelling is what the store keeps, so the other name of the same directory has to
+        // find the same decision. Built from the plain one, because a temporary directory is
+        // already resolved here and a resolved path on Windows carries the prefix — adding it to
+        // a path that has it makes a name for nothing.
+        //
+        // This is written as an `if` rather than a `#[cfg(windows)]` block on purpose. A block
+        // that only compiles on Windows is a block nobody reads until a Windows runner does, and
+        // this one arrived with two bugs in it. Everywhere else `verbatim` is the path it already
+        // was, and the two lines are the same checks as those above.
+        let plain = crate::fsutil::plain_path(&fixture.project);
+        // An escaped string, not a raw one: the prefix is `\\?\\` and a raw string cannot end in a
+        // backslash. The line below is what proves it — `plain_path` strips that prefix and no
+        // other, so a wrong spelling here is an unequal path there.
+        let verbatim = if cfg!(windows) { format!("\\\\?\\{}", plain.display()) } else { plain.display().to_string() };
+        assert_eq!(crate::fsutil::plain_path(Path::new(&verbatim)), plain, "{verbatim} is the same place");
+        assert!(fixture.store.nearest(Path::new(&verbatim)).unwrap().is_some(), "{verbatim} is still trusted");
     }
 
     #[tokio::test]
