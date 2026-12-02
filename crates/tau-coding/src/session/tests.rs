@@ -1,6 +1,7 @@
 mod huggingface;
 mod lifecycle;
 mod naming;
+mod shell_prefix;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
