@@ -97,3 +97,9 @@ turns.
 [Extensions](../guides/extensions.md) add tools, and can replace one of these four by
 registering a tool with its name. `tau --tools read,bash` limits a run to the tools named,
 and `tau --no-tools` gives the model none.
+
+The [search](../../extensions/search/src/lib.rs) example adds two tools of its own, `search`
+and `find_files`: a regular expression over the text of the project, and the same walk by file
+name. Both skip what the project's own ignore rules skip, and stop at a bound rather than fill
+the context. It is the usual shape of a tool that is worth having and not worth putting in the
+core.
