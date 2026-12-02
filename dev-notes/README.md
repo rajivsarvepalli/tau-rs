@@ -1472,3 +1472,39 @@ which found nothing else, so this was the only file corrupted that way. The fixt
 `readme.sql` now: a path segment that begins with a digit after a backslash is exactly the
 shape that gets swallowed, and there is no reason to leave that trap in a test that only runs
 on one of three platforms.
+
+### 38. `src\lib.rs` is not a glob you can hand back
+
+Seven of `search`'s tests failed on Windows and none failed here:
+
+```
+left:  ["README.md:1: # answer", "src\\lib.rs:1: pub fn answer() -> u32 {"]
+right: ["README.md:1: # answer", "src/lib.rs:1: pub fn answer() -> u32 {"]
+```
+
+The answer text was fine; the separator was the platform's. That looks cosmetic and is not, for
+one reason: **the model's next call is made from what it just read.** A search that shows
+`src\lib.rs` teaches the model to write `glob: "src\*.rs"`, which matches nothing -- so the
+project looks empty to the one tool that was supposed to describe it, and the model's conclusion
+is drawn from a failure it cannot see. The same text is what `.gitignore` uses, what `git status`
+prints, and what a project's own docs paste.
+
+Project-relative answers are `/` on every platform now. Paths **outside** the project keep the
+operating system's spelling, because those are meant to be opened, and that is the form every
+other tool here prints and the form the file system takes. The two rules differ because the two
+uses differ, which is the kind of distinction worth writing into a doc comment before someone
+"harmonises" them.
+
+The fix is `components().join("/")` rather than a string replace: a backslash in a Unix *file
+name* is legal, and `replace("\\", "/")` would rewrite a name that happens to contain one into a
+path with a directory in it. Splitting into components cannot invent structure that is not there.
+
+What I want kept from this one: the assertion I first wrote for it
+(`shown_path(&cwd.join("fixtures").join("sample.txt"), cwd) == "fixtures/sample.txt"`) **cannot
+fail on the machine I wrote it on** -- `join` uses `/` here, so the input never contains the thing
+under test. `Path::new("a\\b")` is one component on Unix and two on Windows, so there is no way
+to build the Windows input from a Unix box at all. Rather than dress that up as platform-neutral,
+the test says what it checks (relative-ness, and that the absolute case is untouched) and names
+the seven tests on `Tests (windows-latest)` as the proof. Some platform rules can only be tested
+by running the other platform, and a test that pretends otherwise is worse than no test, because
+it closes the question.
