@@ -1,3 +1,4 @@
+mod edit_templates;
 mod extensions_off;
 mod huggingface;
 mod lifecycle;

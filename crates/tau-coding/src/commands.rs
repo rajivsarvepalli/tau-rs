@@ -63,6 +63,13 @@ pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("sidebar", "/sidebar", "Show or hide the sidebar.", &[], &["toggle", "panel"]),
     spec_with("hotkeys", "/hotkeys", "Show keyboard shortcuts.", &[], &["keys", "shortcuts", "bindings"]),
     spec("copy", "/copy", "Copy the last answer to the clipboard."),
+    spec_with(
+        "edit",
+        "/edit <template> [arguments]",
+        "Expand a prompt template and put it in the input to edit, instead of sending it.",
+        &[],
+        &["compose", "draft"],
+    ),
     spec_with("trust", "/trust [yes|no|forget]", "Show or change whether this project's own files are loaded.", &[], &["project"]),
     spec("login", "/login [provider]", "Connect a provider with a login or an API key."),
     spec("logout", "/logout [provider]", "Remove the saved credentials of a provider."),
@@ -238,6 +245,10 @@ pub enum FrontendAction {
     ShowHotkeys,
     /// Put this text on the clipboard.
     Copy(String),
+    /// Put this text in the thing being typed, and leave it there: the person sends it, after
+    /// changing it if they want. This is what a prompt template marked `edit: true` does with its
+    /// expansion, and what `/edit` does with any template's.
+    Compose(String),
     /// The command opened another session: use it from now on. The old one is closed.
     SwitchSession(CodingSession),
 }

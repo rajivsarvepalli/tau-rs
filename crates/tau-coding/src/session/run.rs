@@ -298,6 +298,20 @@ impl CodingSession {
         Ok(expand_skill_command(text, &core.resources.skills)?.unwrap_or_else(|| text.to_owned()))
     }
 
+    /// The expansion of `text` when it names a prompt template that asks to be edited first, and
+    /// `None` for everything else -- an ordinary message, a command, a template that wants sending.
+    ///
+    /// A frontend asks this before sending, so the template's own file decides whether its text is
+    /// a message or a starting point. `/edit` asks nothing, and edits any template once.
+    pub fn template_to_edit(&self, text: &str) -> Option<String> {
+        let core = self.core();
+        let invocation = crate::prompt_templates::parse_invocation(text, &core.resources.prompt_templates)?;
+        if !invocation.template.edit {
+            return None;
+        }
+        crate::prompt_templates::expand_prompt_template(text, &core.resources.prompt_templates)
+    }
+
     /// Send a message to the agent. Returns as soon as the run has started or the message is
     /// queued; the events tell the rest.
     pub async fn prompt(&self, text: &str, options: PromptOptions) -> Result<PromptOutcome, SessionError> {

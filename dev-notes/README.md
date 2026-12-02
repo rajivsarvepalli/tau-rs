@@ -1746,3 +1746,61 @@ created a "live" folder there, and passed -- while proving nothing, because the 
 consulted was an empty store and *both* folders were orphans. Using `scripted.session.paths()`
 made the assertion mean what it says. The bug was in the test's world, not its logic, and it is
 invisible unless the fixture is asked which store it is really reading.
+
+### 45. A template that waits to be finished
+
+`docs/upstream.md` listed "in-place editing of prompt templates" as missing, with a shrug: the
+sidebar shows loaded content, edit the file yourself and `/reload`. That describes looking at a
+template, not using one. The wish is smaller and more ordinary than it sounds — *this template is a
+first draft, and I want to change it before the model sees it.*
+
+Two ways in, for the two times you want it:
+
+```markdown
+---
+description: Draft a commit message
+edit: true
+---
+Summarize what changed in $1.
+```
+
+- `edit: true` in a template's front matter: typing `/commit src/x.rs` puts the rendered text in the
+  input and leaves it there. Enter sends it, after you change it.
+- `/edit commit src/x.rs` does the same, once, to any template — no file to touch.
+
+Both route through the *same* parser the bare `/commit` goes through (`parse_invocation`, now shared
+by `expand_prompt_template` rather than copied), so quoting and `$1` substitution cannot mean one
+thing when sending and another when drafting. That sharing is the reason the second form exists
+without a second rule.
+
+**What the flag does not do.** It chooses who sends the text, not what the text is. The expansion is
+byte-identical — including the file's trailing newline, which an earlier draft of this feature was
+about to trim for the composer. Trimming would have made the composed text differ from the sent one,
+which is the one difference a person cannot see from the file.
+
+**`edit: yes` and `edit: 1` mean it; `edit: flase` does not.** A hand-written file invites all three
+spellings. The safe reading of a mistake is "no", because what "no" does is send the text — the thing
+that already happens today — whereas "yes" on a typo would silently stop a working template from
+sending. Failing toward the existing behavior, not toward the new one.
+
+**The front matter is `key: value`, and I did not know.** The first draft of this feature documented
+and tested `edit = true`, TOML-style, because `config.toml` is TOML and both files are read by the
+same program. The test failed on the first run, and the guide now says `edit: true`. This is worth
+writing down as a mistake rather than passing over: a repository with two settings syntaxes is a place
+where a plausible-looking document is a wrong document, and the only cure is running the test.
+
+**Print mode has no input box**, so `/edit` there prints the expansion — the same decision `/copy`
+made long ago, printing what it would have put on the clipboard. RPC answers `{"action": "compose",
+"text": ...}`: a client that has somewhere to put text can put it there, and a client that does not
+has the text either way.
+
+**One guard earned its keep.** `python_reference::the_slash_and_rpc_commands_are_the_python_versions_
+and_the_page_names_the_rest` failed the moment `/edit` was added: a command that exists only here has
+to be *named* in `docs/upstream.md`, in the running text, not merely implemented. Adding a command
+without telling the difference-page is exactly the drift that page exists to prevent, and it is
+caught by a test rather than by a reviewer remembering.
+
+Verified by disconnection: with the composer path removed, the TUI test fails with
+`"Summarize what changed in src/x.rs" is not on screen`; with `/edit`'s `Compose` handler removed, the
+other fails the same way for its text. Both assert an empty `provider.requests()` — that the model was
+asked nothing — because "it composed instead of sending" is only proved by the absence of the send.

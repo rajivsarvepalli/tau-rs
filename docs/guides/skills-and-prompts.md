@@ -94,3 +94,35 @@ A template with no placeholder gets the arguments added at the end.
 
 A template cannot take the name or alias of a built-in or extension command. Tau skips it and says so in
 `/resources`. `/prompts` lists the templates to choose from.
+
+### Editing one before it goes
+
+Some templates are a first draft rather than a message — a commit message, a review request with a
+summary you have to fill in. Two ways to edit one, for the two times you want it:
+
+```markdown
+---
+description: Draft a commit message
+edit: true
+---
+Summarize what changed in $1, then list the files touched.
+```
+
+`edit: true` in the front matter, and typing `/commit-message src/x.rs` puts the rendered text in
+the input instead of sending it. Enter sends it after you change it. The other spellings `true`
+takes are `yes` and `1`; anything else is `false`, and a template that sends what it rendered when
+you meant otherwise is the kind of mistake worth writing the flag carefully.
+
+`/edit` does the same for any template, once, without touching its file:
+
+```text
+/edit review src/parser.rs error handling
+```
+
+Both give one answer to the same question the plain form answers — what does this template render
+to with these arguments — so quoting and `$1` substitution cannot behave differently depending on
+which of the two you typed.
+
+In print mode there is no input box to leave the text in, so `/edit` prints the expansion, the way
+`/copy` prints what it would have put on the clipboard. RPC answers with a `compose` action carrying
+the text, for a client that has somewhere to put it.

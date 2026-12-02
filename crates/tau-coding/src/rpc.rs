@@ -393,6 +393,10 @@ impl Server {
                 FrontendAction::SwitchSession(next) => self.adopt(next).await,
                 FrontendAction::Quit => json!({"action": "quit"}),
                 FrontendAction::Copy(text) => json!({"action": "copy", "text": text}),
+                // RPC has no box to type into, but its client does: the text is handed over for the
+                // same reason the terminal interface gets it, and a client that wants it sent can
+                // send it, which is what "in place" means here.
+                FrontendAction::Compose(text) => json!({"action": "compose", "text": text}),
                 FrontendAction::Login { provider, method } => json!({"action": "login", "provider": provider, "method": method}),
                 FrontendAction::Local(_) => json!({"action": "local", "message": "Use tau local to run network operations."}),
                 FrontendAction::SetTheme(name) => json!({"action": "set_theme", "name": name}),
