@@ -1018,3 +1018,21 @@ TAU_PYTHON_SOURCE=/path/to/tau cargo test -p tau-coding --lib -- --ignored the_f
 The first three are clean. The code is written wide (one thought on one line where it
 fits), and `rustfmt.toml` says so, so that `cargo fmt` keeps that style instead of
 rewrapping it.
+
+**Fixed after it merged.** Holding `ended` back until the output was complete made
+`stopping_a_command_stops_what_it_started` fail in the full workspace run while passing on
+its own: a stopped shell leaves `sleep 30` holding the pipe, so the drain ran to its five
+second grace, and `bg_stop` answered *`running for 0.0 seconds`* about a command the person
+had just stopped. That is the same mistake pointing the other way.
+
+The two facts really are separate, but only one of them was mine to gate. Whether the
+process is gone decides whether the command is *running*, and that was already right. What
+may not be claimed before the pipe closes is **completeness**: `everything it printed has
+been read`, and the bare `ended cleanly` that implies nothing follows. So `Snapshot` carries
+`complete` and those two sentences are qualified by it -- `nothing after line 4 so far; the
+command ended and the last of its output is still being read` -- while the ending itself is
+reported as soon as it is known. `bg_wait` still holds for the drain, which is where the
+original missing lines came from.
+
+The unit test now asserts both halves, because the bug and my first fix were both halves of
+one lie: `still being read` must appear, and `running for` must not.
