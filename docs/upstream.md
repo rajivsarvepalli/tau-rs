@@ -228,7 +228,6 @@ fixed route settings.
 - Tool calls of one answer grouped under one headline. Each call has its own row here.
 - In-place editing of prompt templates. The sidebar and lists show loaded content; edit the
   named file in your own editor and use `/reload`.
-- Completing paths outside the project with `@../`, and completing file names after `!`.
 - Mouse selection of transcript text is handled by the terminal (hold its modifier).
   Sidebar resource links respond to a click.
 - An animated tab title while Tau works. The title is set, and does not move.

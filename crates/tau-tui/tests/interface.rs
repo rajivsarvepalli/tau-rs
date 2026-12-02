@@ -244,6 +244,48 @@ async fn files_complete_after_an_at_sign_and_ignored_files_stay_out() {
     assert_eq!(ui.app.editor_text(), "look at src/main.rs and src/ ");
 }
 
+#[tokio::test]
+async fn a_reference_outside_the_project_is_completed_from_where_it_points() {
+    // The index stops at the project's edge, on purpose. A reference that goes past it is answered
+    // by reading the one directory it names, and stays written the way it was typed.
+    let mut ui = Harness::start(Vec::new(), |_, cwd| {
+        // Beside the project, not in it: this is the file no index knows about.
+        let sibling = cwd.parent().unwrap().join("sibling_beyond");
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join("elsewhere.md"), "x").unwrap();
+    })
+    .await;
+    ui.until("the files to be indexed", |ui| ui.app.files_indexed()).await;
+    ui.type_text("@../sibling");
+    ui.assert_shows("../sibling_beyond/");
+    ui.press(KeyCode::Tab);
+    assert_eq!(ui.app.editor_text(), "../sibling_beyond/ ");
+    ui.type_text("@../sibling_beyond/else");
+    ui.assert_shows("../sibling_beyond/elsewhere.md");
+    ui.press(KeyCode::Tab);
+    assert!(ui.app.editor_text().ends_with("../sibling_beyond/elsewhere.md "), "{}", ui.app.editor_text());
+}
+
+#[tokio::test]
+async fn a_path_argument_of_a_shell_command_is_completed() {
+    let mut ui = Harness::start(Vec::new(), |_, cwd| {
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        std::fs::write(cwd.join("src/main.rs"), "fn main() {}").unwrap();
+    })
+    .await;
+    ui.until("the files to be indexed", |ui| ui.app.files_indexed()).await;
+    ui.type_text("!cat src/mai");
+    ui.assert_shows("src/main.rs");
+    ui.press(KeyCode::Tab);
+    assert_eq!(ui.app.editor_text(), "!cat src/main.rs ");
+
+    // A word that is not shaped like a path gets no list, because it is not one: `ch` is half a
+    // subcommand, and a file suggested there is noise in front of something being typed.
+    ui.key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    ui.type_text("!git ch");
+    assert!(!ui.shows("src/main.rs"), "the shell line was offered a file it did not ask for");
+}
+
 async fn saved_session(manager: &tau_coding::session_manager::SessionManager, directory: &std::path::Path, id: &str, title: &str) -> PathBuf {
     use tau_agent::session::{EntryKind, JsonlSessionStorage, SessionEntry, SessionHeader, SessionStorage};
 
