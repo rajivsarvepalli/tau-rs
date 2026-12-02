@@ -214,6 +214,9 @@ fixed route settings.
 - **Additional llama.cpp flow details**: the Python version's interactive endpoint setup,
   live download progress and inference/tool probes are not repeated here. [Local models](guides/local-models.md)
   explains the configuration, explicit refresh, model actions, and public GGUF search that work here.
+- **`tau delete`**, which this version has and the Python version does not: archiving is the only
+  removal it offers, and "delete its file by hand" is not a command. [Sessions](guides/sessions.md#archiving-and-deleting)
+  has what the new command refuses to do.
 - **`tau setup` and `/login custom`**. A provider of your own is a `[[providers]]` table in
   `config.toml`.
 - **Updating the binary**, the check for a newer release, and release notes after an upgrade.

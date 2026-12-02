@@ -168,6 +168,17 @@ pub enum Command {
         /// A session id or unique id prefix.
         session: String,
     },
+    /// Delete a session's file for good. Archiving hides one; this removes it.
+    Delete {
+        /// A session id, unique id prefix, or path to a session file.
+        session: String,
+        /// Delete without being asked. Required when there is no terminal to ask in.
+        #[arg(long)]
+        yes: bool,
+        /// Look among the archived sessions of this directory as well.
+        #[arg(long)]
+        archived: bool,
+    },
     /// Export a session to HTML, Markdown or JSONL.
     Export {
         /// A session id, unique id prefix, or path to a session file.
