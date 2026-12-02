@@ -425,6 +425,21 @@ fn the_pages_the_agent_is_pointed_to_exist() {
     assert_eq!(DocsPaths::in_source_tree(&root().join("crates")), None, "a directory without a README and docs is not one");
 }
 
+/// A half-resolved merge conflict is valid prose to every tool in this chain: it compiles, it
+/// passes the docs tests, and it reads like a mistake until somebody notices. `git add -A` after
+/// a rebase that did not finish is how one gets in, and it has happened here.
+#[test]
+fn no_tracked_file_contains_a_merge_conflict_marker() {
+    let listing = std::process::Command::new("git").args(["grep", "-l", "-E", r"^(<<<<<<< |=======$|>>>>>>> )", "--", "."]).current_dir(root()).output();
+    // No git (a source tarball, or a test run outside a repository) means no claim either way.
+    let Ok(output) = listing else { return };
+    if !output.status.success() && output.stdout.is_empty() {
+        return; // `git grep` exits 1 when nothing matches, which is the pass.
+    }
+    let found = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect::<Vec<_>>();
+    assert!(found.is_empty(), "these files contain merge-conflict markers: {found:?}");
+}
+
 /// How many examples there are, said in the words each page uses.
 ///
 /// Three documents count the examples in `extensions/`, and a new extension has to be written into
