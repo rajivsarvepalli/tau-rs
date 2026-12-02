@@ -229,9 +229,19 @@ fn in_git_directory(path: &Path) -> bool {
 
 /// How to write a path to the model: inside the project as the project sees it, outside it in
 /// full.
+///
+/// A path *inside* the project is spelled with `/` on every platform. That is not decoration. It
+/// is the same text the project's own ignore rules and globs use, it is what `git status` prints,
+/// and it is what the model will hand back as `glob` or paste into a path argument -- so the
+/// answer it reads has to be an answer that works. On Windows the native spelling of the same file
+/// is `src\lib.rs`, and a model that copies that into `glob: "src/*.rs"` gets nothing, which is a
+/// wrong result that looks like an empty project.
+///
+/// A path *outside* the project keeps the operating system's spelling, because it is meant to be
+/// opened, and that is the form every other tool here prints and the form the file system takes.
 fn shown_path(path: &Path, cwd: &Path) -> String {
     match path.strip_prefix(cwd) {
-        Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
+        Ok(relative) if !relative.as_os_str().is_empty() => relative.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
         _ => path.display().to_string(),
     }
 }
@@ -792,6 +802,27 @@ mod tests {
         let outcome = run(dir.path(), &args("needle"));
         assert_eq!((outcome.found.len(), outcome.skipped_binary), (1, 1));
         assert!(outcome.text(Mode::Content).contains("Not searched: 1 binary file."), "{}", outcome.text(Mode::Content));
+    }
+
+    #[test]
+    fn a_path_inside_the_project_is_shown_with_forward_slashes_everywhere() {
+        // Built with `join`, so the input is the platform's own: on Windows this is
+        // `...\tests\fixtures\sample.txt` and the answer must still be `fixtures/sample.txt`.
+        //
+        // Honest about its own reach: on Unix the input has no backslashes, so this assertion
+        // cannot fail here whatever the code does. What is checked here is that the *relative*
+        // part is what comes back, and that the absolute case is untouched. The separator rule
+        // itself is proven by the seven tests in this file that compare answers to literals with
+        // `/` in them -- which is exactly what `Tests (windows-latest)` was failing, and the only
+        // machine that can actually exercise it. `Path::new("a\\b")` is one component on Unix and
+        // two on Windows, so there is no way to build the Windows input from here.
+        let cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let inside = cwd.join("fixtures").join("sample.txt");
+        assert_eq!(shown_path(&inside, &cwd), "fixtures/sample.txt");
+
+        // And outside the project, the form the file system takes.
+        let elsewhere = std::path::Path::new("/somewhere/else/file.txt");
+        assert_eq!(shown_path(elsewhere, &cwd), elsewhere.display().to_string());
     }
 
     #[test]
