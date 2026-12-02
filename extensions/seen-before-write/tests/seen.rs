@@ -2,8 +2,11 @@
 //! conversation already has the bytes — including the cases that only a reading of the conversation
 //! itself can get right: a session saved and re-opened, a branch nobody is on, a command the person
 //! ran.
-
-use std::sync::Arc;
+//
+// The pattern these tests assert on is what a model is left holding after a refusal, which is easier
+// to read with `unwrap` in the setup than with a `?` on every line. Every other integration test in
+// this repository makes the same trade.
+#![allow(clippy::unwrap_used)]
 
 use serde_json::json;
 use tau_agent::session::EntryKind;
@@ -252,7 +255,7 @@ async fn seen_lists_what_the_conversation_has_been_shown() {
 
 /// A session in a temporary project, with this extension installed.
 async fn session(turns: impl IntoIterator<Item = FakeTurn>) -> ScriptedSession {
-    ScriptedSession::open(turns.into_iter().collect(), vec![Arc::from(extension())]).await.unwrap()
+    ScriptedSession::open(turns.into_iter().collect(), vec![extension()]).await.unwrap()
 }
 
 /// The text a command answered with.
