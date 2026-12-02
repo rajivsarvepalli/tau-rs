@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
-use tau_agent::session::{EntryKind, JsonlSessionStorage, SessionEntry, SessionHeader};
+use tau_agent::session::{EntryKind, JsonlSessionStorage, SessionEntry, SessionHeader, SessionStorage};
 
 use crate::fsutil::write_private_atomic;
 use crate::paths::TauPaths;
@@ -660,6 +660,40 @@ impl SessionManager {
         }
         Ok(bytes)
     }
+
+    /// Give a saved session a name, from outside it, and answer with the name that was written.
+    ///
+    /// A name is an entry like any other, so this appends one rather than editing the header: the file
+    /// stays append-only, a rename cannot lose the conversation by failing halfway through a rewrite,
+    /// and the same lock a live session takes is held while it is written. Reading it back through
+    /// `Session::load` is what makes that safe — the last name wins, the same way the interface's
+    /// `/name` wins over a name the model suggested.
+    pub async fn rename(&self, session: &SessionInfo, name: &str) -> Result<String, String> {
+        let name = normalize_session_name(name);
+        if name.is_empty() {
+            return Err("A session needs a name to be given one.".to_owned());
+        }
+        // A session of the Python version has no header of ours to append beneath, and the Python
+        // version cannot read what this appends. It is left exactly as it is, which is what both
+        // `archive` and `export` already do for the same reason.
+        if session.python_format {
+            return Err(format!(
+                "Session {} was written by the Python version of Tau, which cannot read what this version appends. Open it there to rename it.",
+                session.id
+            ));
+        }
+        let storage = JsonlSessionStorage::new(session.path.clone(), None);
+        let mut record = storage.read().await.map_err(|error| error.to_string())?;
+        if record.header.is_none() {
+            return Err(format!("Session {} is not one this version can write to ({} has no header of its own).", session.id, session.path.display()));
+        }
+        record.entries.push(SessionEntry::new(
+            record.entries.last().map(|entry| entry.id.clone()),
+            EntryKind::SessionInfo { name: Some(name.clone()), cwd: None, created_at: None },
+        ));
+        storage.append(&record.entries[record.entries.len() - 1..]).await.map_err(|error| error.to_string())?;
+        Ok(name)
+    }
 }
 
 #[cfg(test)]
@@ -1022,6 +1056,33 @@ mod tests {
         assert!(manager.unarchive(&archived[0]).unwrap_err().contains("bring it back with the Python version"));
         assert!(directory.join("named.jsonl").is_file() && directory.join("put-away.jsonl").is_file());
         assert!(manager.exists("reserved"), "a reserved id is taken all the same");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_session_is_listed_by_its_new_name_and_still_holds_its_conversation() {
+        let root = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap_or_else(|error| panic!("{error}"));
+        let manager = manager(root.path());
+        manager.session_path(&cwd, "renamed").unwrap_or_else(|error| panic!("{error}"));
+        write_session(&manager, &cwd, "renamed", vec![user("the work"), SessionEntry::name_kind("an old name")]).await;
+
+        let info = manager.find(Some(&cwd), "renamed").unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(info.name.as_deref(), Some("an old name"), "the fixture did not start named");
+
+        let said = manager.rename(&info, "Payments   retry").await.unwrap_or_else(|error| panic!("{error}"));
+        // The name is normalized the way `/name` normalizes it, and answered back normalized, so the
+        // command can say what was stored rather than what was typed.
+        assert_eq!(said, "Payments retry");
+        let again = manager.find(Some(&cwd), "renamed").unwrap_or_else(|error| panic!("{error:?}"));
+        assert_eq!(again.name.as_deref(), Some("Payments retry"), "{again:?}");
+        // A rename adds one line and loses none: the same conversation, the same id, one message.
+        assert_eq!(again.message_count, info.message_count, "{again:?} vs {info:?}");
+        assert_eq!(again.id, "renamed");
+        assert!(!again.python_format, "a session this version wrote is still one of them");
+
+        // An empty name is refused rather than written, because it would clear the name and say nothing.
+        assert!(manager.rename(&again, "   ").await.is_err());
     }
 
     #[test]
