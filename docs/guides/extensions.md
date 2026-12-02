@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Nineteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Twenty extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -61,6 +61,8 @@ are for:
   a file nobody has been shown.
 - [keep-secrets](../../extensions/keep-secrets/src/lib.rs) keeps the contents of files whose
   names say what they hold — `.env`, `~/.ssh/id_ed25519` — out of the conversation.
+- [format-on-write](../../extensions/format-on-write/src/lib.rs) formats what the agent writes
+  and tells it when the file moved.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -260,6 +262,15 @@ file reaching the model by another route. Two decisions in it are worth copying:
 
 It is a speed bump, not a sandbox, and the documentation of it says so: a shell line cannot be
 proved to do nothing with a file, so the gate reads the plain cases and not the clever ones.
+
+A hook that comes *after* a tool can add to what the model is told, and
+[format-on-write](../../extensions/format-on-write/src/lib.rs) is that extension: it runs the
+project's formatter over a file `write` or `edit` has just put down, compares the bytes, and adds one
+line to the result when they differ — *the file on disk is not byte-for-byte what you wrote; read it
+before an edit that depends on exact text*. The note is the feature. Formatting a file and saying
+nothing would leave the model holding a picture of a file that no longer exists, which is exactly the
+state `edit` is careful about everywhere else. When the formatter changes nothing, nothing is said: a
+note that fires every write is a note the model learns to ignore.
 
 Tau reads extension names once when the session opens. Of two with the same name, only
 the first is used. An extension whose name panics is skipped. `/resources` reports both problems.
