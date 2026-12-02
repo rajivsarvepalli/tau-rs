@@ -1624,3 +1624,39 @@ simplification looks like progress.
 The general shape: `>=` was *failing closed*, which is usually right, and it was still wrong,
 because the two kinds of equality mean different things. A tie-break rule is not one decision;
 it is one decision per situation that can produce a tie.
+
+### 42. An extension may refuse a project, and may not vouch for one
+
+The gap said *"answering the trust question from an extension"*, which sounds like one
+capability and is really two opposite ones. Letting an extension answer means letting it say
+*yes* -- and if a dependency three levels down can say yes, the prompt that asks a person
+whether this project's files should load is decoration. So `trust_policy` is deliberately
+one-directional: **an extension can refuse, and cannot grant.** A policy that returns
+`TrustExact` is ignored and the question still goes to the person, and there is a test that
+counts how many times the prompt was asked to prove it wasn't short-circuited.
+
+The order was the design question, and it comes out of who is allowed to be overruled by whom:
+
+```
+--approve            a person, in this command line    outranks a policy
+/trust yes           a person, remembered              outranks a policy
+saved decision                                        a policy is not consulted
+policy                                                before a person is asked
+prompt                                                last
+```
+
+A policy runs *after* the saved decision so that "I already said yes to this directory" sticks --
+otherwise an extension could reopen a question a person closed. It runs *before* the prompt because
+there is no point asking somebody to decide what was already refused. And it never writes the trust
+file: a refusal is for the run, because saving one turns one extension's opinion into a permanent
+setting nobody agreed to.
+
+One thing the code cannot do and the ordering above depends on: project files are what the
+question is *about*, so an extension loaded from a project could not be asked about its own
+project. That is fine here for a reason that is a separate gap -- **no extension comes from a
+project** (upstream's `--project-extensions` is not implemented) -- and worth writing down before
+someone implements that and wonders why a policy loaded from a `.tau/extensions` silently
+decides its own trust.
+
+A panic is no opinion. Not because extensions are trusted less, but because the alternative is
+a session that fails to open inside someone else's rule.

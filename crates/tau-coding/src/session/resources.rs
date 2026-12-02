@@ -221,7 +221,13 @@ impl CodingSession {
         let options = &self.shared.options;
         let cwd = &self.shared.cwd;
         let run_trust = self.core().run_trust;
-        let trust_options = TrustOptions { override_decision: run_trust, default: options.config.default_project_trust, prompt: None };
+        // Recomputed rather than stored: an extension's policy is part of what it is, and the
+        // extensions of a session do not change. `prompt: None` is deliberate for a reload --
+        // `/reload` is not a moment to interrupt a person with a question -- so a policy is the
+        // only thing that can tighten this decision, and it can only make it safer.
+        let policies = crate::extensions::trust_policies(&options.extensions);
+        let trust_options =
+            TrustOptions { override_decision: run_trust, default: options.config.default_project_trust, prompt: None, policies: Some(&policies) };
         let trust = resolve_trust(&options.paths, &self.shared.trust_store, cwd, trust_options).await;
 
         let registrations = register_extensions(&self.shared.extensions, cwd, &options.paths);

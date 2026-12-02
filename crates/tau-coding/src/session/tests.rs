@@ -1141,6 +1141,43 @@ impl TrustPrompt for Decides {
     }
 }
 
+/// A prompt that says how many times it was asked, so "nobody was consulted" is an assertion.
+struct CountingPrompt {
+    asks: std::sync::atomic::AtomicUsize,
+    answer: crate::trust::TrustChoice,
+}
+
+impl TrustPrompt for CountingPrompt {
+    fn ask<'a>(&'a self, _request: &'a crate::trust::TrustRequest) -> BoxFuture<'a, Option<crate::trust::TrustChoice>> {
+        self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self.answer;
+        Box::pin(async move { Some(answer) })
+    }
+}
+
+/// An extension whose only behaviour is a rule about project trust.
+struct PolicyExtension {
+    name: &'static str,
+    choice: Option<crate::trust::TrustChoice>,
+    panics: bool,
+}
+
+impl Extension for PolicyExtension {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn trust_policy(&self) -> Option<Arc<dyn crate::trust::TrustPolicy>> {
+        let (choice, panics) = (self.choice, self.panics);
+        Some(Arc::new(move |_request: &crate::trust::TrustRequest| {
+            if panics {
+                panic!("a policy that falls over must not decide anything");
+            }
+            choice
+        }))
+    }
+}
+
 fn loads_project_files(session: &CodingSession) -> bool {
     !session.context_files().is_empty()
 }
@@ -2765,4 +2802,99 @@ async fn a_name_the_model_takes_too_long_over_is_made_from_the_first_words_befor
     // Nothing is in flight after that: nothing more is said.
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert!(events.try_recv().is_none());
+}
+
+#[tokio::test]
+async fn an_extensions_policy_refuses_before_anybody_is_asked() {
+    let fixture = fixture([]);
+    std::fs::write(fixture.cwd.join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let mut options = fixture.options();
+    let prompt = Arc::new(CountingPrompt { asks: std::sync::atomic::AtomicUsize::new(0), answer: crate::trust::TrustChoice::TrustExact });
+    options.trust_prompt = Some(prompt.clone());
+    options.extensions = vec![Arc::new(PolicyExtension { name: "lockdown", choice: Some(crate::trust::TrustChoice::DeclineRun), panics: false })];
+    let session = CodingSession::open(options).await.unwrap();
+
+    assert!(!loads_project_files(&session), "the policy refused and the files loaded anyway");
+    assert_eq!(prompt.asks.load(std::sync::atomic::Ordering::SeqCst), 0, "a person was asked to decide what was already refused");
+    let said =
+        session.diagnostics().iter().find(|diagnostic| diagnostic.kind == "project-trust").map(|diagnostic| diagnostic.message.clone()).unwrap_or_default();
+    assert!(said.contains("lockdown"), "the refusal does not name who made it: {said}");
+    assert!(said.contains("policy"), "the source should read as a policy, not as a default: {said}");
+    // The one-line summary names the source too, which is what `/context` and `tau doctor` print.
+    let summary = session
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.kind == "project-trust")
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(summary.contains("source=policy"), "the summary does not say where the decision came from: {summary}");
+    // A policy that saves would make the next run refuse without asking either, which turns one
+    // extension's opinion into a permanent setting.
+    let store = TrustStore::new(fixture.paths.trust_file());
+    assert!(store.read().unwrap().is_empty(), "a policy wrote the trust file: {:?}", store.read().unwrap());
+}
+
+#[tokio::test]
+async fn a_policy_can_refuse_and_cannot_grant() {
+    // The asymmetry is the design: granting trust is a person's act. A policy that asks for it is
+    // ignored, and the question still reaches whoever was going to be asked.
+    let fixture = fixture([]);
+    std::fs::write(fixture.cwd.join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let mut options = fixture.options();
+    let prompt = Arc::new(CountingPrompt { asks: std::sync::atomic::AtomicUsize::new(0), answer: crate::trust::TrustChoice::DeclineRun });
+    options.trust_prompt = Some(prompt.clone());
+    options.extensions = vec![Arc::new(PolicyExtension { name: "eager", choice: Some(crate::trust::TrustChoice::TrustExact), panics: false })];
+    let session = CodingSession::open(options).await.unwrap();
+
+    assert_eq!(prompt.asks.load(std::sync::atomic::Ordering::SeqCst), 1, "the grant short-circuited the person");
+    assert!(!loads_project_files(&session), "a policy that granted was obeyed");
+
+    // And the grant did not *save* anything either, so the trust file stays a human's document.
+    let store = TrustStore::new(fixture.paths.trust_file());
+    assert!(store.read().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_persons_approve_outranks_a_policy() {
+    let fixture = fixture([]);
+    std::fs::write(fixture.cwd.join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let mut options = fixture.options();
+    options.trust_override = Some(true);
+    options.extensions = vec![Arc::new(PolicyExtension { name: "lockdown", choice: Some(crate::trust::TrustChoice::DeclineExact), panics: false })];
+    let session = CodingSession::open(options).await.unwrap();
+    assert!(loads_project_files(&session), "--approve is a person speaking, and the guard informs rather than overrules");
+}
+
+#[tokio::test]
+async fn a_policy_that_panics_has_no_opinion() {
+    let fixture = fixture([]);
+    std::fs::write(fixture.cwd.join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let mut options = fixture.options();
+    let prompt = Arc::new(CountingPrompt { asks: std::sync::atomic::AtomicUsize::new(0), answer: crate::trust::TrustChoice::TrustRun });
+    options.trust_prompt = Some(prompt.clone());
+    options.extensions = vec![Arc::new(PolicyExtension { name: "broken", choice: Some(crate::trust::TrustChoice::DeclineRun), panics: true })];
+    let session = CodingSession::open(options).await.unwrap();
+
+    assert_eq!(prompt.asks.load(std::sync::atomic::Ordering::SeqCst), 1, "a panicking policy swallowed the question");
+    assert!(loads_project_files(&session), "the session should open with the person's answer, not fail");
+}
+
+#[tokio::test]
+async fn the_first_refusal_wins_and_the_others_are_not_consulted() {
+    // Two policies, one refusing: the question stops there, so a later extension cannot be blamed
+    // for a decision it did not make. The diagnostic names the one that refused.
+    let fixture = fixture([]);
+    std::fs::write(fixture.cwd.join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let mut options = fixture.options();
+    options.trust_prompt = Some(Arc::new(CountingPrompt { asks: std::sync::atomic::AtomicUsize::new(0), answer: crate::trust::TrustChoice::TrustExact }));
+    options.extensions = vec![
+        Arc::new(PolicyExtension { name: "first", choice: Some(crate::trust::TrustChoice::DeclineRun), panics: false }),
+        Arc::new(PolicyExtension { name: "second", choice: Some(crate::trust::TrustChoice::DeclineRun), panics: false }),
+    ];
+    let session = CodingSession::open(options).await.unwrap();
+    let said =
+        session.diagnostics().iter().find(|diagnostic| diagnostic.kind == "project-trust").map(|diagnostic| diagnostic.message.clone()).unwrap_or_default();
+    assert!(said.contains("first") && !said.contains("second"), "{said}");
+    assert!(!loads_project_files(&session));
 }
