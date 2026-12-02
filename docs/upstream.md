@@ -255,9 +255,9 @@ fixed route settings.
 
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.
-- A tool that draws its own call and result (`render_call`, `render_result`). The interface
-  draws every tool the same way.
 - Answering the trust question from an extension (the `project_trust` event).
+- A time limit as an argument of a question. Put one around the call instead; the question
+  then leaves the screen.
 - `-e`, `--extension` and `--project-extensions`. Extensions are compiled in, and none comes
   from a project.
 - Registering a local backend, and switching the Hugging Face route from an extension.

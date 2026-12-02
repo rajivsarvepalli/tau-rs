@@ -23,7 +23,6 @@ mod tree;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
@@ -1127,17 +1126,19 @@ impl CodingSession {
     }
 
     /// How a custom message of this type wants to be shown, if an extension said.
+    /// What the session's extensions asked to draw, ready to hand to a frame.
+    ///
+    /// Cheap to make — three `Arc` clones — because a front end asks for it whenever it redraws,
+    /// and taking the session's lock per line drawn would be the same answer fetched hundreds of
+    /// times per frame.
+    pub fn draw_opinions(&self) -> crate::extensions::DrawOpinions {
+        let core = self.core();
+        crate::extensions::DrawOpinions::new(core.registrations.tool_renderers.clone(), core.registrations.renderers.clone())
+    }
+
     pub fn render_custom_message(&self, message: &tau_agent::CustomMessage, expanded: bool) -> Option<String> {
-        let renderer = self.core().registrations.renderers.get(&message.custom_type).cloned()?;
-        // A renderer that panics must not take the frontend that called it down: the message
-        // is then shown the plain way.
-        match std::panic::catch_unwind(AssertUnwindSafe(|| renderer.render(message, expanded))) {
-            Ok(rendered) => rendered,
-            Err(panic) => {
-                tau_agent::discard_panic(panic);
-                None
-            }
-        }
+        // One guard, in one place: the same answer a frame gets from `draw_opinions`.
+        self.draw_opinions().message(message, expanded)
     }
 
     pub fn ui(&self) -> Arc<dyn UiBridge> {
