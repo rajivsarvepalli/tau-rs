@@ -120,6 +120,7 @@ prompt. Both attachments are off by default, and the HTML footer says which are 
 ## Archiving and deleting
 
 ```bash
+tau rename 0b6d Payments retry   # name it from outside, as many words as the name needs
 tau archive 0b6d       # hide a session from the lists
 tau sessions --archived
 tau unarchive 0b6d
@@ -149,7 +150,7 @@ it. Tau reads them and never writes to them or moves them:
 
 - Continuing one continues in a copy, in this version's format, and Tau says so. The copy
   keeps the session's name and the directory it was started in. The original stays as it is.
-- `tau archive` and `tau unarchive` refuse one and tell you to use the Python version, which
+- `tau rename`, `tau archive` and `tau unarchive` refuse one and tell you to use the Python version, which
   finds its sessions by where they are.
 - `tau delete` refuses one too, and for a worse reason than the move: that version keeps an
   `index.jsonl` of the folder listing its sessions by path, so a file deleted here is a broken

@@ -179,6 +179,15 @@ pub enum Command {
         #[arg(long)]
         archived: bool,
     },
+
+    /// Name a saved session, from outside it.
+    Rename {
+        /// A session id, unique id prefix, or path to a session file.
+        session: String,
+        /// The new name. More than one word is taken as the name, so it needs no quotes.
+        #[arg(required = true, num_args = 1.., value_name = "NAME")]
+        name: Vec<String>,
+    },
     /// Export a session to HTML, Markdown or JSONL.
     Export {
         /// A session id, unique id prefix, or path to a session file.

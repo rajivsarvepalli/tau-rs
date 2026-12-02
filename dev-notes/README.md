@@ -1131,6 +1131,32 @@ It needed two accessors on `ExtensionSession` (`session_id`, `session_name`), wh
 an extension has wanted the session's own identity — anything that writes a line about a session needs
 what it is called — so they were added there rather than worked around.
 
+### 33. `tau rename`: a name is an entry, not a field
+
+The last line in [the files reference](../docs/reference/files.md) that named a Python-version command
+with no equivalent here was `tau rename`. It is four lines of argument and one manager method, and the
+two decisions in it are the ones worth writing down.
+
+**A rename appends; it does not edit.** Names are stored as `session_info` entries like everything else,
+and a session file is append-only by rule — the same rule that makes a half-written rename lose nothing.
+The temptation with a "metadata" field is to rewrite the header, which means the file is briefly
+something else, and means a rename that fails halfway takes the conversation with it. Reading the file
+back through the ordinary loader is also what makes the *last* name win, which is exactly how `/name`
+already behaves against a name the model suggested: one rule about names, enforced by the loader rather
+than by two writers agreeing.
+
+**A session of the Python version is refused.** This was not a new rule; it is what `archive`,
+`unarchive` and `export` already do, and for the same reason — the Python version cannot read what this
+appends, and it finds its sessions by the path in its own index, so a renamed file is a session it lists
+and can no longer open. `rename` is the first of those commands whose *whole job* is to write to a
+closed session, which is why the rule had to be honoured there rather than incidentally.
+
+The test caught the one way this could have been quietly wrong. `find` refuses archived ids on purpose —
+resuming has to ask which session you mean — so `tau rename` inherited that refusal and could not name
+the very sessions people most want a label on. The assertion for it failed on the first run. A rename
+has nowhere else to go, so the command now looks in the archive itself, which is what its own comment had
+been promising all along.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -1159,11 +1185,10 @@ These were made during the build without asking. Each can be made the other way.
 | The tab title's mark leads the name. | Trailing it, which a narrow tab bar cuts off along with the name. |
 | A formatter that changed a file says so in the tool result. | Formatting quietly, which leaves the model editing bytes that are no longer there. |
 | Only Rust has a formatter rule in the box. | A default table of formatters for programs this machine may not have. |
-
 | A session digest is assembled from the record, never generated. | A model-written summary, which cannot be checked against what happened. |
 | `/pin`, `/unpin` and the gate read through one function. | A lazily loaded list, which let the command say "nothing is pinned" while the gate refused writes. |
 | A pinned path is folded by hand, not with `canonicalize`. | Asking the file system, which cannot answer about a file that must never be created. |
-
+| `tau rename` appends a name entry rather than rewriting the header. | Editing the first line, which makes a failed rename a lost conversation. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |

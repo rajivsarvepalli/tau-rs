@@ -462,6 +462,69 @@ fn what_cannot_work_is_refused_before_anything_runs() {
 }
 
 #[test]
+fn a_session_can_be_named_from_outside_it() {
+    let sandbox = Sandbox::new();
+    for id in ["job1", "job10"] {
+        assert_eq!(sandbox.tau(&["done"], &["--session-id", id, "-p", "work"], None).status, 0);
+    }
+    let before = sandbox.sessions();
+    let count = |id: &str| before.iter().find(|session| session["id"].as_str() == Some(id)).map(|session| session["messageCount"].as_u64());
+    assert_eq!((count("job1"), count("job10")), (Some(Some(2)), Some(Some(2))), "{before:?}");
+
+    // A name of more than one word is the reason the argument takes several: no quoting rules for a
+    // command line to get wrong.
+    let renamed = sandbox.tau(&[], &["rename", "job1", "Payments", "retry"], None);
+    assert_eq!(renamed.status, 0, "{}", renamed.stderr);
+    assert!(renamed.stdout.contains("Payments retry"), "{}", renamed.stdout);
+    // Asserted per session rather than as one list: the list is ordered newest first, and renaming a
+    // session has just made it the newest thing, which is not what this is about.
+    let named = sandbox.sessions();
+    let listed = |id: &str| named.iter().find(|session| session["id"].as_str() == Some(id)).map(|session| session["name"].as_str().map(str::to_owned));
+    assert_eq!((listed("job1"), listed("job10")), (Some(Some("Payments retry".to_owned())), Some(None)), "{named:?}");
+    // The conversation is what it was. A rename adds a line and takes nothing away.
+    let after = sandbox.sessions();
+    let message_count = |id: &str| after.iter().find(|session| session["id"].as_str() == Some(id)).map(|session| session["messageCount"].as_u64());
+    assert_eq!(message_count("job1"), Some(Some(2)), "a rename changed how much conversation job1 has");
+    // And the name is the one a resumed session opens with, not only the one the list shows.
+    let resumed = sandbox.tau(&["again"], &["-r", "job1", "-p", "more work"], None);
+    assert_eq!(resumed.status, 0, "{}", resumed.stderr);
+    let kept = sandbox.sessions().into_iter().find(|session| session["id"] == "job1").unwrap_or_else(|| panic!("job1 is not listed"));
+    assert_eq!(kept["name"].as_str(), Some("Payments retry"), "{kept}");
+
+    // An ambiguous beginning is refused rather than guessed at.
+    let ambiguous = sandbox.tau(&[], &["rename", "job", "anything"], None);
+    assert_eq!(ambiguous.status, 1);
+    assert!(ambiguous.stderr.contains("job"), "{}", ambiguous.stderr);
+
+    // Nothing to name it with.
+    let blank = sandbox.tau(&[], &["rename", "job10", "   "], None);
+    assert_eq!(blank.status, 1);
+    assert!(blank.stderr.contains("name"), "{}", blank.stderr);
+    let untouched = sandbox.sessions().into_iter().find(|session| session["id"] == "job10").unwrap_or_else(|| panic!("job10 is not listed"));
+    assert_eq!(untouched["name"].as_str(), None, "a refused rename wrote something: {untouched}");
+
+    // An archived session is worth naming too, and is found where it lies.
+    assert_eq!(sandbox.tau(&[], &["archive", "job10"], None).status, 0);
+    let archived = sandbox.tau(&[], &["rename", "job10", "Put away", "nicely"], None);
+    assert_eq!(archived.status, 0, "{}", archived.stderr);
+
+    // A session of the Python version is left as it is: the name entry this appends is one that
+    // version cannot read, and the file is the one it finds its session by.
+    let listed = sandbox.sessions();
+    let folder = std::path::Path::new(listed[0]["path"].as_str().unwrap()).parent().unwrap();
+    let legacy = folder.join("legacy.jsonl");
+    std::fs::write(
+        &legacy,
+        r#"{"id":"l1","parentId":null,"type":"message","message":{"role":"user","content":[{"type":"text","text":"from the other version"}]}}"#,
+    )
+    .unwrap();
+    let refused = sandbox.tau(&[], &["rename", legacy.to_str().unwrap(), "Yours now"], None);
+    assert_eq!(refused.status, 1, "{}", refused.stderr);
+    assert!(refused.stderr.contains("Python version"), "{}", refused.stderr);
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap().lines().count(), 1, "a refused rename changed the file");
+}
+
+#[test]
 fn the_spellings_of_the_python_version_are_understood() {
     let sandbox = Sandbox::new();
     for flag in ["-v", "-V", "--version"] {

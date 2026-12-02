@@ -267,6 +267,42 @@ fn archive(paths: &TauPaths, wanted: &str, archive: bool) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
+pub(crate) async fn rename(paths: &TauPaths, wanted: &str, name: &[String]) -> Result<ExitCode, String> {
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    let wanted = wanted.trim();
+    let name = name.join(" ");
+    // A path names a session that no id prefix can reach, and it is the same distinction `export`
+    // makes: the file is taken as it stands, and only a name that cannot be a path is looked up.
+    let session = if crate::names_a_file(wanted) {
+        let file = tau_coding::paths::expand_user(wanted);
+        if !file.is_file() {
+            return Err(format!("there is no session file at {}", file.display()));
+        }
+        // `info_of` reads the file the way the listing does, so a path and an id cannot come to
+        // different answers about the same session.
+        manager.info_of(&file).ok_or_else(|| format!("{} holds no session this version reads.", file.display()))?
+    } else {
+        tau_coding::session_manager::validate_session_id(wanted)?;
+        // Saved here first: a name is worth correcting in the list a person is looking at. Archived
+        // and other-project sessions come next, because `rename` has no reason to prefer one place.
+        let saved = manager.list(&cwd);
+        match SessionManager::pick(&saved, wanted).map_err(|error| error.to_string())? {
+            Some(session) => session,
+            // An archived session is named from the archive, and `find` refuses archived ids for the
+            // reason it refuses them when resuming: a person has to say which they mean. Here they have
+            // said it, because a rename has nowhere else to go.
+            None => match SessionManager::pick(&manager.list_archived(&cwd), wanted).map_err(|error| error.to_string())? {
+                Some(session) => session,
+                None => manager.find(Some(&cwd), wanted).map_err(|error| error.to_string())?,
+            },
+        }
+    };
+    let said = manager.rename(&session, &name).await?;
+    say!("Renamed {} to \"{said}\"", session.title());
+    Ok(ExitCode::SUCCESS)
+}
+
 pub(crate) async fn export(paths: &TauPaths, session: &str, format: Option<String>, output: Option<PathBuf>, include_jsonl: bool) -> Result<ExitCode, String> {
     let (_, catalog) = load_catalog(paths)?;
     let cwd = current_dir(None)?;
@@ -683,6 +719,7 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
         Command::Delete { session, yes, archived } => remove(paths, &session, yes, archived).await,
+        Command::Rename { session, name } => rename(paths, &session, &name).await,
         Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,
         Command::Models { provider, all, probe, json } => models(paths, provider, all, json, probe).await,
         Command::Update { models, offline } => update(paths, models, offline).await,
