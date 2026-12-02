@@ -106,3 +106,9 @@ and `find_files`: a regular expression over the text of the project, and the sam
 name. Both skip what the project's own ignore rules skip, and stop at a bound rather than fill
 the context. It is the usual shape of a tool that is worth having and not worth putting in the
 core.
+
+The [background](../../extensions/background/src/lib.rs) example answers the other limit of
+`bash`: it waits. `bg_start` begins a command that keeps running and answers with an id at once;
+`bg_output`, `bg_wait`, `bg_stop` and `bg_list` read it, wait for it, stop it and name what is
+going. Commands are started by the same code as `bash` starts them, so they get the same
+environment and the same process group.

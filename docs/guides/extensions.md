@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Ten extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Eleven extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured
 answer, a gate that holds back shell commands that are hard to undo,
 [browser](../../extensions/browser/src/lib.rs), which reads a live web page through a real
@@ -42,9 +42,12 @@ headless Chrome, [memory](../../extensions/memory/src/lib.rs), notes the agent k
 sessions, [search](../../extensions/search/src/lib.rs), which finds text and file names across
 the project by the project's own ignore rules and adds a `/search` command with them, and
 [checkpoints](../../extensions/checkpoints/src/lib.rs), which copies a file aside before
-`write` or `edit` changes it and gives you `/undo`.
-Most are one short file with their tests; browser, memory, search and checkpoints are larger and
-bring in a crate of their own.
+`write` or `edit` changes it and gives you `/undo`, and
+[background](../../extensions/background/src/lib.rs), which starts a command that keeps running --
+a dev server, a watch-mode test run -- and lets the model read it, wait for it, and stop it by its
+id.
+Most are one short file with their tests; browser, memory, search, checkpoints and background are
+larger and bring in a crate of their own.
 
 ## Writing one
 
@@ -204,6 +207,11 @@ against the tool's schema, with the small repairs that check makes (a number whe
 was asked for). The `bash` tool runs your [`shell_command_prefix`](../reference/configuration.md)
 before the command; a gate sees the command, not the prefix, which is your own setting.
 
+A gate holds tools back by name and argument. So a tool of yours that runs a command is a tool a
+`bash` gate will not see: [permission-gate](../../extensions/permission-gate/src/lib.rs) guards
+the tool named `bash`, and [background](../../extensions/background/src/lib.rs) starts commands
+under `bg_start`. Guard both names, or do not guard commands.
+
 Tau reads extension names once when the session opens. Of two with the same name, only
 the first is used. An extension whose name panics is skipped. `/resources` reports both problems.
 
@@ -236,6 +244,14 @@ other, in the order they were asked.
 Tools are registered before the session exists, so a tool that needs the session keeps the
 handle from `api.session()` and calls `.get()` on it when it runs. The
 [ask-user-question](../../extensions/ask-user-question/src/lib.rs) example does this.
+
+A tool that runs a shell command should start it with
+`tau_coding::tools::bash::start_command` rather than build a `Command` of its own. That is what
+the `bash` tool uses: the same shell, the same non-interactive environment (no terminal, no
+pager, no credential prompt redrawing over the interface), the working directory and
+`shell_command_prefix`, a process group of its own, and a guard that kills the group rather than
+only the shell. Every one of those rules was learned the hard way, and a tool that reinvents
+them separately will get some of them wrong.
 
 Extensions do not draw. They publish notices, statuses and messages, and each frontend shows
 them its own way: the interface, print mode and RPC clients all get the same events. A custom message with
