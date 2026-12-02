@@ -319,8 +319,21 @@ impl Git {
         }
         let mut state = parse(&out).ok_or("`git status` answered something this program does not recognise")?;
         // The root of the repository, so a session started in `packages/one` says where `one` is.
+        //
+        // Git spells it its own way: `C:/work/one` on Windows, with forward slashes, because Git
+        // pretends to be POSIX there. Tau prints paths the way the operating system does, and every
+        // other path the model is told about in the same sentence comes from `Path` -- so this is
+        // resolved to a real path rather than taken as text. A model given two spellings of one
+        // directory learns that paths in this tool cannot be compared, which is worse than being
+        // told the wrong thing once.
         if let Ok((Some(0), root, _)) = self.run(&["rev-parse", "--show-toplevel"], cwd) {
-            state.root = root.trim().to_owned();
+            let root = Path::new(root.trim());
+            state.root = match root.canonicalize() {
+                Ok(canonical) => tau_coding::fsutil::plain_path(&canonical).display().to_string(),
+                // A root Git names that the file system will not resolve is still worth saying.
+                // Dropping it would make the repository look like the directory it was found in.
+                Err(_) => root.display().to_string(),
+            };
         }
         // The history is the other half of "which repository is this": a project that has one commit
         // and one that has two thousand are different places to work.
@@ -638,8 +651,10 @@ mod tests {
 
         let state = Git::default().repository(&project).unwrap().expect("this is a repository");
         assert_eq!(state.branch, "main");
-        let canonical = std::fs::canonicalize(&project).unwrap();
-        assert_eq!(Path::new(&state.root), canonical, "the root is the directory, as Git spells it");
+        // The same answer the rest of Tau would print for this directory, on every platform:
+        // Windows resolves to a verbatim path and `plain_path` takes the prefix back off.
+        let canonical = tau_coding::fsutil::plain_path(&std::fs::canonicalize(&project).unwrap());
+        assert_eq!(Path::new(&state.root), canonical.as_path(), "the root is the directory, spelled the way Tau spells it");
         assert_eq!(state.unstaged, ["README.md"]);
         assert_eq!(state.untracked, ["draft.txt"]);
         assert!(state.staged.is_empty(), "{state:?}");

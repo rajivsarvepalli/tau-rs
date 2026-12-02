@@ -617,9 +617,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let tool = tool(directory.path());
         let started = Instant::now();
-        // The timeout leaves a busy machine time to start the shell and print the first line.
+        // The child writes six seconds in, and the timeout is set at 1.5. The old margin was
+        // 1.5 s against 3 s, which a loaded runner ate: the timeout can only fire after the shell
+        // has been started, and on a busy machine that gap is not 50 ms. Six seconds says nothing
+        // about how fast the machine is and still proves the kill reached the child -- the file
+        // would exist if it had not.
         let error =
-            call(&tool, json!({"command": "echo start; (sleep 3; echo late > leaked.txt) & sleep 30", "description": "Sleeping", "timeout": 1.5}), context())
+            call(&tool, json!({"command": "echo start; (sleep 6; echo late > leaked.txt) & sleep 30", "description": "Sleeping", "timeout": 1.5}), context())
                 .await
                 .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -631,8 +635,9 @@ mod tests {
         // tools reference under "Platforms"; the test says so rather than hiding it.
         #[cfg(unix)]
         assert!(error.details["exitCode"].is_null(), "{:?}", error.details);
-        // That something does not happen can only be seen by letting its time pass.
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        // That something does not happen can only be seen by letting its time pass -- longer than
+        // the child's own wait, so the file is missing because of the kill and not because of luck.
+        tokio::time::sleep(Duration::from_millis(7_000)).await;
         #[cfg(unix)]
         assert!(!directory.path().join("leaked.txt").exists(), "the background child was killed with the group");
     }

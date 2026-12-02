@@ -53,6 +53,9 @@ const MAX_LIMIT_LINES: usize = 2_000;
 const DEFAULT_WAIT_SECONDS: f64 = 30.0;
 const MAX_WAIT_SECONDS: f64 = 600.0;
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long a first read waits for a command to start printing. Long enough for a shell to be
+/// forked and echo one line; short enough that a silent command is not a hang.
+const FIRST_OUTPUT_GRACE: Duration = Duration::from_millis(400);
 /// Commands one session may have going at once.
 const MAX_RUNNING: usize = 16;
 /// A line of output longer than this is cut in the answer, and the cut is named.
@@ -203,6 +206,30 @@ struct Snapshot {
 impl Background {
     async fn running(&self) -> bool {
         self.state.lock().await.ended.is_none()
+    }
+
+    /// Wait a moment for the command to print its *first* line, and no longer than that.
+    ///
+    /// `bg_start` returns as soon as the process is spawned, so a read asked for immediately can
+    /// arrive before the shell has run at all. "(no output yet)" is then a true sentence about
+    /// microsecond timing and a misleading one about the command: a model that starts a dev server,
+    /// reads, and is told it has printed nothing may well go on to conclude it did not start.
+    ///
+    /// Only the first line is waited for, only while nothing has been seen and the command is
+    /// alive, and only up to a short grace. A read of a command that has printed twelve lines
+    /// answers at once; a read of one that will never print costs the grace and says so.
+    async fn wait_for_first_output(&self, grace: Duration) {
+        if self.state.try_lock().is_ok_and(|state| state.total > 0 || state.ended.is_some()) {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let seen = self.state.lock().await;
+            if seen.total > 0 || seen.ended.is_some() {
+                return;
+            }
+        }
     }
 
     /// Wait until the command's output is complete: its own answer once the process and its pipes
@@ -593,7 +620,8 @@ impl Extension for BackgroundExtension {
                 "bg_output",
                 "What a background command has printed, numbered from the start of its output like \
                  read. Without an offset it continues where the last answer for it left off, so \
-                 repeated calls do not repeat lines.",
+                 repeated calls do not repeat lines. A first read waits briefly for the command to \
+                 start printing.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -608,6 +636,7 @@ impl Extension for BackgroundExtension {
                     async move {
                         let background = lookup(&registry, arguments.id).await?;
                         let limit = arguments.limit.unwrap_or(DEFAULT_LIMIT_LINES).clamp(1, MAX_LIMIT_LINES);
+                        background.wait_for_first_output(FIRST_OUTPUT_GRACE).await;
                         let snapshot = background.snapshot(arguments.offset, limit).await;
                         let running = background.running().await;
                         Ok(AgentToolResult::text(background.text(&snapshot, running)).with_details(background.details(&snapshot, running)))
@@ -836,7 +865,11 @@ mod tests {
     #[tokio::test]
     async fn no_line_is_given_twice_across_reads_of_one_command() -> Result<(), Box<dyn std::error::Error>> {
         let scripted = session(vec![
-            FakeTurn::tool_call("bg_start", json!({"command": "for i in 1 2 3 4 5; do echo line-$i; done"})),
+            // The command paces itself. Without the pause, a first read made before the pump had
+            // recorded anything answered "(no output yet)" -- which happened on macOS and on Windows
+            // under CI load, and passed on Linux. The limit is what makes the first answer hold
+            // exactly two lines, so the assertion no longer depends on how fast the machine is.
+            FakeTurn::tool_call("bg_start", json!({"command": "echo line-1; echo line-2; sleep 0.5; for i in 3 4 5; do echo line-$i; done"})),
             FakeTurn::tool_call("bg_output", json!({"id": 1, "limit": 2})),
             FakeTurn::tool_call("bg_wait", json!({"id": 1, "seconds": 10})),
             FakeTurn::tool_call("bg_output", json!({"id": 1})),
@@ -849,7 +882,9 @@ mod tests {
         // nothing new to give, and says so instead of repeating or going quiet.
         assert!(results[1].0.contains("1: line-1") && results[1].0.contains("2: line-2"), "{}", results[1].0);
         assert!(results[2].0.contains("3: line-3") && results[2].0.contains("5: line-5"), "{}", results[2].0);
-        assert!(!results[2].0.contains("line-1"), "no line twice: {}", results[2].0);
+        // The numbered form, not the bare text: the command is quoted in the answer's own header,
+        // and this command prints `line-1` in it.
+        assert!(!results[2].0.contains("1: line-1"), "no line twice: {}", results[2].0);
         assert!(results[3].0.starts_with("(nothing after line 5"), "{}", results[3].0);
         assert!(results[3].0.contains("everything it printed has been read"), "{}", results[3].0);
         Ok(())
@@ -881,6 +916,43 @@ mod tests {
         assert!(results[1].0.contains("late"), "the write of a child that outlived the shell was not read: {}", results[1].0);
         assert!(results[1].0.contains("ended cleanly"), "the wait did not say how it ended: {}", results[1].0);
         assert!(results[2].0.contains("nothing after line 2"), "{}", results[2].0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_read_made_at_once_finds_what_the_command_printed_first() -> Result<(), Box<dyn std::error::Error>> {
+        // The sequence is deliberately impossible-looking: start a command and read it in the next
+        // breath. Before the grace, the answer was "(no output yet)" about a command that had
+        // already printed -- true of the schedule, misleading about the work, and enough to make a
+        // model think its dev server had not started.
+        let scripted = session(vec![
+            FakeTurn::tool_call("bg_start", json!({"command": "echo hello from the server"})),
+            FakeTurn::tool_call("bg_output", json!({"id": 1})),
+            FakeTurn::text("read"),
+        ])
+        .await?;
+        scripted.ask("start it and read at once").await?;
+        let results = scripted.tool_results();
+        assert!(results[1].0.contains("1: hello from the server"), "the first read missed output that existed: {}", results[1].0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_command_that_prints_nothing_is_not_a_hang() -> Result<(), Box<dyn std::error::Error>> {
+        // The other side of the same wait: a command with nothing to say must cost the grace and no
+        // more. Asserted on elapsed time because the whole point is that the read gives up.
+        let started = Instant::now();
+        let scripted = session(vec![
+            FakeTurn::tool_call("bg_start", json!({"command": "true"})),
+            FakeTurn::tool_call("bg_output", json!({"id": 1})),
+            FakeTurn::text("read"),
+        ])
+        .await?;
+        scripted.ask("start it and read").await?;
+        let elapsed = started.elapsed();
+        let results = scripted.tool_results();
+        assert!(results[1].0.contains("nothing"), "a silent command did not say so: {}", results[1].0);
+        assert!(elapsed < Duration::from_secs(4), "the read waited {elapsed:?}; the grace is a moment, not a hang");
         Ok(())
     }
 
@@ -949,14 +1021,24 @@ mod tests {
 
     /// A test that something does *not* happen, which can only be seen by letting its time pass.
     ///
-    /// `sleep 0.4 && touch late.txt &` runs in a child of the shell, and `sleep 30` keeps the
+    /// `sleep 2 && touch late.txt &` runs in a child of the shell, and `sleep 30` keeps the
     /// shell alive in the foreground. Killing the shell alone would leave that child, and the file
     /// would arrive anyway: which is the orphan a dev server leaves behind, holding the port.
     #[cfg(unix)]
     #[tokio::test]
     async fn stopping_a_command_stops_what_it_started() -> Result<(), Box<dyn std::error::Error>> {
         let stopped = session(vec![
-            FakeTurn::tool_call("bg_start", json!({"command": "sleep 0.4 && touch late.txt & sleep 30"})),
+            // 2 seconds, not 0.4: the stop lands a turn boundary after the start, and on a loaded
+            // runner that boundary was longer than 0.4 s, so `touch` had already run and this
+            // assertion failed for a reason that had nothing to do with the group kill.
+            FakeTurn::tool_call("bg_start", json!({"command": "echo ready; sleep 2 && touch late.txt & sleep 30"})),
+            // Reading is what synchronises. Waiting for the first line means the shell is up and its
+            // background job is forked before anything is killed -- which a marker on disk cannot
+            // promise, because a scripted model stops the command in the same instant it started it,
+            // and the shell may not have exec'd yet. That is how this test failed *after* the marker
+            // was added: "ready.txt never appeared", ten seconds spent waiting for a `touch` that had
+            // been killed before it ran.
+            FakeTurn::tool_call("bg_output", json!({"id": 1})),
             FakeTurn::tool_call("bg_stop", json!({"id": 1})),
             FakeTurn::text("stopped"),
         ])
@@ -964,15 +1046,22 @@ mod tests {
         let left = session(vec![
             // The same command, left alone: the file has to arrive, or the test above proves
             // nothing about stopping.
-            FakeTurn::tool_call("bg_start", json!({"command": "sleep 0.4 && touch kept.txt & sleep 30"})),
+            // The control keeps its short delay: it has to prove the file *does* arrive when nothing
+            // stops the command, inside the same window.
+            FakeTurn::tool_call("bg_start", json!({"command": "echo ready; sleep 0.5 && touch kept.txt & sleep 30"})),
+            FakeTurn::tool_call("bg_output", json!({"id": 1})),
             FakeTurn::text("started"),
         ])
         .await?;
         stopped.ask("start it and stop it").await?;
         left.ask("start it and leave it").await?;
-        assert!(stopped.tool_results()[1].0.contains("stopped after"), "{}", stopped.tool_results()[1].0);
+        // Both shells answered, so the child that must not finish exists in each of them.
+        assert_eq!(stopped.tool_results()[1].0.lines().next().unwrap_or_default(), "1: ready", "the read did not find a shell running");
+        assert!(left.tool_results()[1].0.contains("ready"), "{}", left.tool_results()[1].0);
+        assert!(stopped.tool_results()[2].0.contains("stopped after"), "{}", stopped.tool_results()[2].0);
 
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        // Longer than the children's own wait, so a command left alive would have written its file.
+        tokio::time::sleep(Duration::from_millis(3_000)).await;
         assert!(!stopped.cwd.join("late.txt").exists(), "the child of the stopped command outlived it");
         assert!(left.cwd.join("kept.txt").is_file(), "a command that is left alone finishes what it started");
 
@@ -987,12 +1076,21 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_command_is_stopped_when_the_session_closes() -> Result<(), Box<dyn std::error::Error>> {
-        let scripted =
-            session(vec![FakeTurn::tool_call("bg_start", json!({"command": "sleep 0.4 && touch after.txt & sleep 30"})), FakeTurn::text("ok")]).await?;
+        // Read before closing, so the shell is known to be up and its child waiting. A marker on
+        // disk cannot promise that: the scripted model closes the session the instant it is done, and
+        // a shell that has not exec'd yet cannot write anything.
+        let scripted = session(vec![
+            FakeTurn::tool_call("bg_start", json!({"command": "echo ready; sleep 2 && touch after.txt & sleep 30"})),
+            FakeTurn::tool_call("bg_output", json!({"id": 1})),
+            FakeTurn::text("ok"),
+        ])
+        .await?;
         scripted.ask("start a slow command").await?;
+        assert!(scripted.tool_results()[1].0.contains("ready"), "{}", scripted.tool_results()[1].0);
         scripted.session.request_close();
         scripted.session.close().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        // Longer than the child's own wait, so a command left alive would have written the file.
+        tokio::time::sleep(Duration::from_millis(3_000)).await;
         assert!(!scripted.cwd.join("after.txt").exists(), "the session closed and left its command running");
         Ok(())
     }
@@ -1120,6 +1218,80 @@ mod tests {
         assert!(text.contains("Lines 1 to 50 are out of the window"), "{text}");
         assert!(text.contains(&format!("the whole output is in {}", background.log.display())), "{text}");
         assert!(text.contains("more lines after line 601"), "{text}");
+    }
+
+    /// A command with the shape the tool keeps, for the tests that need one and not a session.
+    fn command(directory: &std::path::Path) -> Arc<Background> {
+        Arc::new(Background {
+            id: 1,
+            command: "a server".to_owned(),
+            description: None,
+            started: Instant::now(),
+            log: directory.join("bg.log"),
+            state: Mutex::new(state(directory)),
+            finished: tokio::sync::Notify::new(),
+            drained: tokio::sync::Notify::new(),
+            stop: CancellationToken::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_first_read_waits_for_a_line_that_is_on_its_way() {
+        // Timed on purpose, not on a process: what has to be proved is that a read arriving before
+        // the first line waits for it, and that a read arriving before a line that will never come
+        // gives up. A session test for the same thing passes on a quiet machine with the wait
+        // removed, which is how the last two of these were written wrong.
+        let directory = tempfile::tempdir().unwrap();
+        let background = command(directory.path());
+        let arriving = {
+            let background = Arc::clone(&background);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                background.state.lock().await.push(Stream::Out, b"hello\n").await;
+            })
+        };
+        background.wait_for_first_output(FIRST_OUTPUT_GRACE).await;
+        // Read *before* joining the task. Awaiting it first would make the assertion true whether
+        // or not the wait did anything, which is exactly the mistake the wait was written to
+        // survive -- and the reason to check a test by disabling the code it tests.
+        let snapshot = background.snapshot(None, MAX_LIMIT_LINES).await;
+        arriving.await.unwrap();
+        assert_eq!(snapshot.total, 1, "the read gave up before the line that was 60 ms away");
+        assert_eq!(snapshot.lines[0].1, "hello");
+    }
+
+    #[tokio::test]
+    async fn a_command_with_nothing_to_say_costs_the_grace_and_no_more() {
+        let directory = tempfile::tempdir().unwrap();
+        let background = command(directory.path());
+        let started = Instant::now();
+        background.wait_for_first_output(FIRST_OUTPUT_GRACE).await;
+        let waited = started.elapsed();
+        assert!(waited >= FIRST_OUTPUT_GRACE / 2, "it answered before waiting: {waited:?}");
+        assert!(waited < FIRST_OUTPUT_GRACE * 3, "the grace is a moment, not a hang: {waited:?}");
+        assert_eq!(background.snapshot(None, MAX_LIMIT_LINES).await.total, 0);
+    }
+
+    #[tokio::test]
+    async fn a_read_after_the_first_line_does_not_wait_at_all() {
+        // The wait is for the *first* line. A watch-mode test that has printed twenty times should
+        // not pay a grace on every read, and one that has already ended should not be waited on at
+        // all -- its nothing is a fact, not a race.
+        let directory = tempfile::tempdir().unwrap();
+        let background = command(directory.path());
+        background.state.lock().await.push(Stream::Out, b"one\n").await;
+        let started = Instant::now();
+        background.wait_for_first_output(FIRST_OUTPUT_GRACE).await;
+        assert!(started.elapsed() < Duration::from_millis(50), "a command that has printed was still waited for");
+
+        let ended = command(directory.path());
+        let mut guard = ended.state.lock().await;
+        guard.ended = Some(Ended { code: Some(0), signal: None, stopped: false, seconds: 0.1 });
+        guard.complete = true;
+        drop(guard);
+        let started = Instant::now();
+        ended.wait_for_first_output(FIRST_OUTPUT_GRACE).await;
+        assert!(started.elapsed() < Duration::from_millis(50), "a finished command with no output was waited for");
     }
 
     #[tokio::test]
