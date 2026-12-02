@@ -1148,7 +1148,26 @@ impl CodingSession {
     /// times per frame.
     pub fn draw_opinions(&self) -> crate::extensions::DrawOpinions {
         let core = self.core();
-        crate::extensions::DrawOpinions::new(core.registrations.tool_renderers.clone(), core.registrations.renderers.clone())
+        crate::extensions::DrawOpinions::new(
+            core.registrations.tool_renderers.clone(),
+            core.registrations.renderers.clone(),
+            std::sync::Arc::new(core.registrations.widgets.clone()),
+        )
+    }
+
+    /// What a widget is allowed to see, gathered once per frame.
+    ///
+    /// A snapshot rather than a live handle, deliberately: a widget handed the session could take
+    /// the lock the draw path is holding, and a deadlock in a decoration would be a hard thing to
+    /// explain to the person whose input just stopped redrawing.
+    pub fn widget_view(&self) -> crate::extensions::WidgetView {
+        crate::extensions::WidgetView {
+            cwd: self.cwd().to_path_buf(),
+            model: self.model().key(),
+            running: self.is_running(),
+            message_count: self.messages().len(),
+            session_name: self.session_name(),
+        }
     }
 
     pub fn render_custom_message(&self, message: &tau_agent::CustomMessage, expanded: bool) -> Option<String> {

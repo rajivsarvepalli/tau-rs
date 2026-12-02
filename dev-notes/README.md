@@ -1844,3 +1844,52 @@ One substring assertion broke in a way worth writing down because it is the seco
 week. The tool row's own header text is quoted in the answer, so assertions must match the
 *rendered form* (`1: line-1`, `└ ✓`) rather than a bare word that could appear anywhere in a
 command or a title.
+
+### 47. One line above the input, and what it must not be able to do
+
+`docs/upstream.md` said widgets, key interceptors and replacing the main view were all missing, as
+one line. They are three different features with three different risk profiles, and lumping them is
+why the line survived so long. This closes the first and says, in the same page, that the other two
+remain.
+
+```rust
+api.register_widget(PlanWidget { on: Arc::clone(&self.on) });
+
+impl Widget for PlanWidget {
+    fn render(&self, view: &WidgetView) -> Option<String> {
+        self.on.load(Ordering::SeqCst).then(|| format!("plan mode on -- {}", if view.running { "writing the plan" } else { "read-only" }))
+    }
+}
+```
+
+Three refusals are the design, and each one is a bug not written:
+
+- **One line each, no placement, no size.** An extension that can size and place output can make the
+  thing being typed disappear, and two extensions that both want the same rows cannot be arbitrated
+  except by a rule nobody reads. Registration order and one row each is arbitrable by construction.
+- **Four rows maximum, and the strip gives way to the input.** Tested, not asserted: in a six-row
+  terminal the prompt survives and the widgets do not all fit. That fell out of `Layout::vertical`
+  clipping the sized constraints in order, which is worth knowing — the priority is a property of
+  how ratatui resolves constraints, so a future change to the constraint list can silently invert it.
+  The test is the thing that would notice.
+- **`render` gets a snapshot, not the session.** A widget holding the draw path while waiting on a
+  lock the draw path holds is an interface that stops redrawing, in a feature that is decoration. So
+  `WidgetView` is data: cwd, model, running, message count, name. It is *short on purpose* — no
+  cost, no token totals, because the session does not expose them and a field a widget reads as zero
+  because nobody fills it in is worse than a field that does not exist. `budget` keeps its own tally
+  from events, which is the honest way.
+
+**Sync, unlike every other hook.** Because it runs per frame. `ToolRenderer` established that a draw
+callback is called at draw time so the fold key still reaches the extension, and the same reason
+applies harder here: a cached widget line is a claim about when the last redraw happened. `None` from
+`render` — and a string of spaces — draws no row, because an idle state that draws "planning is off"
+every frame trains the person to ignore the strip.
+
+`plan-mode` is the dogfood, and it needed no new state: the mode was already an `Arc<AtomicBool>`
+shared with the command, so the widget and `/plan` cannot disagree. One test asserts exactly that
+pair — turn the mode with the command, and read what the strip says.
+
+**A failure worth keeping:** my first short-terminal test asserted the input was still on screen by
+looking for `>`. The glyph is `›`. The test failed, and the screen dump it printed showed the real
+behavior was *right* — strip clipped, input intact. An assertion that fails because it mis-spells the
+world is cheap; one that passes because it never looked is not.

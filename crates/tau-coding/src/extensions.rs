@@ -157,6 +157,41 @@ pub trait ToolRenderer: Send + Sync {
     }
 }
 
+/// One line an extension draws outside the transcript, in the strip between the status line and
+/// what is being typed.
+///
+/// It is a *line*, not a region: an extension that can size and place arbitrary output can make the
+/// thing the person is typing disappear, and there is no good way to arbitrate two extensions that
+/// both want the same rows. One line each, in registration order, and the strip gives way to the
+/// input when the terminal is short.
+pub trait Widget: Send + Sync {
+    /// What to draw, or `None` for nothing at all. Called on every frame, so a widget may read the
+    /// session's live counters -- that is the point of it. Keep it cheap: this is in the draw path,
+    /// which is why it is synchronous when most of an extension's hooks are not.
+    fn render(&self, view: &WidgetView) -> Option<String>;
+}
+
+/// What a widget may see: a snapshot of the figures a status line is made of, with no way back to
+/// the session.
+///
+/// The list is short on purpose, and every field is something the session already keeps. Cost and
+/// token totals are *not* here because the session does not expose them — an extension that wants a
+/// cost line keeps its own tally from the events, which is what `budget` does — and a field that a
+/// widget learns to read as zero because nobody fills it in is worse than no field.
+#[derive(Debug, Clone)]
+pub struct WidgetView {
+    /// The project directory, as the session holds it.
+    pub cwd: std::path::PathBuf,
+    /// The model answering, `provider/model`.
+    pub model: String,
+    /// Whether a turn is running right now.
+    pub running: bool,
+    /// How many messages the conversation holds.
+    pub message_count: usize,
+    /// The session's name, when it has one.
+    pub session_name: Option<String>,
+}
+
 /// What a session's extensions asked to draw, in a form a frame can hold.
 ///
 /// The lookups and the panic guards live here rather than in whichever front end is drawing, so
@@ -166,14 +201,35 @@ pub trait ToolRenderer: Send + Sync {
 pub struct DrawOpinions {
     tools: std::sync::Arc<std::collections::BTreeMap<String, std::sync::Arc<dyn ToolRenderer>>>,
     messages: std::sync::Arc<std::collections::BTreeMap<String, std::sync::Arc<dyn MessageRenderer>>>,
+    widgets: std::sync::Arc<Vec<std::sync::Arc<dyn Widget>>>,
 }
 
 impl DrawOpinions {
     pub(crate) fn new(
         tools: std::collections::BTreeMap<String, std::sync::Arc<dyn ToolRenderer>>,
         messages: std::collections::BTreeMap<String, std::sync::Arc<dyn MessageRenderer>>,
+        widgets: std::sync::Arc<Vec<std::sync::Arc<dyn Widget>>>,
     ) -> Self {
-        Self { tools: std::sync::Arc::new(tools), messages: std::sync::Arc::new(messages) }
+        Self { tools: std::sync::Arc::new(tools), messages: std::sync::Arc::new(messages), widgets }
+    }
+
+    /// Every widget's line, in registration order, with the ones that draw nothing left out.
+    ///
+    /// A widget that panics draws nothing, like a renderer: the strip is decoration, and taking the
+    /// interface down with it would make the failure the person's problem rather than the
+    /// extension's.
+    pub fn widget_lines(&self, view: &WidgetView) -> Vec<String> {
+        self.widgets
+            .iter()
+            .filter_map(|widget| match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| widget.render(view))) {
+                Ok(Some(line)) if !line.trim().is_empty() => Some(line),
+                Ok(_) => None,
+                Err(panic) => {
+                    tau_agent::discard_panic(panic);
+                    None
+                }
+            })
+            .collect()
     }
 
     /// The line under a tool's mark. `None` means no extension drew this one.
@@ -259,6 +315,9 @@ pub struct Registrations {
     /// Renderers keyed by the *tool* they draw, so a third-party tool can be drawn by an
     /// extension the way a custom message is.
     pub tool_renderers: BTreeMap<String, Arc<dyn ToolRenderer>>,
+    /// Lines extensions draw above the input, in registration order. A list rather than a map:
+    /// two widgets can coexist, and there is no name to argue about.
+    pub widgets: Vec<Arc<dyn Widget>>,
     /// Problems found while registering, such as two extensions claiming one command.
     pub problems: Vec<String>,
     /// Filled in with the session once it is open.
@@ -388,6 +447,11 @@ impl<'a> ExtensionApi<'a> {
     /// registered its own tool under. Any tool can be drawn, including a built-in one and one
     /// this extension did not provide — which is the point: the extension that adds a search
     /// tool is the one that knows what a good line for its result looks like.
+    /// Draw one line of your own in the strip above the input. Order is registration order.
+    pub fn register_widget(&mut self, widget: impl Widget + 'static) {
+        self.registrations.widgets.push(Arc::new(widget));
+    }
+
     pub fn register_tool_renderer(&mut self, tool_name: &str, renderer: impl ToolRenderer + 'static) {
         self.registrations.tool_renderers.insert(tool_name.to_owned(), Arc::new(renderer));
     }
@@ -666,7 +730,10 @@ pub mod prelude {
     pub use tau_agent::{AgentEvent, AgentMessage, AgentTool, AgentToolResult, ToolContext, ToolError, ToolGate, ToolOutcome, ToolResult};
     pub use tau_ai::{BoxFuture, JsonObject, Message, ToolCall};
 
-    pub use super::{Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, ToolCallView, ToolRenderer, ToolResultView, UiBridge};
+    pub use super::{
+        Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, ToolCallView, ToolRenderer, ToolResultView, UiBridge, Widget,
+        WidgetView,
+    };
     pub use crate::events::{NoticeLevel, SessionEvent};
     pub use crate::session::{CodingSession, ExtensionSession, SessionHandle, StreamingBehavior};
 }
@@ -720,5 +787,94 @@ mod tests {
         // Only the one that named nothing is complained about, and it is the third.
         assert_eq!(unmatched.len(), 1, "{unmatched:?}");
         assert!(unmatched[0].contains("browser"), "{}", unmatched[0]);
+    }
+}
+
+#[cfg(test)]
+mod widget_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{DrawOpinions, Widget, WidgetView};
+    use std::sync::Arc;
+
+    fn view(running: bool) -> WidgetView {
+        WidgetView { cwd: "/work".into(), model: "fake/model".into(), running, message_count: 3, session_name: None }
+    }
+
+    fn opinions(widgets: Vec<Arc<dyn Widget>>) -> DrawOpinions {
+        DrawOpinions::new(Default::default(), Default::default(), Arc::new(widgets))
+    }
+
+    struct Static(&'static str);
+
+    impl Widget for Static {
+        fn render(&self, _view: &WidgetView) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+    }
+
+    struct Silent;
+
+    impl Widget for Silent {
+        fn render(&self, _view: &WidgetView) -> Option<String> {
+            None
+        }
+    }
+
+    struct BlankLine;
+
+    impl Widget for BlankLine {
+        fn render(&self, _view: &WidgetView) -> Option<String> {
+            Some("   ".to_owned())
+        }
+    }
+
+    struct Panicking;
+
+    impl Widget for Panicking {
+        fn render(&self, _view: &WidgetView) -> Option<String> {
+            panic!("a widget that falls over")
+        }
+    }
+
+    struct SeesState;
+
+    impl Widget for SeesState {
+        fn render(&self, view: &WidgetView) -> Option<String> {
+            Some(if view.running { "busy".to_owned() } else { "idle".to_owned() })
+        }
+    }
+
+    #[test]
+    fn widgets_are_drawn_in_registration_order() {
+        // The order is the only arbitration there is, so it has to be the order things were
+        // registered rather than a map's key order or a race between setups.
+        let opinions = opinions(vec![Arc::new(Static("first")), Arc::new(Static("second"))]);
+        assert_eq!(opinions.widget_lines(&view(false)), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_widget_that_draws_nothing_takes_no_row() {
+        // Both silences count: `None`, and a string that is only spaces. A strip of blank rows
+        // between the status line and the input would push the thing being typed down the screen
+        // for no reason at all.
+        let opinions = opinions(vec![Arc::new(Silent), Arc::new(BlankLine), Arc::new(Static("visible"))]);
+        assert_eq!(opinions.widget_lines(&view(false)), ["visible"]);
+    }
+
+    #[test]
+    fn a_panicking_widget_draws_nothing_and_the_others_still_draw() {
+        // The same rule as a renderer, and for the same reason: the strip is decoration, and a
+        // widget must not be able to take the interface down. It is caught here rather than in the
+        // terminal, so every front end behaves alike.
+        let opinions = opinions(vec![Arc::new(Panicking), Arc::new(Static("after the panic"))]);
+        assert_eq!(opinions.widget_lines(&view(false)), ["after the panic"]);
+    }
+
+    #[test]
+    fn a_widget_sees_the_sessions_state_as_the_frame_is_drawn() {
+        let opinions = opinions(vec![Arc::new(SeesState)]);
+        assert_eq!(opinions.widget_lines(&view(false)), ["idle"]);
+        assert_eq!(opinions.widget_lines(&view(true)), ["busy"]);
     }
 }

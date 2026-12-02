@@ -183,6 +183,7 @@ other examples use it.
 | `api.register_provider_factory(name, factory)` | Your own `ModelProvider` for a provider's models, for a local runtime for example. |
 | `api.register_message_renderer(custom_type, renderer)` | How messages of one custom type are shown. |
 | `api.register_tool_renderer(tool_name, renderer)` | How one tool's call and its result are shown. Any tool, including a built-in one. |
+| `api.register_widget(widget)` | One line above the input, redrawn every frame. Up to four rows in all. |
 
 A command:
 
@@ -533,6 +534,48 @@ Three things about the contract:
 
 A renderer that panics is caught, its answer dropped, and the tool is drawn the plain way. The
 guard is in one place (`DrawOpinions`), so every front end behaves the same about it.
+### Drawing a line of your own
+
+`register_widget` puts one line above the input, between the status line and what the person is
+typing:
+
+```rust
+use tau_coding::extensions::prelude::*;
+
+struct PlanWidget {
+    on: Arc<AtomicBool>,
+}
+
+impl Widget for PlanWidget {
+    fn render(&self, view: &WidgetView) -> Option<String> {
+        // `None` means no row at all, which is what an idle state should return.
+        self.on.load(Ordering::SeqCst).then(|| format!("plan mode on -- {}", if view.running { "writing the plan" } else { "read-only" }))
+    }
+}
+```
+
+`render` is synchronous and runs on every frame, because the line has to be true on the frame it
+appears on — a widget whose text is cached from an earlier event says something the session stopped
+being. Keep it cheap. What it may see is a snapshot: the directory, the model, whether a turn is
+running, how many messages there are, the session's name. It cannot call back into the session, and
+that is not an oversight: a widget holding the draw path while waiting on a lock the draw path holds
+would show up as an interface that stops redrawing, in a feature that is decoration.
+
+Three limits are the design, not the fine print:
+
+- **One line each.** Two widgets make two rows, in registration order. There is no placement, no
+  size, no region: an extension that can size and place output can make the thing being typed
+  disappear, and there is no good way to arbitrate two that both want the same rows.
+- **Four rows at most,** however many are registered, and the strip gives rows up before the input
+  does. A terminal that is six rows tall keeps its input.
+- **`None`, or a line of spaces, draws nothing.** An idle state should return `None` rather than a
+  row saying so: a strip that reads "planning is off" on every frame trains the person to ignore the
+  strip.
+
+A widget that panics draws nothing, like a renderer, and the rest of the strip still draws.
+
+[`plan-mode`](../../extensions/plan-mode/src/lib.rs) uses one to show the mode without being asked.
+
 ## Testing one
 
 `tau-coding` has a `testing` feature with a session whose model is a script you write.
