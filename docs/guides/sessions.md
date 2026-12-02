@@ -27,7 +27,15 @@ tau -r 0b6d            # resume by id; a unique prefix is enough
 tau -r path/to/session.jsonl
 tau sessions           # list the sessions of this directory
 tau sessions --all     # every project
+tau sessions --query "rate limiter"   # the ones that say both words
 ```
+
+`--query` reads what the sessions *say*, not only what they are called: every word has to turn up
+in one thing said — one message, one bookmark, the session's name. Words are not operators; there
+is no quoting, no negation and no pattern. What a command printed counts too, but a session where
+the words were said is listed before one where they only scrolled past, and each row says where its
+match was found. It reads the session files rather than the listing's cache, so it costs more than
+listing, in proportion to how many sessions there are.
 
 In the interface, `/resume` (or Ctrl+R) opens the current project's sessions. **Tab** toggles
 all projects; type to filter by name, model or directory. **F2** toggles active and archived

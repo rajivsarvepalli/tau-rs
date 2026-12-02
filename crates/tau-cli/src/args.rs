@@ -151,6 +151,10 @@ pub enum Command {
         /// Archived sessions of this directory.
         #[arg(long, conflicts_with = "all")]
         archived: bool,
+        /// Only sessions where every word appears in one thing said: a message, a bookmark, the
+        /// name. Reads the sessions, so it is slower than listing them.
+        #[arg(long, value_name = "WORDS")]
+        query: Option<String>,
         #[arg(long)]
         json: bool,
     },
