@@ -10,7 +10,9 @@ use tau_coding::login::{LoginMethod, login_methods, login_with_oauth, resolve_lo
 use tau_coding::managed_providers::{ManagedProvider, ManagedProviders, normalize_base_url, normalize_thinking_format};
 use tau_coding::oauth::{LoginUi, OAuthError};
 use tau_coding::paths::TauPaths;
+use tau_coding::provider_probe::ModelFacts;
 use tau_coding::provider_runtime::auth_status;
+use tau_coding::{provider_probe, thinking};
 use tau_tui::crossterm;
 use tau_tui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
@@ -121,8 +123,29 @@ pub struct NewProvider {
     pub thinking_format: Option<String>,
 }
 
-/// Collect the facts for a new local OpenAI-compatible server and save it. Any argument left
-/// blank is asked for. A key is optional: a server on this machine may need none.
+/// Ask a server what it serves, once. When it refuses for want of a key, the key is asked for and
+/// the question repeated, and the same key is saved at the end of the flow.
+async fn ask_server(name: &str, base_url: &str, signal: &CancellationToken) -> (Vec<ModelFacts>, Option<String>) {
+    match provider_probe::probe(base_url, None, &[], signal).await {
+        Ok(models) => (models, None),
+        Err(error) if error.needs_key() => {
+            let key = match read_secret(&format!("API key for {name} (not shown): ")) {
+                Ok(key) => key,
+                Err(_) => return (Vec::new(), None),
+            };
+            let models = provider_probe::probe(base_url, Some(&key), &[], signal).await.unwrap_or_default();
+            (models, if key.is_empty() { None } else { Some(key) })
+        }
+        Err(error) => {
+            say!("{base_url} did not list its models ({error}), so Tau will ask you instead.");
+            (Vec::new(), None)
+        }
+    }
+}
+
+/// Collect the facts for a new local OpenAI-compatible server and save it. The server is asked
+/// about its own models before the user is: what it answers is recorded, and only what it leaves
+/// out is asked for. A key is optional: a server on this machine may need none.
 async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, args: NewProvider) -> Result<ExitCode, String> {
     let NewProvider { name, url, models, thinking, thinking_format } = args;
     let credentials = CredentialStore::new(paths.credentials_file());
@@ -133,36 +156,66 @@ async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, args: NewProvid
     if name.trim().is_empty() {
         return Err("a provider needs a name.".to_owned());
     }
-    if catalog.provider(&name).is_some() {
-        return Err(format!("a provider named {name} already exists. `tau providers` lists them."));
+    // Re-adding a provider Tau saved replaces it. A name that comes from elsewhere belongs to a
+    // table Tau does not write, so it is refused with a way to find the settings to add there.
+    let resaved = ManagedProviders::load(paths).into_iter().any(|saved| saved.name == name);
+    if !resaved && let Some(existing) = catalog.provider(&name) {
+        return Err(if existing.builtin {
+            format!("a provider named {name} already exists. `tau providers` lists them.")
+        } else {
+            format!(
+                "a provider named {name} is set in your config.toml, which Tau does not rewrite. Name this server differently, or add what it offers to that table: `tau models {name} --probe` prints the lines."
+            )
+        });
     }
     let raw_url = match url {
         Some(url) => url,
         None => read_line("Server URL (for example http://localhost:11434/v1): ".to_owned()).await?,
     };
     let base_url = normalize_base_url(&raw_url).map_err(|error| error.to_string())?;
-    let models = if models.is_empty() {
+    let signal = CancellationToken::new();
+    let (listed, asked_key) = ask_server(&name, &base_url, &signal).await;
+    if !listed.is_empty() {
+        say!("{} lists {} {}:", base_url, listed.len(), if listed.len() == 1 { "model" } else { "models" });
+        for model in &listed {
+            say!("  {model}");
+        }
+    }
+    let models = if !models.is_empty() {
+        models
+    } else if listed.is_empty() {
         let line = read_line("Model IDs, separated by spaces: ".to_owned()).await?;
         line.split_whitespace().map(str::to_owned).collect()
     } else {
-        models
+        // From a pipe nothing can be answered, so every model the server lists is taken.
+        let line = if std::io::stdin().is_terminal() {
+            read_line("Model IDs, separated by spaces (blank for every model it lists): ".to_owned()).await?
+        } else {
+            String::new()
+        };
+        if line.trim().is_empty() { listed.iter().map(|model| model.id.clone()).collect() } else { line.split_whitespace().map(str::to_owned).collect() }
     };
     if models.is_empty() {
         return Err("list at least one model the server serves.".to_owned());
     }
-    let thinking = match thinking {
-        Some(line) => line,
-        None => {
-            read_line("Thinking levels the server accepts, separated by spaces (off minimal low medium high xhigh max; blank for none): ".to_owned()).await?
-        }
+    // What the server said about the models being added, and only those.
+    let chosen: Vec<ModelFacts> = listed.into_iter().filter(|model| models.iter().any(|listed| listed == &model.id)).collect();
+    let discovered = chosen.iter().any(ModelFacts::reasons);
+    let thinking_levels = match thinking {
+        Some(line) => levels_of(&line)?,
+        // A server that lists its own levels has answered the question already.
+        None if discovered => ModelFacts::union(&chosen).iter().map(|level| level.as_str().to_owned()).collect(),
+        None => levels_of(
+            &read_line("Thinking levels the server accepts, separated by spaces (off minimal low medium high xhigh max; blank for none): ".to_owned()).await?,
+        )?,
     };
-    let thinking_levels = tau_coding::thinking::parse_levels(&thinking.split_whitespace().collect::<Vec<_>>()).map_err(|error| error.to_string())?;
-    let thinking_levels = thinking_levels.into_iter().map(|level| level.as_str().to_owned()).collect::<Vec<_>>();
     let thinking_format = if thinking_levels.is_empty() {
         None
     } else {
         let line = match thinking_format {
             Some(format) => format,
+            // The words a server lists are the ones the OpenAI field takes.
+            None if discovered => String::new(),
             None => {
                 read_line(
                     "How the server takes the level - openai, qwen, qwen-chat-template, deepseek, openrouter, zai, together (blank for openai): ".to_owned(),
@@ -176,19 +229,20 @@ async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, args: NewProvid
             None => return Err(format!("unknown thinking format: {line}. Try one of: {}.", tau_coding::managed_providers::THINKING_FORMATS.join(", "))),
         }
     };
-    let key = read_secret(&format!("API key for {name} (blank if none, not shown): "))?;
-    let provider = ManagedProvider {
+    let key = match asked_key {
+        Some(key) => key,
+        None => read_secret(&format!("API key for {name} (blank if none, not shown): "))?,
+    };
+    let mut provider = ManagedProvider {
         name: name.clone(),
-        display_name: None,
         base_url: base_url.clone(),
-        credential_name: None,
-        api_key_env: None,
         models: models.clone(),
         default_model: Some(models[0].clone()),
         thinking_levels,
         thinking_format,
-        context_windows: Default::default(),
+        ..ManagedProvider::default()
     };
+    provider.record_facts(&chosen);
     ManagedProviders::upsert(paths, provider).map_err(|error| error.to_string())?;
     let has_key = !key.is_empty();
     if has_key {
@@ -196,11 +250,25 @@ async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, args: NewProvid
     }
     let model = &models[0];
     say!("Added {name} at {base_url}.");
+    if discovered {
+        let names: Vec<&str> = ModelFacts::union(&chosen).iter().map(|level| level.as_str()).collect();
+        say!("Thinking is set from what the server says: {}", names.join(", "));
+        say!("`/thinking low` picks a level; Shift+Tab steps through them.");
+    }
     if !has_key {
         say!("No key saved. `tau login {name} --api-key` adds one later if the server needs it.");
     }
     say!("Use it with: tau --provider {name} --model {model}");
     Ok(ExitCode::SUCCESS)
+}
+
+/// The levels named on one command line or answer, by Tau's name and in Tau's order.
+fn levels_of(line: &str) -> Result<Vec<String>, String> {
+    Ok(thinking::parse_levels(&line.split_whitespace().collect::<Vec<_>>())
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|level| level.as_str().to_owned())
+        .collect())
 }
 
 pub async fn run(paths: &TauPaths, catalog: &Catalog, provider: Option<String>, api_key: bool, new: Option<NewProvider>) -> Result<ExitCode, String> {

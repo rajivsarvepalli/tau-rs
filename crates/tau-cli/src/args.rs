@@ -188,6 +188,9 @@ pub enum Command {
         /// Include providers that have no credentials.
         #[arg(long)]
         all: bool,
+        /// Ask an OpenAI-compatible server what its models can do, and print what to write down.
+        #[arg(long, requires = "provider")]
+        probe: bool,
         #[arg(long)]
         json: bool,
     },

@@ -93,6 +93,12 @@ level. When you switch models in a session, the model you switch to gets the lev
 chose for it. If you never chose one for it, the level you had stays, if the new model has
 it; otherwise it starts as it would in a new session.
 
+A model has levels only where something declares them: a built-in catalog entry, a provider
+table in `config.toml`, or what a server answered when `tau login` added it. Nothing is guessed
+at request time, so a model that says nothing about reasoning is asked for none. `tau models
+--provider NAME --probe` asks an OpenAI-compatible server what it says about its models, and
+prints the `config.toml` lines that write the answer down.
+
 ## Amazon Bedrock
 
 Bedrock uses your AWS credentials, in this order:
@@ -133,14 +139,33 @@ gateway) during setup, run `tau login` and choose **add**, or do it in one line:
 tau login local --url http://localhost:11434/v1 --model qwen3-coder
 ```
 
-Tau asks for an API key; press enter when the server needs none. If the server does reasoning,
-list the thinking levels it accepts (`low medium high`, say) and how it takes the choice
-(`qwen`, `deepseek`, or blank for the OpenAI `reasoning_effort` default); you can then set a
-level with `/thinking` as with any other model. The provider's connection facts (name, URL,
-model ids, thinking levels) are saved to `~/.tau/providers.json`, which Tau owns and rewrites,
-and the key, if any, to `~/.tau/credentials.json`. `tau providers`, `tau models`, `/model` and
+Tau asks the server what it serves before asking you. A server that lists its models answers
+for itself: their ids, the thinking levels each takes and the word it takes them as, and the
+context they were loaded with are saved with the provider, and `/thinking` works from the start.
+Press enter at the model question to take every model it lists. Where the server is silent, Tau
+asks: an API key (press enter when the server needs none), the thinking levels (`low medium
+high`, say) and how it takes the choice (`qwen`, `deepseek`, or blank for the OpenAI
+`reasoning_effort` default). What you give on the command line stands in for what the server
+says.
+
+The provider's connection facts (name, URL, model ids, thinking levels and their words, context
+windows) are saved to `~/.tau/providers.json`, which Tau owns and rewrites, and the key, if any,
+to `~/.tau/credentials.json`. `tau providers`, `tau models`, `/model` and
 `/login` then show it like any other provider. Use it with
 `tau --provider local --model qwen3-coder`.
+
+Ask a server again later with `tau models --provider local --probe`. It prints what the models
+can do and changes nothing, because a table in `config.toml` is yours to edit:
+
+```text
+$ tau models --provider local --probe
+Local answers for 1 model:
+  qwen3-coder  262144 ctx  thinking off,low,medium,high (default medium)
+
+What the server offers, as lines for its table in /Users/you/.tau/config.toml:
+thinking_levels = ["off", "low", "medium", "high"]
+...
+```
 
 A table written in `config.toml` wins over a saved provider of the same name, so you can edit
 by hand and Tau will not shadow it. To set up a protocol other than OpenAI-compatible, or to

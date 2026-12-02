@@ -30,6 +30,7 @@ pub mod managed_providers;
 pub mod oauth;
 pub mod paths;
 pub mod prompt_templates;
+pub mod provider_probe;
 pub mod provider_runtime;
 #[cfg(test)]
 mod python_reference;
