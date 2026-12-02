@@ -52,12 +52,26 @@ pub enum Item {
         text: String,
         aborted: bool,
     },
+    /// The headline over the calls one answer made together. See [`Item::Tool`].
+    ///
+    /// A model that reads three files asks for all three in one response, and five separate rows
+    /// say five separate things happened. The calls keep their own rows — each has its own state,
+    /// its own output, and its own place in the fold — but the group they belong to is said once.
+    ToolGroup {
+        /// How many calls the answer made. The count is the headline; the rows below it are the list.
+        count: usize,
+        /// The tool names, with the repeats counted: `read ×2, bash`.
+        summary: String,
+    },
     Tool {
         id: String,
         name: String,
         title: String,
         state: ToolState,
         output: String,
+        /// Whether this call sits under a [`ToolGroup`](Self::ToolGroup) headline, which indents it.
+        /// A call on its own needs no parent: a headline over one row is noise.
+        grouped: bool,
     },
     /// A shell command the user ran.
     Shell {
@@ -169,14 +183,20 @@ impl Item {
             Self::Assistant { text } => render_markdown(text, ctx.width, theme),
             Self::Failure { aborted: true, .. } => vec![Line::from(Span::styled("■ Stopped".to_owned(), muted))],
             Self::Failure { text, .. } => prefixed(text, "✗ ", Style::new().fg(theme.error), Style::new().fg(theme.error), ctx.width),
-            Self::Tool { title, state, output, .. } => {
+            Self::ToolGroup { count, summary } => {
+                let plural = if *count == 1 { "" } else { "s" };
+                vec![Line::from(Span::styled(format!("┌ {count} tool call{plural} · {summary}"), Style::new().fg(theme.muted).add_modifier(Modifier::ITALIC)))]
+            }
+            Self::Tool { title, state, output, grouped, .. } => {
                 let (mark, color) = match state {
                     ToolState::Pending => ("○ ", theme.muted),
                     ToolState::Running => ("● ", theme.accent),
                     ToolState::Done => ("✓ ", theme.success),
                     ToolState::Failed => ("✗ ", theme.error),
                 };
-                let mut lines = prefixed(title, mark, Style::new().fg(color), Style::new().fg(theme.tool), ctx.width);
+                // Under a headline the row gives up its own left margin to the group's `└`.
+                let mark = if *grouped { format!("└ {mark}") } else { mark.to_owned() };
+                let mut lines = prefixed(title, &mark, Style::new().fg(color), Style::new().fg(theme.tool), ctx.width);
                 let style = if *state == ToolState::Failed { Style::new().fg(theme.error) } else { muted };
                 lines.extend(output_lines(output, style, ctx, "Ctrl+O shows all"));
                 lines
@@ -232,8 +252,32 @@ impl Item {
     /// Whether an empty line separates this item from the one before it. Tool calls of one
     /// turn stay together.
     fn gap_after(&self, next: &Item) -> bool {
-        !(matches!(self, Self::Tool { .. }) && matches!(next, Self::Tool { .. }))
+        // A headline and the calls under it, and the calls with each other, are one block.
+        let together = matches!(self, Self::Tool { .. } | Self::ToolGroup { .. }) && matches!(next, Self::Tool { .. });
+        !together
     }
+}
+
+/// The names of a group's tools, with the repeats counted: `read ×2, bash`.
+///
+/// First-appearance order, so the headline reads in the order the calls were made.
+fn summarize<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let mut order: Vec<&str> = Vec::new();
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for name in names {
+        *counts.entry(name).or_insert(0) += 1;
+        if !order.contains(&name) {
+            order.push(name);
+        }
+    }
+    order
+        .into_iter()
+        .map(|name| match counts[name] {
+            1 => name.to_owned(),
+            times => format!("{name} ×{times}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl Transcript {
@@ -271,27 +315,60 @@ impl Transcript {
     }
 
     fn assistant_items(&self, message: &AssistantMessage) -> Vec<Item> {
+        // The calls of one answer are a run: a model that reads three files asks for all three
+        // together, and they belong to one another. A run of two or more gets a headline; a run of
+        // one does not, because a heading over a single row says nothing the row does not say.
         let mut items = Vec::new();
+        let mut run: Vec<Item> = Vec::new();
         for block in &message.content {
             match block {
-                AssistantContent::Text(text) if !text.text.trim().is_empty() => items.push(Item::Assistant { text: text.text.clone() }),
-                AssistantContent::Thinking(thinking) if !thinking.thinking.trim().is_empty() => items.push(Item::Thinking { text: thinking.thinking.clone() }),
-                AssistantContent::ToolCall(call) => items.push(Item::Tool {
+                AssistantContent::Text(text) if !text.text.trim().is_empty() => {
+                    Self::close_run(&mut run, &mut items);
+                    items.push(Item::Assistant { text: text.text.clone() });
+                }
+                AssistantContent::Thinking(thinking) if !thinking.thinking.trim().is_empty() => {
+                    Self::close_run(&mut run, &mut items);
+                    items.push(Item::Thinking { text: thinking.thinking.clone() });
+                }
+                AssistantContent::ToolCall(call) => run.push(Item::Tool {
                     id: call.id.clone(),
                     name: call.name.clone(),
                     title: tool_call_title(&call.name, &call.arguments, Some(&self.cwd)),
                     state: ToolState::Pending,
                     output: String::new(),
+                    grouped: false,
                 }),
                 _ => {}
             }
         }
+        Self::close_run(&mut run, &mut items);
         match (message.stop_reason, &message.error_message) {
             (StopReason::Aborted, _) => items.push(Item::Failure { text: String::new(), aborted: true }),
             (StopReason::Error, error) => items.push(Item::Failure { text: error.clone().unwrap_or_else(|| "The request failed.".to_owned()), aborted: false }),
             _ => {}
         }
         items
+    }
+
+    /// Put a finished run of calls under its headline, or leave a lone call as it was.
+    fn close_run(run: &mut Vec<Item>, items: &mut Vec<Item>) {
+        if run.len() < 2 {
+            items.append(run);
+            return;
+        }
+        let names = run.iter().map(|item| match item {
+            Item::Tool { name, .. } => name.as_str(),
+            _ => "",
+        });
+        let count = run.len();
+        items.push(Item::ToolGroup { count, summary: summarize(names) });
+        // The rows are built without knowing they would be grouped, so the flag goes on here.
+        for item in run.drain(..) {
+            match item {
+                Item::Tool { id, name, title, state, output, .. } => items.push(Item::Tool { id, name, title, state, output, grouped: true }),
+                other => items.push(other),
+            }
+        }
     }
 
     /// Replace what is shown of the response being streamed with its latest snapshot.
@@ -317,7 +394,7 @@ impl Transcript {
                 self.touch(index);
             }
             // A result whose call is not on screen still has to be seen.
-            _ => self.push(Item::Tool { id: id.to_owned(), name: name.to_owned(), title: name.to_owned(), state, output: text }),
+            _ => self.push(Item::Tool { id: id.to_owned(), name: name.to_owned(), title: name.to_owned(), state, output: text, grouped: false }),
         }
     }
 
@@ -508,6 +585,116 @@ mod tests {
         SessionEvent::Agent(AgentEvent::MessageEnd { message: Arc::new(message) })
     }
 
+    /// What the transcript holds, with the tool calls' ids and whether each is under a headline.
+    fn calls(transcript: &Transcript) -> Vec<(String, bool)> {
+        transcript
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool { id, grouped, .. } => Some((id.clone(), *grouped)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn groups(transcript: &Transcript) -> Vec<(usize, String)> {
+        transcript
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                Item::ToolGroup { count, summary } => Some((*count, summary.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_calls_of_one_answer_are_grouped_under_one_headline() {
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/work"));
+        let answer = response(
+            "reading three",
+            &[
+                ("c1", "read", serde_json::json!({"path": "/work/a.rs"})),
+                ("c2", "read", serde_json::json!({"path": "/work/b.rs"})),
+                ("c3", "bash", serde_json::json!({"command": "ls"})),
+            ],
+        );
+        transcript.apply(&end(AgentMessage::Assistant(answer)), &no_custom);
+
+        assert_eq!(groups(&transcript), vec![(3, "read ×2, bash".to_owned())], "one headline for one answer's calls, repeats counted");
+        assert_eq!(calls(&transcript), vec![("c1".into(), true), ("c2".into(), true), ("c3".into(), true)], "every call is under it");
+        // The headline is one line, and the rows that follow it belong to it: no blank between.
+        let text = transcript.text(&ctx(&theme, 60));
+        assert_eq!(text[4..6], ["┌ 3 tool calls · read ×2, bash", "└ ○ read a.rs"], "{text:?}");
+    }
+
+    #[test]
+    fn one_call_alone_gets_no_headline() {
+        let mut transcript = Transcript::new(Path::new("/work"));
+        let answer = response("one look", &[("c1", "read", serde_json::json!({"path": "/work/a.rs"}))]);
+        transcript.apply(&end(AgentMessage::Assistant(answer)), &no_custom);
+        assert!(groups(&transcript).is_empty(), "a heading over a single row says nothing the row does not");
+        assert_eq!(calls(&transcript), vec![("c1".into(), false)], "and the row keeps its own left margin");
+    }
+
+    #[test]
+    fn text_between_two_calls_makes_two_groups_of_one_and_neither_is_headed() {
+        // A model that says something between two calls is doing two things, not one. Only
+        // consecutive calls are one group, so neither of these gets a headline.
+        let mut transcript = Transcript::new(Path::new("/work"));
+        let mut answer = AssistantMessage::from_text("");
+        answer.content = vec![
+            AssistantContent::ToolCall(ToolCall::new("c1", "read", serde_json::json!({"path": "/work/a.rs"}).as_object().unwrap().clone())),
+            AssistantContent::Text(TextContent::new("that showed X, so")),
+            AssistantContent::ToolCall(ToolCall::new("c2", "read", serde_json::json!({"path": "/work/b.rs"}).as_object().unwrap().clone())),
+        ];
+        transcript.apply(&end(AgentMessage::Assistant(answer)), &no_custom);
+        assert!(groups(&transcript).is_empty(), "two calls with prose between them are two things happening");
+        assert_eq!(calls(&transcript), vec![("c1".into(), false), ("c2".into(), false)]);
+    }
+
+    #[test]
+    fn the_headline_counts_the_calls_that_have_arrived_so_far() {
+        // While an answer streams, its calls arrive one at a time, and the streaming region is
+        // replaced wholesale by each snapshot. So the headline is whatever the answer holds *at that
+        // moment*: a line that said "2 calls" and then grew a third would be a claim about what the
+        // model was going to do, and it would be wrong.
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/work"));
+        let one = response("working", &[("c1", "read", serde_json::json!({"path": "/work/a.rs"}))]);
+        let start = SessionEvent::Agent(AgentEvent::MessageStart { message: Arc::new(AgentMessage::Assistant(one.clone())) });
+        transcript.apply(&start, &no_custom);
+        assert!(groups(&transcript).is_empty(), "one call so far is not a group");
+
+        let update = |message: &Arc<AssistantMessage>| {
+            let delta = tau_ai::AssistantMessageEvent::TextDelta { content_index: 1, delta: String::new(), partial: Arc::clone(message) };
+            SessionEvent::Agent(AgentEvent::MessageUpdate { message: Arc::clone(message), assistant_message_event: delta })
+        };
+        let two =
+            Arc::new(response("working", &[("c1", "read", serde_json::json!({"path": "/work/a.rs"})), ("c2", "bash", serde_json::json!({"command": "ls"}))]));
+        transcript.apply(&update(&two), &no_custom);
+        assert_eq!(groups(&transcript), vec![(2, "read, bash".to_owned())], "the second call makes it a group");
+        assert_eq!(calls(&transcript), vec![("c1".into(), true), ("c2".into(), true)], "the first row moved under the headline, and is still one row");
+
+        // A result finds its own call through the headline.
+        transcript.apply(
+            &SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
+                tool_call_id: "c1".into(),
+                tool_name: "read".into(),
+                result: AgentToolResult::text("done"),
+                is_error: false,
+            }),
+            &no_custom,
+        );
+        assert!(matches!(
+            transcript.items().iter().find(|i| matches!(i, Item::Tool { id, .. } if id == "c1")),
+            Some(Item::Tool { state: ToolState::Done, .. })
+        ));
+        let text = transcript.text(&ctx(&theme, 60));
+        assert!(text.iter().any(|line| line.starts_with("└ ✓")), "the finished call keeps its own mark: {text:?}");
+    }
+
     #[test]
     fn a_run_appears_as_it_happens() {
         let theme = Theme::ansi();
@@ -531,7 +718,9 @@ mod tests {
         transcript.apply(&end(AgentMessage::Assistant(done)), &no_custom);
         let event = |event: AgentEvent| SessionEvent::Agent(event);
         transcript.apply(&event(AgentEvent::ToolExecutionStart { tool_call_id: "c1".into(), tool_name: "bash".into(), args: Default::default() }), &no_custom);
-        assert!(matches!(&transcript.items()[3], Item::Tool { state: ToolState::Running, .. }));
+        // By id, not by index: the two calls of this answer now sit under a headline.
+        let call = |id: &str| transcript.items().iter().find(|item| matches!(item, Item::Tool { id: found, .. } if found == id));
+        assert!(matches!(call("c1"), Some(Item::Tool { state: ToolState::Running, .. })), "the running call is marked as it starts");
         let output = (1..=9).map(|line| format!("file{line}")).collect::<Vec<_>>().join("\n");
         transcript.apply(
             &event(AgentEvent::ToolExecutionEnd {
@@ -552,7 +741,9 @@ mod tests {
             [
                 "Looking now.",
                 "",
-                "✓ $ ls",
+                // The two calls of this one answer are said to be a group once, above them.
+                "┌ 2 tool calls · bash, read",
+                "└ ✓ $ ls",
                 "  │ file1",
                 "  │ file2",
                 "  │ file3",
@@ -560,7 +751,7 @@ mod tests {
                 "  │ file5",
                 "  │ file6",
                 "  │ … 3 more lines (Ctrl+O shows all)",
-                "✗ read a.rs",
+                "└ ✗ read a.rs",
                 "  │ no such file",
             ]
         );
