@@ -50,7 +50,8 @@ struct Fixture {
 
 fn fixture(turns: impl IntoIterator<Item = FakeTurn>) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    // The plain spelling, which is what a session records as its directory.
+    let base = crate::fsutil::plain_path(&root.path().canonicalize().unwrap());
     let cwd = base.join("project");
     std::fs::create_dir_all(&cwd).unwrap();
     let paths = TauPaths::new(base.join("home/.tau"), base.join("home/.agents"));
@@ -1884,7 +1885,7 @@ async fn what_was_decided_for_one_project_does_not_go_with_a_session_of_another(
     ask(&session, "hello").await;
     let started_in = session.session_id();
     let resumed = session.switch_to(SessionTarget::Resume(elsewhere.clone())).await.unwrap();
-    assert_eq!(resumed.cwd(), other.canonicalize().unwrap());
+    assert_eq!(resumed.cwd(), crate::fsutil::plain_path(&other.canonicalize().unwrap()));
     assert!(!loads_project_files(&resumed), "the approval was for the project Tau was started in");
     // Coming back, the approval for this project still stands: it was for the run.
     let back = resumed.switch_to(SessionTarget::Resume(started_in.clone())).await.unwrap();

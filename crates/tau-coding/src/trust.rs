@@ -470,7 +470,8 @@ mod tests {
 
     fn fixture() -> Fixture {
         let root = tempfile::tempdir().unwrap();
-        let base = root.path().canonicalize().unwrap();
+        // Plain, as the store keeps it. See `TrustStore::kept`.
+        let base = crate::fsutil::plain_path(&root.path().canonicalize().unwrap());
         let paths = TauPaths::new(base.join("home/.tau"), base.join("home/.agents"));
         let project = base.join("work/project");
         std::fs::create_dir_all(project.join(".git")).unwrap();
