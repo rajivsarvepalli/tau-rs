@@ -638,10 +638,10 @@ async fn interrupting_stops_the_agent_and_gives_back_what_was_queued() {
     ui.press(KeyCode::Enter);
     ui.until("the changed prompt to be queued", |ui| ui.shows("1 queued")).await;
     ui.press(KeyCode::Esc);
-    ui.settle().await;
-    ui.assert_shows("■ Stopped");
+    // Both halves of the end of a run: the row that says it stopped, and the working indicator
+    // that goes with the run being over.
+    ui.until("the run to be marked as stopped", |ui| ui.shows("■ Stopped") && !ui.shows("Working…")).await;
     assert_eq!(ui.app.editor_text(), "second thought");
-    assert!(!ui.shows("Working…"));
 }
 
 #[tokio::test]
@@ -664,9 +664,7 @@ async fn a_message_that_is_taken_back_joins_what_is_being_written() {
     ui.until("the message queued last to come back", |ui| ui.app.editor_text() == "third\n\nmore" && ui.shows("1 queued")).await;
     // Interrupting gives back the rest, also with a prompt that is not empty.
     ui.press(KeyCode::Esc);
-    ui.settle().await;
-    ui.assert_shows("■ Stopped");
-    assert_eq!(ui.app.editor_text(), "second\n\nthird\n\nmore");
+    ui.until("the stop and the returned messages", |ui| ui.shows("■ Stopped") && ui.app.editor_text() == "second\n\nthird\n\nmore").await;
     assert!(ui.app.session().unwrap().queued_messages().steering.is_empty());
 }
 
@@ -730,8 +728,10 @@ async fn the_tree_bookmarks_a_point_and_goes_back_to_it_with_a_summary_about_one
     ui.assert_shows("Bookmark (leave empty to remove it)");
     ui.type_text("before the detour");
     ui.press(KeyCode::Enter);
-    ui.settle().await;
-    ui.assert_shows("Bookmarked that point as: before the detour.");
+    // The confirmation is published by the session, not by a run. `settle` stops as soon as
+    // nothing is in flight, which on a busy machine can be before this has been drawn, so the
+    // test waits for the notice itself.
+    ui.until("the bookmark to be confirmed", |ui| ui.shows("Bookmarked that point as: before the detour.")).await;
 
     // The bookmark finds the entry again. Go back to it, with a summary about one thing.
     ui.enter("/tree").await;
@@ -742,11 +742,12 @@ async fn the_tree_bookmarks_a_point_and_goes_back_to_it_with_a_summary_about_one
     ui.assert_shows("What should the summary pay attention to?");
     ui.type_text("the open questions");
     ui.press(KeyCode::Enter);
-    ui.settle().await;
+    // A branch summary is its own request, and the session is not "running" while it is made, so
+    // this waits for the request and then for what comes of it.
+    ui.until("the summarizer to be asked", |ui| ui.provider.requests().len() == 3).await;
     let requests = ui.provider.requests();
-    assert_eq!(requests.len(), 3);
     assert!(format!("{:?}", requests[2]).contains("the open questions"), "the instructions reach the summarizer");
-    ui.assert_shows("Summary of a branch you came back from");
+    ui.until("the summary of the branch left", |ui| ui.shows("Summary of a branch you came back from")).await;
     ui.assert_shows("first answer");
     assert!(!ui.shows("second answer"), "the branch that was left is not part of the conversation any more");
 }

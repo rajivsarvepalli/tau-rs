@@ -251,9 +251,14 @@ fixed route settings.
 **Platforms**
 
 - The test suite runs on Linux, macOS and Windows in CI (`.github/workflows/ci.yml`), and that
-  has already found one Windows-only bug: a lock file opened for appending alone cannot be locked
-  there, so no session could be written. The program itself has been driven by hand on macOS
-  only; nobody has yet run the interface on the other two.
+  has already found three Windows-only bugs: a lock file opened for appending alone cannot be
+  locked there, so no session could be written; a canonicalized path carries a `\\?\` prefix that
+  `git` will not accept, so no extension could be installed from a repository; and a clone folder
+  named for its whole source can pass the 260-character limit on the path. The program itself has
+  been driven by hand on macOS only; nobody has yet run the interface on the other two.
+- Two things are Unix-only in this version, because the system beneath them is: stopping a command
+  stops its whole process group (on Windows it stops the shell, and what the shell started may
+  finish by itself), and running the interface in a pseudo-terminal is tested only there.
 
 ## Using both, or moving over
 

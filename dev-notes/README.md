@@ -292,6 +292,40 @@ limit, ignored on Unix), `LONGEST_CLONE_NAME` is 110 rather than 150 because a n
 measured against the path it is the first part of, and a git that was not shown now has what it
 said taken back and put into the error message.
 
+Four more failures came from the next Windows run, and it is worth saying which of them were
+the program's and which were the tests'.
+
+**The program's: line endings.** The catalog is held to a digest of its own bytes, taken from the
+Python version's file. On Windows a checkout rewrites newlines as CRLF, the bytes change without
+anyone changing anything, and the test reports that the data differs from the reference. The fix is
+`.gitattributes`, not a looser test: the files whose bytes are the point -- the catalog, the
+fixtures, the docs the references are compared against -- are stored with `\n` and checked out that
+way, everywhere. Rust writes `\n` wherever it runs, so nothing in the program was ever served by
+the other spelling.
+
+**The tests'.** `destination_for` was checked against `/tmp`, which is a directory on the two
+platforms where the test had been run and a plain word on the third; it uses a temporary directory
+now. A trust test wrote its JSON by hand around `path.display()`, which produces `C:\Users\...`,
+and backslashes in a JSON string are escapes -- so the file it "read from the Python version" was
+not JSON at all, and the test passed only where a path has no backslash in it. The project
+directory names are compared against digests read from the Python version *on POSIX paths*, so the
+numbers stay where they were read and the rule they illustrate -- a slug of the parts and six hex
+characters -- is checked on every platform. And a template test wrote one file per reserved command
+name, including `?`, which is an alias of `/help` and not a name Windows allows.
+
+**The bash tool's timeout test** asserted that a killed command reports no exit code and that a
+backgrounded child was killed with its group. Both are true on Unix, where the group is killed; on
+Windows there are no process groups, the shell itself is stopped and answers with a code. The
+assertions are behind `cfg(unix)` now, and [the tools reference](../docs/reference/tools.md) says
+what Windows does instead of leaving the reader to find out.
+
+A Linux run found a fifth thing, and it is a pattern worth naming: four interface tests waited with
+`settle()` and then asserted what they expected to see. `settle()` stops as soon as nothing is in
+flight -- and a bookmark confirmation, a branch summary, and the end of an interrupted run are not
+"in flight" in the sense it means, so on a busy machine it stopped first and the assertion failed.
+They wait for the thing itself now (`until`), which is what the testing page says to do and what
+these four had not been told.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

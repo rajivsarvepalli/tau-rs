@@ -548,11 +548,14 @@ mod tests {
         let fixture = fixture();
         write(&fixture.project.join("AGENTS.md"), "rules");
         let work = fixture.project.parent().unwrap().to_path_buf();
-        // What the Python version writes.
+        // What the Python version writes: this layout, with `json.dumps` escaping the paths.
+        // Building the text by hand with `display()` inside a `\"...\"` produced a file whose
+        // Windows paths (`C:\Users\...`) are not valid JSON strings, so the test passed only
+        // where a path has no backslash in it.
         let python = format!(
-            "{{\n  \"version\": 1,\n  \"decisions\": [\n    {{\n      \"path\": \"{}\",\n      \"decision\": \"untrusted\"\n    }},\n    {{\n      \"path\": \"{}\",\n      \"decision\": \"trusted\"\n    }}\n  ]\n}}\n",
-            work.join("declined").display(),
-            fixture.project.display()
+            "{{\n  \"version\": 1,\n  \"decisions\": [\n    {{\n      \"path\": {},\n      \"decision\": \"untrusted\"\n    }},\n    {{\n      \"path\": {},\n      \"decision\": \"trusted\"\n    }}\n  ]\n}}\n",
+            serde_json::to_string(&work.join("declined").to_string_lossy().into_owned()).unwrap(),
+            serde_json::to_string(&fixture.project.to_string_lossy().into_owned()).unwrap(),
         );
         write(&fixture.paths.trust_file(), &python);
         let (_, resolution) = resolve_trust(&fixture.paths, &fixture.store, &fixture.project, TrustOptions::default()).await;
