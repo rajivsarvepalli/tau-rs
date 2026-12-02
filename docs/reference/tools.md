@@ -67,10 +67,16 @@ Run a shell command in the working directory.
 | `command` | The command. Required. |
 | `description` | A few words on what it is for, shown to you while it runs. Required. |
 | `timeout` | Seconds after which the command is stopped. Without it, there is no limit. |
+| `input` | Text sent to the command's standard input, then the input is closed. Omit it to give the command no input. |
 
-- The command runs with `bash` when it is installed, otherwise with the system shell. It has
-  no terminal input, so a program that asks a question gets no answer instead of hanging on
-  your keyboard.
+- The command runs with `bash` when it is installed, otherwise with the system shell. It never
+  has a terminal of its own: with no `input` its standard input is the end of the data, so a
+  program that reads gets no answer instead of taking keystrokes from you. Tau also sets a
+  non-interactive environment (`TERM=dumb`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, and similar)
+  unless you already set one of them, so a pager, an editor, or a credential prompt prints
+  plainly or fails fast rather than redrawing over the interface. `input` answers a prompt that
+  a program reads from standard input; one that insists on a real terminal (a password over
+  ssh, an interactive editor) is asked of you to run yourself.
 - Output streams to the interface while the command runs. The model gets the last 2,000 lines
   or 50 KB; when more was printed, the whole output is saved to a file under the system's
   temporary directory, and the result names it.

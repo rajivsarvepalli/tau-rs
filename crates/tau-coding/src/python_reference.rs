@@ -217,6 +217,22 @@ fn without_bounds(schema: &Value, at: &str, bounds: &mut Vec<String>) -> Value {
     }
 }
 
+/// Remove from `schema` any argument not in `reference`, recording each dropped name. This
+/// version's added arguments (a way to feed a command its input) are kept out of the compared
+/// schema and re-listed by the test as documented divergences.
+fn without_added_arguments(schema: &Value, reference: &Value, found: &mut Vec<String>) -> Value {
+    let mut schema = schema.clone();
+    if let (Some(fields), Some(theirs)) = (schema.get_mut("properties").and_then(Value::as_object_mut), reference.get("properties").and_then(Value::as_object))
+    {
+        let extra: Vec<String> = fields.keys().filter(|name| !theirs.contains_key(name.as_str())).cloned().collect();
+        for name in &extra {
+            fields.remove(name);
+            found.push(name.clone());
+        }
+    }
+    schema
+}
+
 #[test]
 fn the_four_tools_read_to_the_model_as_the_python_versions_do() {
     let reference = reference();
@@ -224,24 +240,35 @@ fn the_four_tools_read_to_the_model_as_the_python_versions_do() {
     let theirs = reference["tools"].as_array().cloned().unwrap_or_default();
     assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), theirs.iter().map(|tool| text(&tool["name"], "name")).collect::<Vec<_>>());
     let mut bounds = Vec::new();
+    let mut added_arguments = Vec::new();
     for (tool, theirs) in tools.iter().zip(&theirs) {
         assert_eq!(tool.description, text(&theirs["description"], "description"), "{}", tool.name);
         assert_eq!(tool.prompt_snippet.as_deref(), theirs["promptSnippet"].as_str(), "{}", tool.name);
         assert_eq!(tool.prompt_guidelines, texts(&theirs["promptGuidelines"]), "{}", tool.name);
         let mut added = Vec::new();
-        let plain = without_bounds(&Value::Object(tool.parameters.clone()), "", &mut added);
+        let mut dropped = Vec::new();
+        let schema = without_added_arguments(&Value::Object(tool.parameters.clone()), &theirs["inputSchema"], &mut dropped);
+        for name in dropped {
+            added_arguments.push(format!("{} adds {name}", tool.name));
+        }
+        let plain = without_bounds(&schema, "", &mut added);
         assert_eq!(plain, theirs["inputSchema"], "the arguments of {}", tool.name);
         bounds.extend(added.into_iter().map(|bound| format!("{} {bound}", tool.name)));
     }
-    // What this version's schemas say beyond that: the bounds that docs/upstream.md lists.
+    // What this version's schemas say beyond that: the bounds and the added arguments that
+    // docs/upstream.md lists.
     bounds.sort();
     assert_eq!(
         bounds,
         ["bash command minLength=1", "bash timeout exclusiveMinimum=0", "edit edits minItems=1", "read limit minimum=1", "read offset minimum=0"]
     );
+    added_arguments.sort();
+    assert_eq!(added_arguments, ["bash adds input"]);
     // The page as running text: a sentence may be broken over two lines there.
     let page = include_str!("../../../docs/upstream.md").split_whitespace().collect::<Vec<_>>().join(" ");
-    for said in ["an offset of at least 0", "a limit of at least 1", "at least one edit", "a command that is not empty", "a timeout above 0"] {
+    for said in
+        ["an offset of at least 0", "a limit of at least 1", "at least one edit", "a command that is not empty", "a timeout above 0", "an input argument"]
+    {
         assert!(page.contains(said), "docs/upstream.md does not list the bound: {said}");
     }
 }

@@ -150,6 +150,7 @@ drive the real `tau` binary the same way (see [docs/internals/testing.md](docs/i
   [sessions](docs/guides/sessions.md), [context and compaction](docs/guides/context.md),
   [providers and models](docs/guides/providers-and-models.md), [local models](docs/guides/local-models.md),
   [project instructions](docs/guides/project-instructions.md),
+  [remembered notes](docs/guides/memory.md),
   [project trust](docs/guides/project-trust.md),
   [skills and prompt templates](docs/guides/skills-and-prompts.md),
   [extensions](docs/guides/extensions.md), [themes](docs/guides/themes.md)

@@ -34,6 +34,44 @@ struct BashArgs {
     command: String,
     #[serde(default)]
     timeout: Option<f64>,
+    #[serde(default)]
+    input: Option<String>,
+}
+
+/// The environment that keeps a command from taking over the terminal Tau is drawing in.
+/// A program with no terminal of its own must not reach the user's screen through `/dev/tty`:
+/// a pager, an editor, or a credential prompt that redraws or uses the alternate screen would
+/// corrupt the interface and could block forever waiting for a keystroke that Tau owns. These
+/// defaults make those programs fail or print plainly instead. A value the user already set in
+/// the environment is left alone, so `tau` stays configurable.
+const NON_INTERACTIVE_ENV: [(&str, &str); 8] = [
+    // No alternate screen, colours, or full redraws from curses/ncurses programs.
+    ("TERM", "dumb"),
+    // Pagers print straight through instead of grabbing the screen.
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("SYSTEMD_PAGER", "cat"),
+    // git must not open an editor or prompt for credentials on a terminal.
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_EDITOR", "true"),
+    ("GIT_SEQUENCE_EDITOR", "true"),
+    // apt and friends install without a question.
+    ("DEBIAN_FRONTEND", "noninteractive"),
+];
+
+/// Apply the non-interactive defaults to a command's environment without overwriting a value
+/// the user already exported.
+fn set_non_interactive_env(process: &mut tokio::process::Command) {
+    for (key, value) in non_interactive_defaults(&|name| std::env::var_os(name)) {
+        process.env(key, value);
+    }
+}
+
+/// The defaults to add, given a way to read the current environment: each pair whose variable
+/// is not already set. Split out so the "do not overwrite a user's value" rule is testable
+/// without touching the real environment.
+fn non_interactive_defaults(lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<(&'static str, &'static str)> {
+    NON_INTERACTIVE_ENV.iter().copied().filter(|(key, _)| lookup(key).is_none()).collect()
 }
 
 /// The shell to run commands with: `bash` when it is installed, else the system shell.
@@ -250,7 +288,11 @@ pub struct CommandRun {
 
 /// Run a shell command in the tool environment: the engine behind the `bash` tool and the
 /// user's own `!command`.
-pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, context: &ToolContext) -> Result<CommandRun, ToolError> {
+///
+/// `input` is written to the command's standard input and the input closed. With none, stdin is
+/// `/dev/null` so a program that reads it sees the end at once rather than waiting on a terminal
+/// Tau owns; set it to answer a prompt (a password on stdin, a `y` confirmation).
+pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, input: Option<&str>, context: &ToolContext) -> Result<CommandRun, ToolError> {
     if context.is_cancelled() {
         return Err(ToolError::new("Command cancelled"));
     }
@@ -264,16 +306,30 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, con
         .arg(flag)
         .arg(&script)
         .current_dir(&env.cwd)
-        // No terminal input: interactive programs must not compete with Tau for the keyboard.
-        .stdin(Stdio::null())
+        // A command that takes no input reads from the end of the world, never from the
+        // terminal Tau is drawing in; `input` instead feeds it a closed pipe.
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    set_non_interactive_env(&mut process);
     #[cfg(unix)]
     process.process_group(0);
     let started = Instant::now();
     let mut child = process.spawn().map_err(|error| ToolError::new(format!("Could not start {}: {error}", program.display())))?;
     let mut group = ProcessGroup { pid: child.id() };
+    // Write the input and close the pipe on a task of its own: a command that reads none of it
+    // must not wedge the tool here before the reader loop starts.
+    if let (Some(feed), Some(mut stdin)) = (input.map(str::to_owned), child.stdin.take()) {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(feed.as_bytes()).await;
+            let _ = stdin.flush().await;
+            // Dropping `stdin` closes the pipe, which is the end-of-input the program waits for.
+        });
+    }
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
 
@@ -360,7 +416,7 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, con
 }
 
 async fn run(env: ToolEnv, arguments: BashArgs, context: ToolContext) -> Result<AgentToolResult, ToolError> {
-    let run = run_command(&env, &arguments.command, arguments.timeout, &context).await?;
+    let run = run_command(&env, &arguments.command, arguments.timeout, arguments.input.as_deref(), &context).await?;
     match run.failure {
         None => Ok(AgentToolResult::text(run.output).with_details(run.details)),
         Some(failure) => Err(ToolError::new(format!("{}\n\n{failure}", run.output.trim_end())).with_details(run.details)),
@@ -385,6 +441,7 @@ pub fn bash_tool(env: ToolEnv) -> AgentTool {
                     "description": "Brief present-participle summary of the command's purpose, such as 'Running tests' or 'Validating and committing changes'",
                 },
                 "timeout": {"type": "number", "exclusiveMinimum": 0, "description": "Timeout in seconds (optional, no default timeout)"},
+                "input": {"type": "string", "description": "Text to send to the command's standard input, then close it. Use it to answer a prompt (a password, a y/n); omit it so the command cannot wait on the terminal."},
             },
             "required": ["command", "description"],
         }),
@@ -412,6 +469,48 @@ mod tests {
 
     fn context() -> ToolContext {
         ToolContext::new("call", CancellationToken::new())
+    }
+
+    #[tokio::test]
+    async fn input_is_given_to_the_command_and_the_pipe_is_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        // `cat` with no input and a closed pipe must return, not wait on a terminal.
+        let result = call(&tool, json!({"command": "cat", "description": "Echoing", "input": "hello\nworld\n"}), context()).await.unwrap();
+        assert_eq!(result.text_content(), "hello\nworld\n");
+        // A command that reads a line answers from the input instead of blocking.
+        let result =
+            call(&tool, json!({"command": "read -r first; echo \"got: $first\"", "description": "Reading", "input": "secret\n"}), context()).await.unwrap();
+        assert_eq!(result.text_content(), "got: secret\n");
+    }
+
+    #[tokio::test]
+    async fn a_command_with_no_input_receives_the_end_instead_of_a_terminal() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        // stdin is /dev/null, so `read` fails at once rather than hanging on the TTY.
+        let result =
+            call(&tool, json!({"command": "if read -r x; then echo read-it; else echo no-input; fi", "description": "Probing"}), context()).await.unwrap();
+        assert!(result.text_content().contains("no-input"), "{}", result.text_content());
+    }
+
+    #[tokio::test]
+    async fn the_environment_defaults_to_not_taking_over_the_terminal() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        // GIT_TERMINAL_PROMPT and DEBIAN_FRONTEND are not part of a normal interactive shell's
+        // environment, so they are reliably added (TERM/PAGER may already be set by the caller).
+        let result = call(&tool, json!({"command": "echo [$GIT_TERMINAL_PROMPT][$DEBIAN_FRONTEND]", "description": "Checking"}), context()).await.unwrap();
+        assert_eq!(result.text_content(), "[0][noninteractive]\n");
+    }
+
+    #[test]
+    fn a_value_the_user_set_is_left_alone() {
+        // A lookup that already has PAGER set must not be overwritten; the rest are added.
+        let present = |key: &str| (key == "PAGER").then(|| std::ffi::OsString::from("existing"));
+        let defaults = non_interactive_defaults(&present);
+        assert!(!defaults.iter().any(|(key, _)| *key == "PAGER"), "PAGER must not be forced when the user set it");
+        assert!(defaults.iter().any(|(key, _)| *key == "GIT_TERMINAL_PROMPT"), "the other defaults are still added");
     }
 
     #[tokio::test]

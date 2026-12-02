@@ -2418,6 +2418,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-memory"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "tau-coding",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "tau-ext-permission-gate"
 version = "0.5.0"
 dependencies = [

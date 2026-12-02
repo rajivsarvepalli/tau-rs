@@ -428,7 +428,7 @@ impl CodingSession {
             run.terminal.push((number, signal.clone()));
             TerminalSlot { session: self, number }
         };
-        let run = run_command(&self.shared.tool_env, command, None, &ToolContext::new("user-command", signal)).await;
+        let run = run_command(&self.shared.tool_env, command, None, None, &ToolContext::new("user-command", signal)).await;
         let run = run.map_err(|error| SessionError::Invalid(error.message))?;
         let message = BashExecutionMessage {
             command: command.to_owned(),

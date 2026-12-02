@@ -98,6 +98,7 @@ the code of release 0.4.12 does, and what this version does. Each has a test her
 | #806 | `edit` miscounted overlapping matches when checking that the old text is unique. | It counts them. |
 | #813 | `read` counted a final newline as one more line. | It does not. |
 | #346 | File tools blocked the event loop. | File work runs off the threads that run the session. |
+| #1 (this repo) | A `bash` command that prompted for a password or opened a pager took over the terminal: it wrote straight to the screen the interface was drawing on, and could wait forever for a keystroke the interface owned. | The command is given no controlling terminal to grab. Its environment defaults to non-interactive (`TERM=dumb`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, and so on, none overwriting a value you set), and it has an input argument, so the model can answer a prompt a program reads from standard input instead of leaving it blocked. A program that insists on a real terminal is named to you to run yourself. |
 | #460, #468 | Four built-in command names were kept from prompt templates; a template could take any other. | Every built-in name and short form is kept, and Tau says which template it skipped. |
 | | The sizes used for compaction were fixed (16,384 tokens of reserve, 20,000 tokens kept), which does not fit a model with a small context window. | They scale with the window. |
 
