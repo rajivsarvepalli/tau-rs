@@ -431,6 +431,38 @@ work, and it goes to the person's screen and nowhere near a provider. It is also
 cannot be capped by counting: a diff of a generated file is thousands of lines, so it is cut, and
 the cut says how much is missing and where to read the rest.
 
+### Refusing a project
+
+`Extension::trust_policy` answers the trust question from the extension, before anybody is asked:
+
+```rust
+impl Extension for Lockdown {
+    fn name(&self) -> &str {
+        "lockdown"
+    }
+
+    fn trust_policy(&self) -> Option<Arc<dyn TrustPolicy>> {
+        Some(Arc::new(|request: &TrustRequest| {
+            // Refuse where the tree carries a marker of its own.
+            request.cwd.join(".no-agent-files").is_file().then_some(TrustChoice::DeclineRun)
+        }))
+    }
+}
+```
+
+Two limits are the feature, not the fine print:
+
+- **A policy can refuse; it cannot grant.** An extension that returns `TrustExact` is ignored and
+  the question still reaches the person. If a dependency could hand out trust, the prompt would be
+  decoration — the whole value of "may this project's files load?" is that a human answered it.
+- **A policy saves nothing,** and a refusal is for the run. A rule that wrote the trust file would
+  turn one extension's opinion into a permanent setting that nobody agreed to.
+
+Where it sits in the order: your `--approve` outranks a policy, because that flag is you speaking;
+`/trust yes` outranks it for good, because that is you deciding. A policy runs after a saved
+decision (so you can overrule it and have that stick) and before the prompt (so you are not asked to
+decide something already refused). A policy that panics has no opinion, and the session opens.
+
 ## Testing one
 
 `tau-coding` has a `testing` feature with a session whose model is a script you write.

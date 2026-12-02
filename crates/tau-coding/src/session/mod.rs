@@ -696,7 +696,13 @@ impl CodingSession {
         // What a run decided about a project holds for every session of that project, and
         // for a session of no other. The session a run starts with has what the caller decided.
         let decided = run_decisions.get(&cwd).copied().or(options.trust_override);
-        let trust_options = TrustOptions { override_decision: decided, default: options.config.default_project_trust, prompt: options.trust_prompt.as_deref() };
+        let policies = crate::extensions::trust_policies(&options.extensions);
+        let trust_options = TrustOptions {
+            override_decision: decided,
+            default: options.config.default_project_trust,
+            prompt: options.trust_prompt.as_deref(),
+            policies: Some(&policies),
+        };
         let trust = resolve_trust(&options.paths, &trust_store, &cwd, trust_options).await;
         let mut diagnostics = options.diagnostics.clone();
         diagnostics.extend(opened.notes);

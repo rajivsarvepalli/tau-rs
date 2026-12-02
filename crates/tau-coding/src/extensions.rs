@@ -262,6 +262,17 @@ impl<'a> ExtensionApi<'a> {
     }
 }
 
+/// The trust policies of the extensions that have one, in load order.
+///
+/// Built from the extensions themselves rather than from `Registrations`, because the question it
+/// answers is asked before any of them is registered: whether to load a project's files is decided
+/// first, and registration is one of the things that reading those files would allow.
+pub fn trust_policies(extensions: &[std::sync::Arc<dyn Extension>]) -> crate::trust::TrustPolicies {
+    crate::trust::TrustPolicies(
+        extensions.iter().filter_map(|extension| extension.trust_policy().map(|policy| (extension.name().to_owned(), policy))).collect(),
+    )
+}
+
 /// What an extension is handed when it is called: the session, and a way to talk to the user.
 #[derive(Clone)]
 pub struct ExtensionContext {
@@ -347,6 +358,18 @@ pub trait Extension: Send + Sync {
     /// and again on `/reload`.
     fn register(&self, api: &mut ExtensionApi<'_>) {
         let _ = api;
+    }
+
+    /// A rule about whether this project's own files may load, asked **before** anybody is asked.
+    ///
+    /// An extension can refuse; it cannot grant. See [`TrustPolicy`](crate::trust::TrustPolicy) for
+    /// why that asymmetry is the whole design, and note that `--approve` outranks a policy: the flag
+    /// is a person speaking, and Tau's guard exists to inform them, not to overrule them.
+    ///
+    /// Called while the session is opening, before resources are read, so a policy must answer from
+    /// the request alone: the working directory and the kinds of protected resource found there.
+    fn trust_policy(&self) -> Option<std::sync::Arc<dyn crate::trust::TrustPolicy>> {
+        None
     }
 
     /// Session events, other than notices and statuses. Dispatches from separate operations can overlap.

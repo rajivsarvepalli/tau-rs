@@ -44,12 +44,15 @@ pub enum TrustSource {
     Default,
     /// The user answered a prompt.
     Prompt,
+    /// An extension's policy refused, and nobody was asked. A person's `--approve` outranks it.
+    Policy,
 }
 
 impl TrustSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Override => "override",
+            Self::Policy => "policy",
             Self::Empty => "empty",
             Self::Saved => "saved",
             Self::Default => "default",
@@ -355,6 +358,56 @@ pub trait TrustPrompt: Send + Sync {
     fn ask<'a>(&'a self, request: &'a TrustRequest) -> BoxFuture<'a, Option<TrustChoice>>;
 }
 
+/// A rule an extension applies to project trust.
+///
+/// An extension may **refuse**, and that is all. Returning a `TrustChoice` that grants trust is
+/// ignored: the point of the guard is that project files are loaded because a person said so, and a
+/// dependency three levels down deciding otherwise would make the prompt decorative. Tightening is
+/// safe to delegate; loosening is not.
+///
+/// It runs after the saved decision and before anybody is asked, so a policy that refuses saves
+/// nothing and says why. `--approve` outranks it, because that flag is a person speaking.
+pub trait TrustPolicy: Send + Sync {
+    /// `None` means no opinion; the question goes on to the next policy, or to the person.
+    fn decide(&self, request: &TrustRequest) -> Option<TrustChoice>;
+}
+
+impl<F: Fn(&TrustRequest) -> Option<TrustChoice> + Send + Sync> TrustPolicy for F {
+    fn decide(&self, request: &TrustRequest) -> Option<TrustChoice> {
+        self(request)
+    }
+}
+
+/// The policies of every extension that registered one, in the order they were loaded.
+#[derive(Default, Clone)]
+pub struct TrustPolicies(pub Vec<(String, std::sync::Arc<dyn TrustPolicy>)>);
+
+impl std::fmt::Debug for TrustPolicies {
+    /// Which extensions have a rule, not what the rule is: the policies are closures, and a
+    /// diagnosis wants the names anyway.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("TrustPolicies").field("extensions", &self.0.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>()).finish()
+    }
+}
+
+impl TrustPolicies {
+    /// The first refusal, with the name of the extension that made it.
+    pub fn refuse(&self, request: &TrustRequest) -> Option<(String, TrustChoice)> {
+        self.0.iter().find_map(|(name, policy)| {
+            // A policy that panics has no opinion; the run must not die in someone else's rule.
+            let choice = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| policy.decide(request))).ok().flatten()?;
+            match choice {
+                TrustChoice::DeclineExact | TrustChoice::DeclineRun => Some((name.clone(), choice)),
+                TrustChoice::TrustExact | TrustChoice::TrustParent | TrustChoice::TrustRun => {
+                    // Ignored on purpose, and reported: silence here would make a broken extension
+                    // look like it had been obeyed.
+                    None
+                }
+            }
+        })
+    }
+}
+
 /// How to resolve trust for one run.
 #[derive(Default, Clone, Copy)]
 pub struct TrustOptions<'a> {
@@ -362,6 +415,8 @@ pub struct TrustOptions<'a> {
     /// that kind): it comes first, and saves nothing.
     pub override_decision: Option<bool>,
     pub default: TrustDefault,
+    /// Extensions that want to refuse. Consulted before a person is asked.
+    pub policies: Option<&'a TrustPolicies>,
     /// Present when a person can be asked.
     pub prompt: Option<&'a dyn TrustPrompt>,
 }
@@ -406,6 +461,27 @@ pub async fn resolve_trust(paths: &TauPaths, store: &TrustStore, cwd: &Path, opt
     if let Some((path, decision)) = saved {
         let result = TrustResolution { saved_path: Some(path), ..resolution(decision == TrustDecision::Trusted, TrustSource::Saved) };
         return (resources, result);
+    }
+    // An extension's rule comes before a person is asked, because there is no point asking somebody
+    // to decide something a loaded extension has already refused. It never *saves*: a policy that
+    // wrote the trust file would make a dependency's opinion persistent, and the next run would not
+    // ask either. So the refusal is for this run, and `--approve` outranks it -- that flag is a
+    // person speaking, and this guard exists to inform them rather than to overrule them.
+    if let Some(policies) = options.policies.filter(|policies| !policies.0.is_empty()) {
+        let request = TrustRequest { cwd: resources.cwd.clone(), resources: resources.clone() };
+        if let Some((name, choice)) = policies.refuse(&request) {
+            // A policy asked to remember; that is not its to ask. The sentence says both what
+            // happened and what did not, because "declined" alone would leave a person looking for
+            // the entry in the trust file that was never written.
+            let wanted = match choice {
+                TrustChoice::DeclineExact => ", and a policy cannot remember a decision -- that is a person's to make",
+                _ => "",
+            };
+            diagnostics.push(format!(
+                "The extension `{name}` declined to load this project's files for this run{wanted}. Nothing was saved. `--approve` overrides a policy for one run, and /trust yes overrides it for good."
+            ));
+            return (resources, TrustResolution { diagnostics, ..resolution(false, TrustSource::Policy) });
+        }
     }
     let (prompt, default) = (options.prompt, options.default);
     let Some(prompt) = prompt.filter(|_| default == TrustDefault::Ask) else {
