@@ -34,9 +34,11 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Eight extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Nine extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured
 answer, a gate that holds back shell commands that are hard to undo,
+[recall](../../extensions/recall/src/lib.rs), which finds an earlier session of any project by what
+was said in it,
 [browser](../../extensions/browser/src/lib.rs), which reads a live web page through a real
 headless Chrome, and [memory](../../extensions/memory/src/lib.rs), notes the agent keeps
 between sessions. Most are one short file with their tests; browser and memory are larger and

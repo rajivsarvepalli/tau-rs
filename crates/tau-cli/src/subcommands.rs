@@ -101,12 +101,12 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
         );
         return Ok(ExitCode::SUCCESS);
     }
-    // As much of each id as it takes to tell these sessions apart, and at least eight characters.
+    // As much of each id as it takes to tell these sessions apart; the same rule the resume
+    // picker and the recall extension use, so a prefix shown in one place types back in another.
     let sessions: Vec<&SessionInfo> = hits.iter().map(|hit| &hit.session).collect();
-    let longest = sessions.iter().map(|session| session.id.chars().count()).max().unwrap_or(0);
+    let owned: Vec<SessionInfo> = sessions.into_iter().cloned().collect();
+    let shown = tau_coding::session_manager::id_width(&owned);
     let short = |session: &SessionInfo, length: usize| session.id.chars().take(length).collect::<String>();
-    let distinct = |length: usize| sessions.iter().map(|session| short(session, length)).collect::<std::collections::HashSet<_>>().len() == sessions.len();
-    let shown = (8..longest).find(|length| distinct(*length)).unwrap_or(longest.max(8));
     // One row per session, and under each row the places the words were found. A search that
     // only says "this one matches" leaves the person to open the session and look.
     let rows: Vec<Vec<String>> = hits

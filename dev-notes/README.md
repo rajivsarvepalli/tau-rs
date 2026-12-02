@@ -273,6 +273,40 @@ listing rather than having one of its own: one project's folder is quick, `--all
 chosen deliberately. The listing's cache does not help here and was not extended; caching message
 text is how an index starts, and an index is a thing that can be wrong.
 
+### 11. Asking an earlier session from inside this one: `/recall`
+
+`tau sessions --query` answers "where did we talk about the rate limiter" from the command line. The
+question does not arrive from the command line; it arrives two prompts into a session, and having to
+leave Tau to answer it is the reason it usually goes unanswered.
+
+The extension is a caller of the search it sits on, and that is its interest: `SessionManager`,
+`list_all` and `session_search::search` are public, so it opens the home it is in, reads every
+project's sessions and prints the rows. No new surface in the core, and the rule about what matches
+is the same code, so the two ways of asking cannot drift into giving different answers.
+
+Three things it does that are worth stating.
+
+**It searches every project, including the archived ones.** A conversation someone filed away is
+still one they had, and "where did we do that" does not care about the filing. The command line's
+listing stays with the directory you are in, because a listing should.
+
+**It does not jump.** A search that also switched sessions would have destroyed the place the person
+was typing from, and the top hit is rarely the one you want to be dropped into. It prints the id and
+the `/resume` line.
+
+**The current project is not marked as somewhere else.** A session's file records its directory as
+it was written when the session started; a running session works in the resolved one. On macOS those
+differ for the *same* directory, because `/var` is a link to `/private/var`, and the first version
+labelled the person's own project with a path. The comparison resolves both sides and falls back to
+saying nothing when a directory is not on disk — a deleted checkout is another project, not this one.
+
+One thing that came out of the shared id rule: a listing used to cut every id to eight characters,
+which is right for a uuid and silly for `worker-1.retry` or a test session named after its project.
+Prefixes are typeable — `tau -r` takes one — so this was never about correctness; it was about a row
+reading like the thing it names. `id_width` now lives in `session_manager`, is shared by the CLI
+listing, the picker and this extension, and says the rule in its name: the shortest prefix that
+tells them apart, at least eight, and never cutting an id that is already short.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

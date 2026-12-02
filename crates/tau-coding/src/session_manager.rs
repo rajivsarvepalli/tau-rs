@@ -373,6 +373,23 @@ pub struct SessionManager {
     paths: TauPaths,
 }
 
+/// As much of each id as a listing should show, given the sessions in it.
+///
+/// A cut id is still a name a person can type: `tau -r` takes any unique prefix, which is what this
+/// finds — the shortest prefix that tells the listed sessions apart, and never fewer than eight
+/// characters. Eight is right for a uuid and pointless for a short id someone chose: a fork called
+/// `worker-1.retry` shown as `worker-1` reads as a different thing, and cutting it saves nothing
+/// worth saving. So an id of sixteen characters or fewer is shown whole.
+pub fn id_width(sessions: &[SessionInfo]) -> usize {
+    let longest = sessions.iter().map(|session| session.id.chars().count()).max().unwrap_or(0);
+    if longest <= 16 {
+        return longest;
+    }
+    let prefix = |session: &SessionInfo, length: usize| session.id.chars().take(length).collect::<String>();
+    let distinct = |length: usize| sessions.iter().map(|session| prefix(session, length)).collect::<HashSet<_>>().len() == sessions.len();
+    (8..longest).find(|length| distinct(*length)).unwrap_or(longest)
+}
+
 impl SessionManager {
     pub fn new(paths: TauPaths) -> Self {
         Self { paths }
@@ -606,6 +623,24 @@ mod tests {
     use tau_agent::AgentMessage;
     use tau_agent::session::SessionStorage;
 
+    fn session_info() -> SessionInfo {
+        SessionInfo {
+            id: String::new(),
+            path: PathBuf::new(),
+            cwd: None,
+            name: None,
+            first_message: None,
+            message_count: 0,
+            created_at: 0,
+            updated_at: 0,
+            provider: None,
+            model: None,
+            parent_session: None,
+            archived: false,
+            python_format: false,
+        }
+    }
+
     fn manager(root: &Path) -> SessionManager {
         SessionManager::new(TauPaths::new(root.join(".tau"), root.join(".agents")))
     }
@@ -626,6 +661,22 @@ mod tests {
 
     fn user(text: &str) -> EntryKind {
         EntryKind::Message { message: Arc::new(AgentMessage::user(text)) }
+    }
+
+    #[test]
+    fn an_id_is_cut_only_as_far_as_it_can_be_and_still_be_typed_back() {
+        let session = |id: &str| SessionInfo { id: id.to_owned(), ..session_info() };
+        // Short ids are somebody's words, and cutting a word to eight characters makes a different
+        // word. A prefix is typeable either way (`tau -r` takes one); this is about what reads.
+        assert_eq!(id_width(&[session("worker-1.retry")]), "worker-1.retry".len());
+        assert_eq!(id_width(&[session("default")]), "default".len(), "the shortest case there is");
+        // A uuid is not a word, and nobody reads the end of it. Eight is enough to tell one from
+        // another, and less is not.
+        let one = session("0b6d4c1e-7c0e-4b63-9f0c-1f2d3a4b5c6d");
+        let two = session("0b6d4c1e-7c0e-4b63-9f0c-abcdef012345");
+        assert_eq!(id_width(&[one.clone()]), 8, "one uuid still gets the usual prefix");
+        assert_eq!(id_width(&[one.clone(), two.clone()]), 25, "they share 24 characters, so 25 is the shortest thing that tells them apart");
+        assert_eq!(id_width(&[]), 0, "nothing listed needs no width");
     }
 
     #[test]

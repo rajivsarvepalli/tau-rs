@@ -1,0 +1,23 @@
+[package]
+name = "tau-ext-recall"
+description = "Tau extension: find an earlier session by what was said in it, without leaving Tau."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+# Writing session files directly is the point of these tests: a search is only honest against
+# sessions that were saved by the code that saves them.
+tau-agent = { path = "../../crates/tau-agent" }
+serde_json = { workspace = true }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
