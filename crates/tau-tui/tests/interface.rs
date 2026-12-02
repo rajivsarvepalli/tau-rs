@@ -72,7 +72,10 @@ struct Harness {
 }
 
 fn options(root: &std::path::Path, provider: &FakeProvider) -> SessionOptions {
-    let base = root.canonicalize().unwrap();
+    // The plain spelling of the resolved directory, because that is what a session records as its
+    // working directory. A harness holding the resolved one compares its paths against a spelling
+    // no session ever writes, which on Windows is a different string for the same place.
+    let base = tau_coding::fsutil::plain_path(&root.canonicalize().unwrap());
     std::fs::create_dir_all(base.join("project")).unwrap();
     let (parsed, _) = Config::parse(PROVIDERS, "test").unwrap();
     let catalog = Catalog::builtin().unwrap().with_user_tables(parsed.providers).unwrap();
