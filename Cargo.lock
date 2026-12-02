@@ -2477,6 +2477,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-handoff"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "tau-coding",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "tau-ext-hands-off"
 version = "0.5.0"
 dependencies = [

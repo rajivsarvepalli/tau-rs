@@ -247,14 +247,14 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how. Six of the twenty examples here are the Python
+  [the guide](guides/extensions.md) shows how. Six of the twenty-two examples here are the Python
   version's own six, rewritten; the others are things this version's examples do that it has no
   equivalent for: search, checkpoints, background, plan-mode, recall, tasks, budget, changes,
   git-context, seen-before-write, keep-secrets,
   and format-on-write. `/undo`, which puts a file back the way it was before the model changed it, is not in
   the Python version in any form.
 
-  [the guide](guides/extensions.md) shows how, and six of the nine examples here are the Python
+  [the guide](guides/extensions.md) shows how, and six of the nine examples here are the Python, and handoff.
   version's own six, in Rust.
 
 - Widgets in the interface, key interceptors, and replacing the main view. An extension

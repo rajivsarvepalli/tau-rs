@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Twenty-one extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Twenty-two extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -65,6 +65,8 @@ are for:
   and tells it when the file moved.
 - [hands-off](../../extensions/hands-off/src/lib.rs) keeps the agent out of the paths a project
   pins in `.tau/pins` or with `/pin`.
+- [handoff](../../extensions/handoff/src/lib.rs) writes the session out as a digest a person can
+  hand to someone else, made from the record rather than from a summary.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -238,6 +240,16 @@ says *do not make a copy under another name* is there because the failure mode o
 cleverer refused write, which no gate can see coming.
 
 
+
+A command that writes something about the session should write what the *record* says.
+[handoff](../../extensions/handoff/src/lib.rs) produces a Markdown digest of the session — the first
+prompt, the files a tool reported changing and in what order, the last thing the model said — from the
+conversation itself, with nothing generated. That is what makes it safe to act on: a summary a model
+wrote can leave out the one constraint that matters and nobody can tell, and a hand-off that leaves it
+out is worse than no hand-off. Two details carry the rest of the design: it recognises its own marker
+line and will not overwrite a `HANDOFF.md` it did not write, and a section with nothing in it says so
+in words rather than being dropped, because a blank reads as "nothing changed".
+
 Ordinary hooks are called in the order the extensions were installed. If one panics, Tau reports
 it, and what the hook was handling does not pass, because a hook that can change something
 may be there to hold it back:
@@ -312,6 +324,7 @@ conversation, model, and statistics, and lets extensions send messages or reques
 | `context.notify(text, level)` | Tell the user something. Not part of the conversation. |
 | `context.set_status(key, text)` | A status line for frontends that have a place for one. |
 | `context.ui()` | Ask the user: `select`, `confirm`, `input`. Check `is_interactive()` first; print mode has nobody to ask. |
+| `context.session.session_id()` / `session_name()` | What this session is called, by the person or by Tau. |
 | `context.session.send_user_message(text, behavior)` | Send a prompt, or queue it if the agent is running. |
 | `context.session.session_id()` | Which session this is. An extension that keeps files of its own files them under it, so two sessions in one directory do not share them. |
 | `context.session.send_custom_message(...)` | Add a message of your own type to the conversation. |

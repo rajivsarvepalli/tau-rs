@@ -104,6 +104,13 @@ impl ExtensionSession {
         self.inner.model()
     }
 
+    /// The name a person or the model gave this session, if it has one. An extension that writes
+    /// something about the session — a hand-off file, an export, a line in a tracker — wants this
+    /// rather than an id a person cannot read.
+    pub fn session_name(&self) -> Option<String> {
+        self.inner.session_name()
+    }
+
     pub fn stats(&self) -> SessionStats {
         self.inner.stats()
     }
