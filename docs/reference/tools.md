@@ -107,6 +107,12 @@ name. Both skip what the project's own ignore rules skip, and stop at a bound ra
 the context. It is the usual shape of a tool that is worth having and not worth putting in the
 core.
 
+An extension can also take one of these four away: a `before_tool_call` gate that blocks a tool
+names what it holds back and why, and the model reads the reason as the result of its call.
+[plan-mode](../../extensions/plan-mode/src/lib.rs) is that gate -- `/plan` holds `write` and
+`edit` back while the model works out what it would do, and announces a command asked of `bash`
+before it runs.
+
 The [background](../../extensions/background/src/lib.rs) example answers the other limit of
 `bash`: it waits. `bg_start` begins a command that keeps running and answers with an id at once;
 `bg_output`, `bg_wait`, `bg_stop` and `bg_list` read it, wait for it, stop it and name what is

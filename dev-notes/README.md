@@ -507,6 +507,29 @@ An answer distinguishes four kinds of quiet: no output yet, no new output, a com
 nothing, and a command whose every line has already been read. They are different facts, and the
 model draws a different conclusion from each.
 
+### 15. Plan mode
+
+The agent's first answer to an unfamiliar problem is sometimes an edit. [extensions/plan-mode](../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit` are held back by
+`before_tool_call`, and the block reason tells the model what to do instead -- name the file, the
+place, and the text, and let the person decide. A refusal without an alternative gets the same call
+again.
+
+Two decisions in it are worth stating, because they are the ones that could have gone the other
+way:
+
+- **`bash` runs, and is announced.** Working out what a project does often means running
+  something; holding every command back would make the mode about not doing anything rather than
+  about not changing files. So a command the model asks for produces a notice first, and the
+  person can interrupt. What the mode does not claim is to be a sandbox: a command can write a
+  file, and the guide says so and points at `permission-gate` for holding commands back.
+- **The mode change is a message in the conversation.** A mode the model cannot see is a mode the
+  model keeps trying to work around, and a session re-read next week should show when the rules
+  changed. `send_custom_message` with `display: true` does both in one call.
+
+`/plan` with no word toggles and says which way; `/plan maybe` is refused rather than guessed at,
+because guessing wrong about a mode switch is a surprise in the worst direction. A reload rebuilds
+what is registered, and the mode a person switched is deliberately not one of those things.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
