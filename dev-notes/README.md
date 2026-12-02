@@ -407,6 +407,21 @@ Both are parameterized now — `quoted(path, backslash_escapes)`, `words(text, b
 which matters here because the mismatch was written on macOS, agreed with its own test on macOS, and
 was wrong only where it could be seen. The round-trip test asks both pairs on whichever host runs it.
 
+A third Windows failure was not a bug in the code at all, and is worth keeping because it changed what
+the test claims. `a_panic_that_ends_the_process_gives_the_terminal_back_first` watches a child process
+that panics twice — the second time from a destructor, while the first panic is still unwinding — and
+asserted that the child exits with the code its own panic hook chose, after printing the line that gives
+the terminal back. On Unix it does. On Windows the child came back with `0xC0000409` and **nothing on
+stderr**: Rust ends a panic-in-unwinding there by aborting the process outright, and a hook is not
+reached, so neither the exit code nor the ordering the test was built to check can be observed.
+
+The test now says that, in both directions. It asserts the abort status on Windows, and it asserts that
+the hook's own line is *absent* — so the day a Rust release changes this and the hook does run, the test
+fails and the claim in these files goes out of date loudly instead of quietly. And the gap it documents
+is real rather than rhetorical: that one panic, on that one platform, can leave a terminal in the
+alternate screen, which is listed under "Platforms" in the differences rather than left for a user to
+find.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -425,6 +440,7 @@ These were made during the build without asking. Each can be made the other way.
 | Without a terminal, a prompt is answered in print mode. | Refusing to start without `-p`, as the Python version does. |
 | The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | A hook of an extension that fails blocks what it was handling. | Letting it pass. |
+| The panic-in-a-destructor test asserts Windows's abort status and the hook's absence. | Dropping the assertion on Windows, which would go wrong in silence the other way. |
 | The CI network guard asks `tau_ai::http::client`, not `curl`. | A probe whose behaviour on Windows differed from every client the suite uses. |
 | Platform-dependent quoting is a parameter, with `cfg!` only choosing what to pass. | A `cfg!` branch, which can only ever be tested on the machine it is not. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
