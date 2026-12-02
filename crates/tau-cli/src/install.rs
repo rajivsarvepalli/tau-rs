@@ -529,16 +529,28 @@ pub fn uninstall(paths: &TauPaths, name: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], as_json: bool) -> Result<ExitCode, String> {
+pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], off: &[tau_coding::extensions::Excluded], as_json: bool) -> Result<ExitCode, String> {
     let registry = read_registry(paths);
+    // The names in `off` are what a run would leave out; they are shown apart from the build's
+    // list rather than subtracted from it, because `tau extensions` is where a person looks to see
+    // what the binary has, and an extension that is off is still in it.
     let running: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
+    let turned_off: Vec<&str> = off.iter().map(|excluded| excluded.name.as_str()).collect();
     if as_json {
         let installed: Vec<Value> = registry.extensions.iter().map(|item| json!({"name": item.name, "source": item.source, "path": item.path})).collect();
-        let listed = json!({"inThisTau": running, "installed": installed, "builtFor": registry.built_for});
+        let exclusions: Vec<Value> = off.iter().map(|excluded| json!({"name": excluded.name, "source": excluded.source})).collect();
+        let listed = json!({"inThisTau": running, "off": exclusions, "installed": installed, "builtFor": registry.built_for});
         say!("{}", serde_json::to_string_pretty(&listed).unwrap_or_default());
         return Ok(ExitCode::SUCCESS);
     }
     say!("In this tau: {}", if running.is_empty() { "none".to_owned() } else { running.join(", ") });
+    if !turned_off.is_empty() {
+        say!("Left out by your settings: {}", turned_off.join(", "));
+        for excluded in off {
+            say!("  {}  off in {}", excluded.name, excluded.source);
+        }
+        say!("  (`off` lists do not uninstall; the extension is still in this tau.)");
+    }
     if registry.extensions.is_empty() {
         say!("Installed: none. Add one with `tau install <directory or Git URL>`.");
     } else {

@@ -120,6 +120,11 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_extensions: bool,
 
+    /// Leave one named extension out of this run, by the name `tau extensions` shows. Repeat it
+    /// for more than one. The name has to match an extension of this build or Tau says so.
+    #[arg(long = "without-extension", value_name = "NAME")]
+    pub without_extension: Vec<String>,
+
     /// Trust this project's own instructions, skills and prompts for this run.
     #[arg(short = 'a', long, conflicts_with = "no_approve")]
     pub approve: bool,

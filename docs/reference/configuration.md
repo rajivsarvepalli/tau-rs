@@ -22,6 +22,9 @@ auto_compact = true
 auto_compact_threshold = 120000
 session_naming = true
 offline = false
+
+[extensions]
+off = ["browser"]
 ```
 
 | Setting | Meaning | Default |
@@ -36,6 +39,36 @@ offline = false
 | `session_naming` | Name a new session from its first message. | `true` |
 | `offline` | Disable model discovery and router management. Model requests still work. | `false` |
 | `llama_base_url` | The root or `/v1` URL of your [llama.cpp server](../guides/local-models.md). | `LLAMA_BASE_URL`, then loopback port 8080. |
+| `extensions` (`off`) | Names of extensions in this build to leave out, as `tau extensions` shows them. See [leaving one out](../guides/extensions.md#leaving-one-out). | Nothing is left out. |
+
+### Leaving an extension out
+
+`[extensions] off` is a list of exclusions, and the only list there can be. Which extensions
+*exist* is decided by which crates were compiled into the binary, which is what `tau install` does;
+no setting can add one, and a project's file cannot either.
+
+Three places say it, and all three apply:
+
+| Where | Shape | Applies to |
+|---|---|---|
+| `~/.tau/config.toml` | `[extensions]` `off = ["browser"]` | every project |
+| `<project>/.tau/config.toml` | the same table | this project, once you trust it |
+| the command line | `--without-extension browser` | this run |
+
+A project's `config.toml` is read for `[extensions]` and nothing else, and only after the project
+is [trusted](../guides/project-trust.md). Any other setting in it is reported as not read, rather
+than ignored quietly: a file that looked like it set `default_model` and did nothing would be
+worse than one that could not say it.
+
+A name that matches no extension of the build is a warning at startup, with the file it came from.
+The setting's whole job is removal, so a typo that removed nothing has to be visible from
+somewhere other than the file itself.
+
+```text
+$ tau "list files"
+warning: extensions: keep-sekrets turned off by /home/you/.tau/config.toml names no
+         extension of this build; `tau extensions` lists what it has
+```
 
 ## The interface
 

@@ -53,6 +53,7 @@ input or output is not a terminal, it runs the prompt and exits
 | `--no-skills` | Do not load skills. |
 | `--no-context-files` | Do not read `AGENTS.md` instruction files. |
 | `--no-extensions` | Run without extensions. |
+| `--without-extension NAME` | Leave one named extension out of this run, by the name `tau extensions` shows. Repeatable. A name that matches nothing in this build is a warning. See [configuration](configuration.md#leaving-an-extension-out). |
 | `-a`, `--approve` | Trust this project's own instructions, skills and prompts for this run. |
 | `--no-approve` | Do not load them for this run. `-na` is the same. |
 

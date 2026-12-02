@@ -50,6 +50,17 @@ pub enum SidebarPosition {
     Off,
 }
 
+/// Which of the compiled-in extensions a run leaves out. There is no `on` list: an extension
+/// that is in the binary is in unless something says otherwise, because the binary is the thing
+/// that decided what is available at all.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct ExtensionsConfig {
+    /// Names of extensions not to use. A name that matches nothing is reported, not ignored --
+    /// see [`EXTENSIONS_SETTINGS`].
+    pub off: Vec<String>,
+}
+
 /// Settings of the built-in terminal frontend. Other frontends may ignore them.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
@@ -84,13 +95,15 @@ pub struct Config {
     /// Never use the network for anything but model requests.
     pub offline: Option<bool>,
     pub llama_base_url: Option<String>,
+    /// Extensions of this build to leave out, and the project's own file may add to it.
+    pub extensions: ExtensionsConfig,
     pub tui: TuiConfig,
     /// Additional providers, and overrides of built-in ones.
     pub providers: Vec<ProviderTable>,
 }
 
 /// Every top-level setting of `config.toml`.
-pub const SETTINGS: [&str; 12] = [
+pub const SETTINGS: [&str; 13] = [
     "default_provider",
     "default_model",
     "default_thinking",
@@ -101,11 +114,15 @@ pub const SETTINGS: [&str; 12] = [
     "session_naming",
     "offline",
     "llama_base_url",
+    "extensions",
     "tui",
     "providers",
 ];
 /// Every setting under `[tui]`.
 pub const TUI_SETTINGS: [&str; 6] = ["theme", "sidebar", "sidebar_position", "turn_notification", "show_thinking", "keybindings"];
+/// Every setting under `[extensions]`. Only a list of exclusions: what is *available* is decided
+/// by which crates were compiled in, by `tau install`, and no setting can add one.
+pub const EXTENSIONS_SETTINGS: [&str; 1] = ["off"];
 
 impl Config {
     /// Parse the text of a config file. Unknown settings are reported, not fatal, so a file
@@ -124,6 +141,11 @@ impl Config {
                 unknown(key, "tui.");
             }
         }
+        if let Some(toml::Value::Table(extensions)) = table.get("extensions") {
+            for key in extensions.keys().filter(|key| !EXTENSIONS_SETTINGS.contains(&key.as_str())) {
+                unknown(key, "extensions.");
+            }
+        }
         let config: Config = table.try_into().map_err(|error| ConfigError(format!("{origin}: {error}")))?;
         if let Some(level) = &config.default_thinking {
             level.parse::<ThinkingLevel>().map_err(|error| ConfigError(format!("{origin}: default_thinking: {error}")))?;
@@ -138,6 +160,36 @@ impl Config {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((Self::default(), Vec::new())),
             Err(error) => Err(ConfigError(format!("could not read {}: {error}", path.display()))),
         }
+    }
+
+    /// Load a project's `config.toml`, for the one table a project is allowed to set:
+    /// `[extensions]`. Every other setting in it is reported as not read, rather than quietly
+    /// ignored, because a person who wrote `default_model` there will believe it took effect.
+    ///
+    /// Callers must decide *whether* a project may set anything at all; that is the trust
+    /// question, and it is answered elsewhere on purpose.
+    pub fn load_project(path: &Path) -> Result<(Self, Vec<ResourceDiagnostic>), ConfigError> {
+        let (config, mut diagnostics) = match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text, &path.display().to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Self::default(), Vec::new())),
+            Err(error) => return Err(ConfigError(format!("could not read {}: {error}", path.display()))),
+        };
+        // Re-parse the raw table to find what was set, since the default-filled struct cannot
+        // tell "absent" from "the same as the default".
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Ok((config, diagnostics));
+        };
+        let Ok(table) = text.parse::<toml::Table>() else {
+            return Ok((config, diagnostics));
+        };
+        for key in table.keys().filter(|key| key.as_str() != "extensions") {
+            diagnostics.push(ResourceDiagnostic::new(
+                "config",
+                Severity::Warning,
+                format!("setting {key} in {} is not read from a project's config.toml (ignored)", path.display()),
+            ));
+        }
+        Ok((config, diagnostics))
     }
 
     /// Skip optional model discovery and public catalog refresh.
@@ -209,6 +261,44 @@ models = ["qwen-coder"]
     }
 
     #[test]
+    fn a_list_of_extensions_to_leave_out_is_read() {
+        let (config, diagnostics) = Config::parse("[extensions]\noff = [\"browser\", \"keep-secrets\"]\n", "config.toml").unwrap();
+        assert_eq!(config.extensions.off, ["browser", "keep-secrets"]);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn an_unknown_setting_under_extensions_is_reported_not_fatal() {
+        // `[extensions] on = [...]` is the shape a person reaches for first, and it is the one
+        // there cannot be: what is available is fixed by the binary. Saying nothing would leave
+        // them believing a list that does not exist is deciding what runs.
+        let (config, diagnostics) = Config::parse("[extensions]\non = [\"search\"]\n", "config.toml").unwrap();
+        assert!(config.extensions.off.is_empty());
+        let messages: Vec<String> = diagnostics.iter().map(|diagnostic| diagnostic.message.clone()).collect();
+        assert_eq!(messages, ["unknown setting extensions.on in config.toml (ignored)"]);
+    }
+
+    #[test]
+    fn a_projects_config_reads_only_the_extensions_table_and_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        std::fs::write(&path, "default_model = \"x\"\noffline = true\n[extensions]\noff = [\"browser\"]\n").unwrap();
+        let (config, diagnostics) = Config::load_project(&path).unwrap();
+        assert_eq!(config.extensions.off, ["browser"], "the one table a project may set was not read");
+        let messages: Vec<String> = diagnostics.iter().map(|diagnostic| diagnostic.message.clone()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(messages.iter().all(|message| message.contains("not read from a project's config.toml")), "{messages:?}");
+        assert!(messages.iter().any(|message| message.contains("default_model")) && messages.iter().any(|message| message.contains("offline")));
+    }
+
+    #[test]
+    fn a_project_with_no_config_file_is_the_default() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, diagnostics) = Config::load_project(&root.path().join("config.toml")).unwrap();
+        assert!(config.extensions.off.is_empty() && diagnostics.is_empty());
+    }
+
+    #[test]
     fn the_setting_lists_name_every_field() {
         let settings = fields!(Config {
             default_provider,
@@ -221,11 +311,13 @@ models = ["qwen-coder"]
             session_naming,
             offline,
             llama_base_url,
+            extensions,
             tui,
             providers,
         });
         assert_eq!(settings, SETTINGS);
         assert_eq!(fields!(TuiConfig { theme, sidebar, sidebar_position, turn_notification, show_thinking, keybindings }), TUI_SETTINGS);
+        assert_eq!(fields!(ExtensionsConfig { off }), EXTENSIONS_SETTINGS);
     }
 
     #[test]

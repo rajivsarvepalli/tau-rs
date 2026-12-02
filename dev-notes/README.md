@@ -1660,3 +1660,51 @@ decides its own trust.
 
 A panic is no opinion. Not because extensions are trusted less, but because the alternative is
 a session that fails to open inside someone else's rule.
+
+### 43. Three places that can say "not this one"
+
+The upstream gap list has `-e`, `--extension` and `--project-extensions`, and the reason it is a gap
+is the reason it will stay one: extensions here are Rust crates compiled into the binary, and there
+is no run-time loader to hand a path to. But the gap's *title* was written over a wish, and the wish
+is not "load code from a file" for most people -- it is "this project should not be using that
+extension". That part is answerable without changing what an extension is.
+
+So a run can be told, in three places, which compiled-in extensions to leave out:
+
+| Where | Says |
+| --- | --- |
+| `~/.tau/config.toml` `[extensions] off` | every project of yours |
+| `<project>/.tau/config.toml`, same table | this project, once it is trusted |
+| `--without-extension NAME` | this run |
+
+There is deliberately no `on` list. Availability was decided when `tau install` chose which crates
+to compile; a setting that only subtracts cannot be talked into adding something, and neither can a
+project's file. That is the sentence the upstream page needed, rather than the flat "no".
+
+**Where it goes: after trust.** `Session::open` resolves trust, then filters, then registers. A
+filter placed before trust would have to either ignore the project's file always -- so the feature
+misses its main use -- or read a file from a repository that nobody agreed to listen to. The same
+question already decides the project's skills and prompts, and it is answered in one place on
+purpose.
+
+**A name that matches nothing is an error worth printing.** The setting's only job is removal, so a
+typo (`keep-sekrets`) leaves the thing you meant to remove running, and the file itself cannot show
+the mistake -- the truth about what the binary contains lives elsewhere. It is reported with the
+*file* the name came from, which is why `Excluded` carries its source instead of the three lists
+being merged into a set: two files can both be wrong, and "check your config" is not an instruction.
+
+**A project file is read for one table, and says so about the rest.** `Config::load_project` parses
+the whole thing, uses `[extensions]`, and reports every other setting as *not read from a project*.
+Someone who writes `default_model` into `.tau/config.toml` will otherwise believe the repository
+chose their model. Half-read files that stay quiet are how strange bugs are born.
+
+`tau extensions` shows the exclusions apart from the build's list -- `Left out by your settings:
+browser  off in /home/u/.tau/config.toml` -- because that command is where you look to see what the
+binary has, and turning something off does not take it out.
+
+Verified by disconnection, as the last few were: with the filter line replaced by a clone, four of
+the five session tests fail; with `options.extensions_off` not wired to the flag, the CLI test fails
+with `the unmatched name passed without a word: ""`.
+
+The general shape: when a gap cannot be closed as written, find the wish underneath it and close
+that, then say plainly in the gap list which half is still open.
