@@ -80,6 +80,10 @@ Run a shell command in the working directory.
 - Output streams to the interface while the command runs. The model gets the last 2,000 lines
   or 50 KB; when more was printed, the whole output is saved to a file under the system's
   temporary directory, and the result names it.
+- A command that prints *nothing* says so: after two seconds of silence the row reads
+  `(no output after 2s; still running)`, and the count grows. A build that buffers its output and
+  a command that has stopped being heard from look identical otherwise, and the second one is
+  worth interrupting.
 - A command that exits with a status other than 0 is an error result that includes its
   output and the status.
 - Interrupting Tau, or the timeout, stops the command and everything it started: the whole process

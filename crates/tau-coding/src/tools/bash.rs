@@ -22,6 +22,15 @@ use crate::tools::truncate::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_OUTPUT_LINES,
 const WINDOW_BYTES: usize = 2 * DEFAULT_MAX_OUTPUT_BYTES;
 /// How often progress is reported while a command runs.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(200);
+/// How long a command may print nothing before that is said anyway.
+///
+/// The rule an update follows is "there is something new", which is right for a build and leaves
+/// a silent command with a screen that does not move. Two minutes into `cargo build` recompiling
+/// forty crates with the output buffered, or a `pnpm install` that says nothing until it is done,
+/// the person has nothing but a still cursor to go on — and the honest reading of that is that Tau
+/// has hung. Something printed after that long is the difference between "working" and "stuck", so
+/// the waiting itself gets reported.
+const SILENT_AFTER: Duration = Duration::from_secs(2);
 /// Progress updates carry a short tail; the final result carries the full limits.
 const UPDATE_MAX_LINES: usize = 200;
 const UPDATE_MAX_BYTES: usize = 16 * 1024;
@@ -128,6 +137,7 @@ impl Drop for ProcessGroup {
 
 /// Collects output: everything goes to a log file once it is large, the tail stays in memory.
 struct Output {
+    /// Everything the command has printed so far, in a ring the size of the window.
     window: Vec<u8>,
     total_bytes: usize,
     newlines: usize,
@@ -139,6 +149,13 @@ struct Output {
 impl Output {
     fn new() -> Self {
         Self { window: Vec::new(), total_bytes: 0, newlines: 0, last_byte: None, log: None, changed: false }
+    }
+
+    /// Whether the command has printed nothing at all. Not `changed`: a command that wrote
+    /// something an hour ago and has been quiet since is silent in the way that matters only for
+    /// the tail, and this one is about whether anything has ever arrived.
+    fn silent(&self) -> bool {
+        self.total_bytes == 0
     }
 
     fn total_lines(&self) -> usize {
@@ -379,8 +396,18 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
     let mut status: Option<std::process::ExitStatus> = None;
     let mut drain_deadline: Option<Instant> = None;
     let (mut timed_out, mut cancelled) = (false, false);
-    let mut updates = tokio::time::interval(UPDATE_INTERVAL);
+    // `interval_at`, not `interval`: an interval is ready the first time it is asked, which would
+    // publish an update for a command that finished in the time it takes to start one. Progress is
+    // for the person who is still waiting.
+    let first = tokio::time::Instant::now() + UPDATE_INTERVAL;
+    // The silence timer is measured from `started`, the same instant the timeout and the elapsed
+    // seconds are counted from, so "two seconds with nothing printed" means the same thing in all
+    // three places.
+    let silence_start = tokio::time::Instant::from_std(started) + SILENT_AFTER;
+    let mut updates = tokio::time::interval_at(first, UPDATE_INTERVAL);
     updates.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut silence = tokio::time::interval_at(silence_start, SILENT_AFTER);
+    silence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     while !(status.is_some() && stdout.is_none() && stderr.is_none()) {
         tokio::select! {
@@ -403,10 +430,25 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
                 group.kill(&mut child);
             }
             () = sleep_until(drain_deadline) => break,
-            _ = updates.tick(), if output.changed => {
+            // Only while the command is still running. After the shell has exited there is
+            // nothing left to report early: the result that follows carries all of it, and an
+            // update in between is an event the frontend draws for no reason.
+            _ = updates.tick(), if output.changed && status.is_none() => {
                 output.changed = false;
                 let tail = output.tail(UPDATE_MAX_LINES, UPDATE_MAX_BYTES);
                 context.update(AgentToolResult::text(tail.content));
+            }
+            // The condition is only ever about *now*: whether the command is still running and
+            // whether it has printed. It must not include the elapsed time, because a branch
+            // whose guard is false is not polled at all, and a timer that is not polled registers
+            // no waker — so a tick that arrives a moment before the guard turns true is simply
+            // lost, and nothing wakes the loop to notice it. That is how the first version of this
+            // published no update for a silent command, some of the time.
+            _ = silence.tick(), if status.is_none() && output.silent() => {
+                // Nothing new to show, so the fact of waiting is what is shown. The seconds count
+                // up, which is what tells a person the command is still being answered rather than
+                // having stopped being heard from.
+                context.update(AgentToolResult::text(format!("(no output after {}s; still running)", started.elapsed().as_secs())));
             }
         }
     }
@@ -625,6 +667,62 @@ mod tests {
         assert_eq!(result.text_content(), "one\ntwo\n");
         let updates = updates.lock().unwrap();
         assert!(updates.iter().any(|update| update == "one\n"), "an update arrived before the command finished: {updates:?}");
+    }
+
+    #[tokio::test]
+    async fn a_command_that_says_nothing_says_that_it_is_saying_nothing() {
+        // The screen otherwise shows nothing at all, which looks exactly like a hang.
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&updates);
+        let context = context().with_updates(move |partial| sink.lock().unwrap().push(partial.text_content()));
+        // Comfortably longer than the two seconds, because a loaded machine is allowed to be
+        // slow to notice: the first version used 2.6 and failed when the tick landed after the
+        // command had already exited.
+        let result = call(&tool, json!({"command": "sleep 4.5", "description": "Waiting"}), context).await.unwrap();
+        assert_eq!(result.text_content(), "(no output)");
+
+        let updates = updates.lock().unwrap();
+        let silent: Vec<&String> = updates.iter().filter(|update| update.contains("no output after")).collect();
+        assert!(!silent.is_empty(), "a silent command published no waiting: {updates:?}");
+        assert!(silent[0].contains("still running"), "{}", silent[0]);
+        // The seconds count up, which is the whole point: the same sentence twice in a row would
+        // say as little as saying nothing.
+        let waited = |said: &str| said.split(' ').nth(3).unwrap_or("").trim_end_matches(';').to_owned();
+        assert_eq!(waited(silent[0]), "2s", "{}", silent[0]);
+        if silent.len() > 1 {
+            assert_ne!(waited(silent[0]), waited(silent[silent.len() - 1]), "the wait did not move: {silent:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_prints_is_not_told_to_print() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&updates);
+        let context = context().with_updates(move |partial| sink.lock().unwrap().push(partial.text_content()));
+        call(&tool, json!({"command": "echo one; sleep 2.4; echo two", "description": "Talking"}), context).await.unwrap();
+
+        let updates = updates.lock().unwrap();
+        assert!(updates.iter().any(|update| update == "one\n"), "the output itself was not reported: {updates:?}");
+        assert!(!updates.iter().any(|update| update.contains("no output after")), "a talking command was told it was silent: {updates:?}");
+    }
+
+    #[tokio::test]
+    async fn a_quick_command_reports_nothing_on_the_way() {
+        // The common case is one command and one answer. An update is for a person who is
+        // watching; nobody watches a command that finished before the screen could show it.
+        // (Getting here meant moving the "still running" sentence off the branch that published
+        // the tail of a command that had already exited, which is the same event for no reason.)
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&updates);
+        let context = context().with_updates(move |partial| sink.lock().unwrap().push(partial.text_content()));
+        call(&tool, json!({"command": "echo quick", "description": "Fast"}), context).await.unwrap();
+        assert!(updates.lock().unwrap().is_empty(), "a command that finished in a moment still sent updates");
     }
 
     #[tokio::test]

@@ -738,6 +738,44 @@ Two things that looked like the same question and are not:
 spellings that are accepted — `$` for money, `k`/`m` for tokens — and nothing is changed by a
 refusal.
 
+### 22. Two seconds of silence is information: progress for a command that prints nothing
+
+`bash` reported progress from the start, on one rule: *there is something new*. For a build that is
+right. For `pnpm install`, or a compile that buffers, or anything whose work is waiting rather than
+talking, the rule means the screen does not move at all — and the one thing a person cannot tell
+from a still cursor is whether the command is working or has stopped being heard from. Those two
+look the same and want opposite responses.
+
+So silence is reported too: after two seconds with nothing printed, the tool row says
+`(no output after 2s; still running)` and the count goes up. It stops the moment real output
+arrives, because at that point there is something better to show.
+
+Three things were wrong before it was right, and the first two were not about silence at all:
+
+- **Progress was published for commands that had already finished.** The output-tail update did not
+  ask whether the shell was still running, so a quick `echo` published a tail and then the result:
+  an event drawn for nothing, on every call.
+- **An `interval` is ready the first time it is polled.** Fixing the first left a sub-200ms command
+  still sending an update, because "every 200ms" starts counting at *now*. `interval_at` one
+  interval in the future is the difference between "progress after 200ms" and "progress,
+  immediately, forever".
+- **A guard that reads the clock loses the tick.** The silence branch began as
+  `if still_running && silent && started.elapsed() >= SILENT_AFTER`. A `select!` branch whose guard
+  is false is not polled; a timer that is not polled registers no waker. So when the tick arrived a
+  moment before the elapsed test turned true — which on a quiet machine it did about half the time,
+  because the interval and `started` were read from two slightly different instants — the branch
+  was skipped, nothing woke the loop again, and the silent command published *nothing*. Exactly the
+  failure the feature exists to prevent, arriving intermittently. The guard is now only about state
+  (`still running`, `nothing printed`), the timing lives entirely in the timer, and the timer is
+  measured from the same instant as the seconds it prints.
+
+That last one is worth remembering as a shape: **put time in the timer and conditions in the
+guard.** A guard that can turn true later is a guard that can silently swallow the only event that
+would have woken it.
+
+The three tests together say the whole behaviour: a silent command says it is waiting, a talking
+command is never told it is silent, and a fast command sends nothing at all.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
