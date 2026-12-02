@@ -97,7 +97,9 @@ impl HandsOff {
         if self.guard.lock().is_ok_and(|guard| guard.off) {
             return None;
         }
-        let target = simplify(&resolve(context, path));
+        // `covers` shapes the target itself, so the two sides cannot be shaped differently by
+        // accident -- which is exactly how the Windows half of this broke once.
+        let target = resolve(context, path);
         let pin = held(&self.guard, context).into_iter().find(|pin| covers(&pin.path, &target))?;
         let name = display(context, &pin.path);
         let set_by = match pin.origin {
@@ -310,8 +312,20 @@ fn resolve(context: &ExtensionContext, path: &Path) -> PathBuf {
 /// *not* do is follow a symbolic link, which needs the file to exist: a link into a pinned folder is
 /// seen through, and a pin is a speed bump rather than a sandbox, which is what the header says.
 fn covers(pin: &Path, target: &Path) -> bool {
-    let target = simplify(target);
+    let target = shape(target);
     *pin == target || target.starts_with(pin)
+}
+
+/// A path in the one form every comparison here uses: folded, canonical where that is possible,
+/// and spelled the way Tau spells paths.
+///
+/// **Both sides of every comparison must go through this.** The pin used to be canonicalized and
+/// the write target was not, and on Windows `canonicalize` answers with a verbatim path --
+/// `\\?\C:\work\db\x.sql` -- whose prefix is a different component from `C:\...`. So a pin did
+/// not cover the file it named, on Windows alone, silently, in the one direction a guard is for.
+/// `plain_path` takes the prefix back off, which is the spelling the rest of Tau compares in.
+fn shape(path: &Path) -> PathBuf {
+    tau_coding::fsutil::plain_path(&canonical(&simplify(path)))
 }
 
 /// A path with `.` and `..` folded away, without asking the file system anything. A `..` that leads
@@ -341,8 +355,7 @@ fn pin_to(cwd: &Path, word: &str, origin: Origin) -> Pin {
     } else {
         cwd.join(path)
     };
-    let resolved = canonical(&simplify(&joined));
-    Pin { path: resolved, shown: word.to_owned(), origin }
+    Pin { path: shape(&joined), shown: word.to_owned(), origin }
 }
 
 /// A path as it will be compared. A file that is not there yet keeps its built spelling, because a pin
@@ -377,6 +390,25 @@ mod tests {
         assert!(covers(pin, Path::new("/work/project/db/../db/migrations/0017.sql")), "one file, spelled through a parent, was two files");
         // A different file in the same folder, and the same name in a different folder.
         assert!(!covers(pin, Path::new("/work/project/db/migrations/0018.sql")));
+
+        // The Windows failure, expressed in a way any machine can check: a pin assembled from
+        // pieces and a write named with forward slashes in the middle of a native path. Both are
+        // one file; comparing them as text said they were two, and the guard did nothing.
+        let project = std::env::temp_dir().join("hands-off-separators");
+        let pin = shape(&project.join("db").join("migrations").join("0017.sql"));
+        let mixed = format!("{}/db/migrations/0017.sql", project.display());
+        let written = Path::new(&mixed);
+        assert!(covers(&pin, written), "one file, spelled with the other separator, was two: {pin:?} vs {written:?}");
+
+        // And a path that *does* carry the verbatim prefix -- what `canonicalize` answers on
+        // Windows -- must not be the reason a pin misses. Only Windows has this form, so the
+        // assertion is made about `shape`, which is the function that has to agree on it.
+        if cfg!(windows) {
+            let verbatim = Path::new(r"\\?\C:\work\project\db\migrations\readme.sql");
+            let plain = Path::new(r"C:\work\project\db\migrations\readme.sql");
+            assert_eq!(shape(verbatim), shape(plain), "the verbatim prefix survived the comparison form");
+            assert!(covers(&shape(plain), verbatim), "a pin could not cover a verbatim path");
+        }
         assert!(
             !covers(Path::new("/work/project/db/migrations/0017.sql"), Path::new("/work/project/api/0017.sql")),
             "a shared last component is not the same file"
