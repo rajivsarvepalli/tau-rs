@@ -83,4 +83,5 @@ which looks for plain text in the project and answers without a request to the m
 back while the model works out what it would do. The
 [budget](../guides/extensions.md) example adds `/budget [$2.50 | 2m | off]`, which limits what a
 session may spend and holds the doing tools back when it is spent. The [changes](../guides/extensions.md) example adds `/changes [text]`: the files this session
-wrote or edited, in the order they were first touched, saying which attempts failed.
+wrote or edited, in the order they were first touched, saying which attempts failed. The [git-context](../guides/extensions.md) example adds `/git`, which says which repository the
+session is in, in the same words the model was given.

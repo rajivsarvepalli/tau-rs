@@ -874,6 +874,53 @@ done. All three are an assertion about a *race* where the race was never forced.
 them out: make the timing part of the test's preconditions, and let the precondition fail by name
 when it stops holding.
 
+### 25. Telling the model which repository it is in, and only what can be known
+
+The four built-in tools read, write, edit and run. None of them is told about Git. A model starting
+a session in a repository knows the working directory and nothing else: not the branch, not whether
+the tree is clean, not what the last commit looked like. It can find out — that is what `bash` is
+for — but "found out by asking" is a tool call and a turn, and a model that does not ask does not
+know it is on `main` with somebody else's unfinished work in the files it is about to edit.
+
+`extensions/git-context` asks Git once, while the session opens, and says what it heard in a section
+of the system prompt. Three things about that are the design rather than the details.
+
+**A section is a photograph, and it has to say so.** Prompt sections are gathered while a session
+opens and again on `/reload`; they are not re-read before every request. So the section is worded as
+"as the session opened", and the last line tells the model which of the two readings to believe —
+its own `git` output now, the section for where it started. A section written as though it were live
+would be a small lie that the tree gets larger every commit.
+
+**A question that could not be asked is not an answer.** No Git, a Git that refuses the directory,
+one that did not answer in time: `/git` says which, and the *model is told nothing*. A section
+claiming "nothing changed" because nothing could be read is the worst possible way to be uncertain —
+it is the shape of a clean tree. The same rule made `/git` and the section share one list of lines,
+so what the model was told is always readable by the person who wonders about it.
+
+**Names, not contents, and few of them.** `git status` prints one line per changed file and five
+thousand is a normal number to find. Lists are counted in full and cut to six. Nothing reads file
+contents: the diff of a working tree can hold a key, a password someone was testing, or a megabyte
+of generated JSON, and none of that belongs in a prompt sent to a provider. `--no-optional-locks`
+goes on the front of the command — it belongs to `git` and not to `status`, which is a thing I found
+by the flag being rejected — so that reading a status cannot take the index lock and make this
+session the thing that blocked somebody else's Git.
+
+The format is the *first* porcelain format, not the second, for a reason worth writing down. The v2
+record puts a changing number of fields before the path: `git-status(1)` documents a similarity
+score for renames, and the Apple-supplied Git 2.54 on this machine does not print it. A parser that
+counts fields would read `old name.md` as the name for one of the two, and a summary with a wrong
+file name in it is worse than no summary. v1 is two fixed characters, padding, and the path, and it
+has been byte-identical for a decade and a half.
+
+Two bugs came out of the fixture rather than the code, and both are the same lesson. A Rust string
+`\`-continuation throws away the leading whitespace of the next line — which silently turned
+` M working tree.md` (a tree change) into `M working tree.md` (a staged one), so the test asserted
+the parser's wrong answer and passed; `concat!` of one line per string keeps the padding. And
+`git status` quotes a path that contains a space: the padding after the code is *not* part of the
+name, and a parser that trims one space and hands back `"new file.md"` with the quote inside it has
+invented a file that does not exist. Both were found by asking real Git what it prints instead of
+remembering it.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
