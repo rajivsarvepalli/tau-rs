@@ -1267,3 +1267,110 @@ original missing lines came from.
 
 The unit test now asserts both halves, because the bug and my first fix were both halves of
 one lie: `still being read` must appear, and `running for` must not.
+
+### 34. Two background tests that only passed on a fast machine
+
+The dispatched run on main was the first *completed* CI run since the workflow landed, because
+every run before it had been cancelled by the next merge. It said: macOS two failures, Windows one,
+Linux none. Both failures were in `extensions/background`.
+
+I wrote, first, that neither was the code. **That was wrong about one of them**, and CI said so by
+failing the same test with my fix in place.
+
+`no_line_is_given_twice_across_reads_of_one_command` started a loop printing five lines and read two
+of them, and on a loaded runner that read answered `(no output yet)`. My first fix paced the command
+and blamed the test. It failed again: the read was not arriving between lines 1 and 3, it was
+arriving before **line 1 existed**, because `bg_start` returns the moment the process is forked and
+the next scripted turn asks for output inside the microseconds a shell takes to start.
+
+That is not a bad test; it is a bad tool. `(no output yet)` said something true about the schedule
+and misleading about the command, and a model reading it may conclude its dev server never started.
+So `bg_output` waits now -- up to 400 ms, for the **first** line only, and only when nothing has been
+seen and the process is alive. A read after line one answers at once; a command that has already
+ended is not waited for at all; a command with nothing to say costs the grace and says so. The tool's
+description says it waits, because what `(no output yet)` means has changed: it can no longer be
+"I got here first". The command now paces itself
+-- two lines, `sleep 0.5`, three more -- and the answer is capped by the `limit` the caller gave, so
+the first read holds exactly lines 1 and 2 on any machine at any speed. The `limit` was always the
+thing that should have been deciding that; the timing was only ever an accident that happened to
+agree with it.
+
+`stopping_a_command_stops_what_it_started` killed a shell that had a child due to write a file
+0.4 seconds later, then asserted 1.1 seconds after that that the file was not there. On macOS the
+stop itself arrived later than 0.4 s after the start -- two fake-model turns on a busy machine --
+so the child had written the file before anything was killed, and the assertion that a group kill
+works failed because the *schedule* beat it. The child now has 2 seconds, the check waits 3.5, and
+the control still proves the file does arrive when nothing stops it.
+
+Fixing these taught me the rule I had written down an hour earlier and then broken myself: **a test
+that depends on real time is a test of the scheduler.** Both of these passed 100% of the time on a
+quiet machine and failed the moment several crates ran at once, which is the signature. The
+`for i in ...; do echo line-$i; done` loop had one more trick in it: quoting the command in the
+answer header meant that after I put the words `line-1` into the command, an assertion written as
+`!contains("line-1")` was refuted by the header rather than by the output. Assertions about a line
+of output now say `1: line-1`, the numbered form, which cannot appear in a command the model typed.
+
+One more thing came out of this: the reason these were still on main is that **main had never
+finished a CI run**. `cancel-in-progress` was scoped to pull requests, but rapid merges were
+cancelling the push runs anyway, so eight PRs landed with no platform evidence at all. The
+branch protection added alongside this names the four checks, and #33's merge had to wait for them.
+
+**Two more of the same, found after CI stayed red.** Widening those two margins was not
+enough, because the pattern was in three more places:
+
+- `a_command_is_stopped_when_the_session_closes` was the stop test again with 0.4 s and a
+  1.5 s check. It now writes a `ready.txt` marker *before* its child starts waiting, and the
+  test waits for the marker. Synchronising beats enlarging: the assertion is no longer a bet
+  on how fast the machine starts a shell, it is a statement about a child that is known to
+  exist.
+- `a_timeout_kills_the_whole_process_group` in the `bash` tool gave itself 1.5 s of timeout
+  against a child that leaked at 3 s. The timeout can only start counting after the shell has
+  come up, and a loaded runner spends more than 1.5 s doing that occasionally. The child now
+  leaks at 6 s and the check waits 7 s.
+
+The widened test was checked to still be a test: removing `killpg` and leaving only
+`child.start_kill()` makes it fail with its own message, and putting it back makes it pass in
+8.5 seconds. A margin wide enough to survive a slow machine must not be so wide that it stops
+proving anything, and the only way to know which you have written is to break the code on
+purpose once.
+
+What I would have written differently: `wait_for(marker)` belongs in the first version of
+*both* tests, and I fixed one of them twice instead. Three of these five were the same
+sentence in different files -- `sleep N && touch file & sleep 30` -- and the rule that
+removes the class is "make the test see the thing it depends on", not "make the number
+bigger".
+
+### 35. Checking a timing test by breaking the code
+
+Three of the tests written for the background fixes above **passed with the fix removed**, and
+only running them that way said so.
+
+- The integration one, because a quiet machine cannot lose that race at all: `echo line-1` is on
+  screen before the next tool call, so the read finds it whether or not anything waits.
+- A unit test I had written confidently, because it awaited the task that produced the line
+  *before* taking the snapshot. The assertion was true whatever the code under test did. Its
+  replacement reads first and joins after, and now fails with `wait_for_first_output` stubbed out.
+- The "silent command" case, which needs an elapsed-time assertion rather than a content one,
+  because both a working wait and a broken one end with the same empty output.
+
+So the check for any test of timing here is: **disable the timing code, run the test, expect it to
+fail; restore it, expect it to pass; say which two runs you did in the commit.** A test you have
+only seen pass proves nothing, and a test of a race is the easiest kind to write in the direction
+that can never lose.
+
+**And the marker was wrong too.** `ready.txt` did not fix
+`stopping_a_command_stops_what_it_started`; CI failed it with *"ready.txt never appeared"*
+after ten seconds of waiting. Of course it never appeared: the scripted model stops the
+command in the same instant it starts it, so `killpg` lands before the shell has exec'd, and
+there is no `touch` to wait for. I had moved the race from the assertion into the setup.
+
+What actually synchronises is a **read**. `bg_output` now waits for the first line of output,
+so a turn ordered before the stop is a turn that cannot pass until the shell is running -- the
+tool does the waiting, and it does it for a reason that is true of the tool anyway. The
+command is `echo ready; sleep 2 && touch late.txt & sleep 30`, and the test asserts the read
+answered `1: ready` before asserting anything about the kill.
+
+Both tests were checked against a `killpg` removed from `ProcessGroup::kill`: each fails in
+about three seconds with its own message, and passes with it restored. Synchronising on
+something the tool already has to do is the only version of this that is both deterministic
+and still a test.
