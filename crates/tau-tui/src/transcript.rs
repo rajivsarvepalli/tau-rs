@@ -96,14 +96,38 @@ pub enum Item {
     },
 }
 
+/// Renderers with no opinions, for the tests in this file that build a context by hand. A frame
+/// with no session builds `Renderers::default()` where it needs one, which keeps this out of a
+/// build that is not testing.
+#[cfg(test)]
+static NO_RENDERERS: std::sync::LazyLock<Renderers> = std::sync::LazyLock::new(Renderers::default);
+
 /// What rendering depends on besides the items.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` by hand, because the renderers are closures: what a diagnosis needs is the size of the
+/// frame and the fold state, and the renderers have nothing to print.
 pub struct RenderContext<'a> {
     pub width: usize,
     pub theme: &'a Theme,
     pub show_thinking: bool,
     /// Show tool output and summaries in full.
     pub expanded: bool,
+    /// What the session's extensions asked to draw. Asked again on every frame, so that a result an
+    /// extension shortens and the whole of it under Ctrl+O are the same extension's answer told
+    /// twice, rather than one stored and one invented.
+    pub renderers: &'a Renderers,
+}
+
+impl std::fmt::Debug for RenderContext<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RenderContext")
+            .field("width", &self.width)
+            .field("theme", &self.theme.name.as_str())
+            .field("show_thinking", &self.show_thinking)
+            .field("expanded", &self.expanded)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -116,6 +140,81 @@ struct CacheKey {
 
 /// How a custom message wants to be shown, if an extension said.
 pub type CustomRenderer<'a> = &'a dyn Fn(&CustomMessage) -> Option<String>;
+
+/// What the front end asks when it wants something drawn the way an extension said.
+///
+/// Three questions, because an extension can redraw three different things: a custom message, a
+/// tool's call line, and a tool's result. Every one answers `None` for "no opinion", and Tau draws
+/// its own line. They travel together so that one frame cannot ask one session about messages and a
+/// different session about tools.
+///
+/// The closures are owned rather than borrowed because the answer is wanted at three points of a
+/// draw, and a struct of borrowed closures turns each of them into a lifetime puzzle. It is not
+/// `Clone`, which is why a frame builds one and passes it down instead of every layer making its
+/// own.
+/// The three shapes an answer can take. Named because the boxes get long enough that reading the
+/// struct is harder than reading these.
+type MessageFn = dyn Fn(&CustomMessage) -> Option<String> + Send + Sync;
+type CallFn = dyn Fn(&str, &tau_ai::JsonObject, &str, &std::path::Path) -> Option<String> + Send + Sync;
+type ResultFn = dyn Fn(&str, &str, bool, bool) -> Option<String> + Send + Sync;
+
+pub struct Renderers {
+    message: Box<MessageFn>,
+    tool_call: Box<CallFn>,
+    tool_result: Box<ResultFn>,
+}
+
+impl std::fmt::Debug for Renderers {
+    /// What an extension asked to draw is a closure, so there is nothing to print but the fact
+    /// that one is installed. `/resources` reports the tools by name from the registry instead.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Renderers").finish_non_exhaustive()
+    }
+}
+
+impl Default for Renderers {
+    /// Nothing has an opinion about anything: what a test draws with, and what the interface uses
+    /// before a session is open.
+    fn default() -> Self {
+        Self { message: Box::new(|_| None), tool_call: Box::new(|_, _, _, _| None), tool_result: Box::new(|_, _, _, _| None) }
+    }
+}
+
+impl Renderers {
+    pub fn message(&self, message: &CustomMessage) -> Option<String> {
+        (self.message)(message)
+    }
+
+    pub fn tool_call(&self, name: &str, arguments: &tau_ai::JsonObject, title: &str, cwd: &std::path::Path) -> Option<String> {
+        (self.tool_call)(name, arguments, title, cwd)
+    }
+
+    pub fn tool_result(&self, name: &str, text: &str, is_error: bool, expanded: bool) -> Option<String> {
+        (self.tool_result)(name, text, is_error, expanded)
+    }
+}
+
+impl Renderers {
+    /// Ask the session's own extensions, which is the only honest source for it.
+    ///
+    /// `expanded` is the person's Ctrl+O state, handed to the message renderer the way the
+    /// transcript's own fold uses it, so an extension's summary and a built-in one open together.
+    pub fn for_session(session: &tau_coding::CodingSession, expanded: bool) -> Self {
+        let opinions = session.draw_opinions();
+        // Three clones of a struct of `Arc`s, one per closure that needs it.
+        Self {
+            message: Box::new({
+                let opinions = opinions.clone();
+                move |message| opinions.message(message, expanded)
+            }),
+            tool_call: Box::new({
+                let opinions = opinions.clone();
+                move |name, arguments, title, cwd| opinions.call(name, arguments, title, cwd)
+            }),
+            tool_result: Box::new(move |name, text, is_error, expand| opinions.result(name, text, is_error, expand)),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Transcript {
@@ -187,7 +286,9 @@ impl Item {
                 let plural = if *count == 1 { "" } else { "s" };
                 vec![Line::from(Span::styled(format!("┌ {count} tool call{plural} · {summary}"), Style::new().fg(theme.muted).add_modifier(Modifier::ITALIC)))]
             }
-            Self::Tool { title, state, output, grouped, .. } => {
+            Self::Tool { name, title, state, output, grouped, .. } => {
+                let drawn = ctx.renderers.tool_result(name, output, *state == ToolState::Failed, ctx.expanded);
+                let output = drawn.as_deref().unwrap_or(output);
                 let (mark, color) = match state {
                     ToolState::Pending => ("○ ", theme.muted),
                     ToolState::Running => ("● ", theme.accent),
@@ -314,7 +415,7 @@ impl Transcript {
         self.push(Item::Note { level, text: text.into() });
     }
 
-    fn assistant_items(&self, message: &AssistantMessage) -> Vec<Item> {
+    fn assistant_items(&self, message: &AssistantMessage, custom: &Renderers) -> Vec<Item> {
         // The calls of one answer are a run: a model that reads three files asks for all three
         // together, and they belong to one another. A run of two or more gets a headline; a run of
         // one does not, because a heading over a single row says nothing the row does not say.
@@ -333,7 +434,7 @@ impl Transcript {
                 AssistantContent::ToolCall(call) => run.push(Item::Tool {
                     id: call.id.clone(),
                     name: call.name.clone(),
-                    title: tool_call_title(&call.name, &call.arguments, Some(&self.cwd)),
+                    title: self.call_title(&call.name, &call.arguments, custom),
                     state: ToolState::Pending,
                     output: String::new(),
                     grouped: false,
@@ -348,6 +449,17 @@ impl Transcript {
             _ => {}
         }
         items
+    }
+
+    /// The line under a tool's mark: what an extension asked for, or what Tau would draw.
+    ///
+    /// Asked once, when the call first goes on screen, rather than on every frame: a call's line
+    /// does not change when the person opens a fold, and asking again would let an extension's
+    /// answer flicker between frames.
+    fn call_title(&self, name: &str, arguments: &tau_ai::JsonObject, custom: &Renderers) -> String {
+        let ours = tool_call_title(name, arguments, Some(&self.cwd));
+        // The panic guard is inside `DrawOpinions`, where every front end meets it the same way.
+        custom.tool_call(name, arguments, &ours, &self.cwd).unwrap_or(ours)
     }
 
     /// Put a finished run of calls under its headline, or leave a lone call as it was.
@@ -372,10 +484,10 @@ impl Transcript {
     }
 
     /// Replace what is shown of the response being streamed with its latest snapshot.
-    fn show_response(&mut self, message: &AssistantMessage) {
+    fn show_response(&mut self, message: &AssistantMessage, custom: &Renderers) {
         let from = self.streaming_from.unwrap_or(self.items.len());
         self.truncate(from);
-        for item in self.assistant_items(message) {
+        for item in self.assistant_items(message, custom) {
             self.push(item);
         }
     }
@@ -406,11 +518,11 @@ impl Transcript {
         }
     }
 
-    fn message(&mut self, message: &AgentMessage, custom: CustomRenderer<'_>) {
+    fn message(&mut self, message: &AgentMessage, custom: &Renderers) {
         match message {
             AgentMessage::User(user) => self.push(Item::User { text: user.text(), images: user.content.images().len() }),
             AgentMessage::Assistant(assistant) => {
-                self.show_response(assistant);
+                self.show_response(assistant, custom);
                 self.streaming_from = None;
             }
             AgentMessage::ToolResult(result) => self.tool_result(result),
@@ -422,7 +534,7 @@ impl Transcript {
                 private: bash.exclude_from_context,
             }),
             AgentMessage::Custom(message) if message.display => {
-                let text = custom(message).unwrap_or_else(|| message.content.text());
+                let text = custom.message(message).unwrap_or_else(|| message.content.text());
                 self.push(Item::Custom { label: message.custom_type.clone(), text });
             }
             AgentMessage::Custom(_) => {}
@@ -437,7 +549,7 @@ impl Transcript {
     }
 
     /// Show the messages of a session: after opening, resuming or going back in it.
-    pub fn load(&mut self, messages: &[Arc<AgentMessage>], custom: CustomRenderer<'_>) {
+    pub fn load(&mut self, messages: &[Arc<AgentMessage>], custom: &Renderers) {
         self.truncate(0);
         self.streaming_from = None;
         for message in messages {
@@ -446,11 +558,11 @@ impl Transcript {
     }
 
     /// Update the transcript from one session event.
-    pub fn apply(&mut self, event: &SessionEvent, custom: CustomRenderer<'_>) {
+    pub fn apply(&mut self, event: &SessionEvent, custom: &Renderers) {
         match event {
             SessionEvent::Agent(event) => match event {
                 AgentEvent::MessageStart { message } if message.as_assistant().is_some() => self.streaming_from = Some(self.items.len()),
-                AgentEvent::MessageUpdate { message, .. } => self.show_response(message),
+                AgentEvent::MessageUpdate { message, .. } => self.show_response(message, custom),
                 AgentEvent::MessageEnd { message } => self.message(message, custom),
                 AgentEvent::ToolExecutionStart { tool_call_id, .. } => {
                     if let Some((index, Item::Tool { state, .. })) = self.tool_mut(tool_call_id) {
@@ -564,12 +676,8 @@ mod tests {
     use tau_agent::AgentToolResult;
     use tau_ai::{ContentBlock, TextContent, ThinkingContent, ToolCall};
 
-    fn no_custom(_message: &CustomMessage) -> Option<String> {
-        None
-    }
-
     fn ctx(theme: &Theme, width: usize) -> RenderContext<'_> {
-        RenderContext { width, theme, show_thinking: false, expanded: false }
+        RenderContext { width, theme, show_thinking: false, expanded: false, renderers: &NO_RENDERERS }
     }
 
     fn response(text: &str, calls: &[(&str, &str, serde_json::Value)]) -> AssistantMessage {
@@ -620,7 +728,7 @@ mod tests {
                 ("c3", "bash", serde_json::json!({"command": "ls"})),
             ],
         );
-        transcript.apply(&end(AgentMessage::Assistant(answer)), &no_custom);
+        transcript.apply(&end(AgentMessage::Assistant(answer)), &Renderers::default());
 
         assert_eq!(groups(&transcript), vec![(3, "read ×2, bash".to_owned())], "one headline for one answer's calls, repeats counted");
         assert_eq!(calls(&transcript), vec![("c1".into(), true), ("c2".into(), true), ("c3".into(), true)], "every call is under it");
@@ -633,7 +741,7 @@ mod tests {
     fn one_call_alone_gets_no_headline() {
         let mut transcript = Transcript::new(Path::new("/work"));
         let answer = response("one look", &[("c1", "read", serde_json::json!({"path": "/work/a.rs"}))]);
-        transcript.apply(&end(AgentMessage::Assistant(answer)), &no_custom);
+        transcript.apply(&end(AgentMessage::Assistant(answer)), &Renderers::default());
         assert!(groups(&transcript).is_empty(), "a heading over a single row says nothing the row does not");
         assert_eq!(calls(&transcript), vec![("c1".into(), false)], "and the row keeps its own left margin");
     }
@@ -649,7 +757,7 @@ mod tests {
             AssistantContent::Text(TextContent::new("that showed X, so")),
             AssistantContent::ToolCall(ToolCall::new("c2", "read", serde_json::json!({"path": "/work/b.rs"}).as_object().unwrap().clone())),
         ];
-        transcript.apply(&end(AgentMessage::Assistant(answer)), &no_custom);
+        transcript.apply(&end(AgentMessage::Assistant(answer)), &Renderers::default());
         assert!(groups(&transcript).is_empty(), "two calls with prose between them are two things happening");
         assert_eq!(calls(&transcript), vec![("c1".into(), false), ("c2".into(), false)]);
     }
@@ -664,7 +772,7 @@ mod tests {
         let mut transcript = Transcript::new(Path::new("/work"));
         let one = response("working", &[("c1", "read", serde_json::json!({"path": "/work/a.rs"}))]);
         let start = SessionEvent::Agent(AgentEvent::MessageStart { message: Arc::new(AgentMessage::Assistant(one.clone())) });
-        transcript.apply(&start, &no_custom);
+        transcript.apply(&start, &Renderers::default());
         assert!(groups(&transcript).is_empty(), "one call so far is not a group");
 
         let update = |message: &Arc<AssistantMessage>| {
@@ -673,7 +781,7 @@ mod tests {
         };
         let two =
             Arc::new(response("working", &[("c1", "read", serde_json::json!({"path": "/work/a.rs"})), ("c2", "bash", serde_json::json!({"command": "ls"}))]));
-        transcript.apply(&update(&two), &no_custom);
+        transcript.apply(&update(&two), &Renderers::default());
         assert_eq!(groups(&transcript), vec![(2, "read, bash".to_owned())], "the second call makes it a group");
         assert_eq!(calls(&transcript), vec![("c1".into(), true), ("c2".into(), true)], "the first row moved under the headline, and is still one row");
 
@@ -685,7 +793,7 @@ mod tests {
                 result: AgentToolResult::text("done"),
                 is_error: false,
             }),
-            &no_custom,
+            &Renderers::default(),
         );
         assert!(matches!(
             transcript.items().iter().find(|i| matches!(i, Item::Tool { id, .. } if id == "c1")),
@@ -699,25 +807,28 @@ mod tests {
     fn a_run_appears_as_it_happens() {
         let theme = Theme::ansi();
         let mut transcript = Transcript::new(Path::new("/work"));
-        transcript.apply(&end(AgentMessage::user("list the files")), &no_custom);
+        transcript.apply(&end(AgentMessage::user("list the files")), &Renderers::default());
 
         // The response streams: each update replaces what is shown of it.
         let first = Arc::new(response("Look", &[]));
         let start = SessionEvent::Agent(AgentEvent::MessageStart { message: Arc::new(AgentMessage::Assistant((*first).clone())) });
-        transcript.apply(&start, &no_custom);
+        transcript.apply(&start, &Renderers::default());
         let update = |message: &Arc<AssistantMessage>| {
             let delta = tau_ai::AssistantMessageEvent::TextDelta { content_index: 1, delta: String::new(), partial: Arc::clone(message) };
             SessionEvent::Agent(AgentEvent::MessageUpdate { message: Arc::clone(message), assistant_message_event: delta })
         };
-        transcript.apply(&update(&first), &no_custom);
-        transcript.apply(&update(&Arc::new(response("Looking **now**.", &[]))), &no_custom);
+        transcript.apply(&update(&first), &Renderers::default());
+        transcript.apply(&update(&Arc::new(response("Looking **now**.", &[]))), &Renderers::default());
         assert_eq!(transcript.text(&ctx(&theme, 60)), ["› list the files", "", "∴ thinking (2 lines hidden, Ctrl+T shows them)", "", "Looking now."]);
 
         let done =
             response("Looking **now**.", &[("c1", "bash", serde_json::json!({"command": "ls"})), ("c2", "read", serde_json::json!({"path": "/work/a.rs"}))]);
-        transcript.apply(&end(AgentMessage::Assistant(done)), &no_custom);
+        transcript.apply(&end(AgentMessage::Assistant(done)), &Renderers::default());
         let event = |event: AgentEvent| SessionEvent::Agent(event);
-        transcript.apply(&event(AgentEvent::ToolExecutionStart { tool_call_id: "c1".into(), tool_name: "bash".into(), args: Default::default() }), &no_custom);
+        transcript.apply(
+            &event(AgentEvent::ToolExecutionStart { tool_call_id: "c1".into(), tool_name: "bash".into(), args: Default::default() }),
+            &Renderers::default(),
+        );
         // By id, not by index: the two calls of this answer now sit under a headline.
         let call = |id: &str| transcript.items().iter().find(|item| matches!(item, Item::Tool { id: found, .. } if found == id));
         assert!(matches!(call("c1"), Some(Item::Tool { state: ToolState::Running, .. })), "the running call is marked as it starts");
@@ -729,11 +840,13 @@ mod tests {
                 result: AgentToolResult::text(output),
                 is_error: false,
             }),
-            &no_custom,
+            &Renderers::default(),
         );
         // The saved result message arrives after the live one and changes nothing.
-        transcript.apply(&end(AgentMessage::ToolResult(ToolResultMessage::new("c1", "bash", vec![ContentBlock::text("ignored")], false))), &no_custom);
-        transcript.apply(&end(AgentMessage::ToolResult(ToolResultMessage::new("c2", "read", vec![ContentBlock::text("no such file")], true))), &no_custom);
+        transcript
+            .apply(&end(AgentMessage::ToolResult(ToolResultMessage::new("c1", "bash", vec![ContentBlock::text("ignored")], false))), &Renderers::default());
+        transcript
+            .apply(&end(AgentMessage::ToolResult(ToolResultMessage::new("c2", "read", vec![ContentBlock::text("no such file")], true))), &Renderers::default());
 
         let text = transcript.text(&ctx(&theme, 60));
         assert_eq!(
@@ -784,7 +897,7 @@ mod tests {
             Arc::new(AgentMessage::Assistant(AssistantMessage::failure("m", StopReason::Aborted, "Operation aborted"))),
         ];
         let mut transcript = Transcript::new(Path::new("/work"));
-        transcript.load(&messages, &no_custom);
+        transcript.load(&messages, &Renderers::default());
         let text = transcript.text(&ctx(&theme, 60));
         assert_eq!(
             text,
@@ -808,7 +921,7 @@ mod tests {
             ]
         );
         // Loading again replaces, it does not append.
-        transcript.load(&messages[..1], &no_custom);
+        transcript.load(&messages[..1], &Renderers::default());
         assert_eq!(transcript.items().len(), 1);
     }
 
@@ -817,7 +930,7 @@ mod tests {
         let theme = Theme::ansi();
         let mut transcript = Transcript::new(Path::new("/"));
         for index in 0..5 {
-            transcript.apply(&end(AgentMessage::user(format!("message {index}"))), &no_custom);
+            transcript.apply(&end(AgentMessage::user(format!("message {index}"))), &Renderers::default());
         }
         let context = ctx(&theme, 40);
         let total = transcript.layout(&context);
@@ -838,7 +951,7 @@ mod tests {
     fn notices_compactions_and_retries_are_part_of_the_picture() {
         let theme = Theme::ansi();
         let mut transcript = Transcript::new(Path::new("/"));
-        transcript.apply(&SessionEvent::CompactionStart { reason: CompactionReason::Threshold }, &no_custom);
+        transcript.apply(&SessionEvent::CompactionStart { reason: CompactionReason::Threshold }, &Renderers::default());
         let result = tau_coding::events::CompactionResult {
             summary: "## Goal\nship it".into(),
             first_kept_entry_id: None,
@@ -848,16 +961,16 @@ mod tests {
         };
         transcript.apply(
             &SessionEvent::CompactionEnd { reason: CompactionReason::Threshold, result: Some(result), aborted: false, will_retry: false, error_message: None },
-            &no_custom,
+            &Renderers::default(),
         );
-        transcript.apply(&SessionEvent::Notice { level: NoticeLevel::Warning, message: "careful".into(), source: Some("guard".into()) }, &no_custom);
+        transcript.apply(&SessionEvent::Notice { level: NoticeLevel::Warning, message: "careful".into(), source: Some("guard".into()) }, &Renderers::default());
         // A retry as the provider layer words it.
         let tau_ai::AssistantMessageEvent::Retry { attempt, max_attempts, delay_ms, message } =
             tau_ai::RetryPolicy::default().event(0, std::time::Duration::from_millis(1500), "HTTP 529")
         else {
             panic!("not a retry")
         };
-        transcript.apply(&SessionEvent::Agent(AgentEvent::ProviderRetry { attempt, max_attempts, delay_ms, message }), &no_custom);
+        transcript.apply(&SessionEvent::Agent(AgentEvent::ProviderRetry { attempt, max_attempts, delay_ms, message }), &Renderers::default());
         let text = transcript.text(&RenderContext { expanded: true, ..ctx(&theme, 70) });
         assert_eq!(
             text,

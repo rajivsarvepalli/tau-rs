@@ -110,6 +110,124 @@ impl<F: Fn(&CustomMessage, bool) -> Option<String> + Send + Sync> MessageRendere
     }
 }
 
+/// What an extension is shown about one tool call, to draw it.
+///
+/// [`title`](Self::title) is what Tau would have written. Returning `None` keeps it, so an
+/// extension that draws only some tools changes nothing about the others.
+#[derive(Debug)]
+pub struct ToolCallView<'a> {
+    /// Which tool is being called, as the model named it.
+    pub name: &'a str,
+    /// The arguments exactly as they arrived, before any repair against the tool's schema.
+    pub arguments: &'a tau_ai::JsonObject,
+    /// The line Tau would have drawn: `read src/lib.rs`, `$ cargo test`, and so on.
+    pub title: &'a str,
+    /// The session's working directory, for turning a path in the arguments into a relative one.
+    pub cwd: &'a std::path::Path,
+}
+
+/// What an extension is shown about one tool result, to draw it.
+#[derive(Debug)]
+pub struct ToolResultView<'a> {
+    /// Which tool answered.
+    pub name: &'a str,
+    /// The text of the result, which is what the model was given.
+    pub text: &'a str,
+    /// Whether the call failed.
+    pub is_error: bool,
+    /// Whether the person has asked to see everything (Ctrl+O). A renderer that ignores this and
+    /// always returns the whole result makes the fold a lie.
+    pub expanded: bool,
+}
+
+/// Decides how one tool's call and result are displayed, instead of the line Tau draws for
+/// every tool. Frontends style what comes back as Markdown.
+///
+/// Both methods have a default that returns `None`, so an extension that only wants to draw
+/// results says so with one method.
+pub trait ToolRenderer: Send + Sync {
+    /// The one-line description of the call. `None` keeps Tau's.
+    fn render_call(&self, _call: &ToolCallView) -> Option<String> {
+        None
+    }
+
+    /// The result, as it should read. `None` keeps Tau's rendering of the text.
+    fn render_result(&self, _result: &ToolResultView) -> Option<String> {
+        None
+    }
+}
+
+/// What a session's extensions asked to draw, in a form a frame can hold.
+///
+/// The lookups and the panic guards live here rather than in whichever front end is drawing, so
+/// that a broken renderer is swallowed the same way in the terminal, in a test, and in whatever is
+/// written next. A renderer that panics has no opinion, and Tau draws its own line.
+#[derive(Clone, Default)]
+pub struct DrawOpinions {
+    tools: std::sync::Arc<std::collections::BTreeMap<String, std::sync::Arc<dyn ToolRenderer>>>,
+    messages: std::sync::Arc<std::collections::BTreeMap<String, std::sync::Arc<dyn MessageRenderer>>>,
+}
+
+impl DrawOpinions {
+    pub(crate) fn new(
+        tools: std::collections::BTreeMap<String, std::sync::Arc<dyn ToolRenderer>>,
+        messages: std::collections::BTreeMap<String, std::sync::Arc<dyn MessageRenderer>>,
+    ) -> Self {
+        Self { tools: std::sync::Arc::new(tools), messages: std::sync::Arc::new(messages) }
+    }
+
+    /// The line under a tool's mark. `None` means no extension drew this one.
+    pub fn call(&self, name: &str, arguments: &tau_ai::JsonObject, title: &str, cwd: &std::path::Path) -> Option<String> {
+        let renderer = self.tools.get(name)?;
+        let view = ToolCallView { name, arguments, title, cwd };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render_call(&view))) {
+            Ok(Some(drawn)) if !drawn.trim().is_empty() => Some(drawn),
+            Ok(_) => None,
+            Err(panic) => {
+                tau_agent::discard_panic(panic);
+                None
+            }
+        }
+    }
+
+    /// The text of a tool's result. `None` means "show the result the plain way".
+    pub fn result(&self, name: &str, text: &str, is_error: bool, expanded: bool) -> Option<String> {
+        let renderer = self.tools.get(name)?;
+        let view = ToolResultView { name, text, is_error, expanded };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render_result(&view))) {
+            Ok(rendered) => rendered,
+            Err(panic) => {
+                tau_agent::discard_panic(panic);
+                None
+            }
+        }
+    }
+
+    /// A custom message, drawn by the extension that made it. `None` means show its text.
+    pub fn message(&self, message: &tau_agent::CustomMessage, expanded: bool) -> Option<String> {
+        let renderer = self.messages.get(&message.custom_type)?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(message, expanded))) {
+            Ok(rendered) => rendered,
+            Err(panic) => {
+                tau_agent::discard_panic(panic);
+                None
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for DrawOpinions {
+    /// The counts are the useful part of a diagnosis: which tools an extension redrew, and how
+    /// many message types. The renderers themselves are closures and have nothing to print.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DrawOpinions")
+            .field("tools", &self.tools.keys().collect::<Vec<_>>())
+            .field("messages", &self.messages.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
 /// Builds the provider for a model an extension serves itself, such as a local runtime.
 pub trait ProviderFactory: Send + Sync {
     fn build(&self, entry: &ProviderEntry, model: &str) -> Result<Arc<dyn ModelProvider>, String>;
@@ -138,6 +256,9 @@ pub struct Registrations {
     pub providers: Vec<ProviderTable>,
     pub provider_factories: BTreeMap<String, Arc<dyn ProviderFactory>>,
     pub renderers: BTreeMap<String, Arc<dyn MessageRenderer>>,
+    /// Renderers keyed by the *tool* they draw, so a third-party tool can be drawn by an
+    /// extension the way a custom message is.
+    pub tool_renderers: BTreeMap<String, Arc<dyn ToolRenderer>>,
     /// Problems found while registering, such as two extensions claiming one command.
     pub problems: Vec<String>,
     /// Filled in with the session once it is open.
@@ -259,6 +380,16 @@ impl<'a> ExtensionApi<'a> {
     /// Decide how custom messages of one type are displayed.
     pub fn register_message_renderer(&mut self, custom_type: &str, renderer: impl MessageRenderer + 'static) {
         self.registrations.renderers.insert(custom_type.to_owned(), Arc::new(renderer));
+    }
+
+    /// Decide how one tool's call and result are displayed.
+    ///
+    /// The name is the tool's, as the model calls it: `bash`, `read`, or the name an extension
+    /// registered its own tool under. Any tool can be drawn, including a built-in one and one
+    /// this extension did not provide — which is the point: the extension that adds a search
+    /// tool is the one that knows what a good line for its result looks like.
+    pub fn register_tool_renderer(&mut self, tool_name: &str, renderer: impl ToolRenderer + 'static) {
+        self.registrations.tool_renderers.insert(tool_name.to_owned(), Arc::new(renderer));
     }
 }
 
@@ -535,7 +666,7 @@ pub mod prelude {
     pub use tau_agent::{AgentEvent, AgentMessage, AgentTool, AgentToolResult, ToolContext, ToolError, ToolGate, ToolOutcome, ToolResult};
     pub use tau_ai::{BoxFuture, JsonObject, Message, ToolCall};
 
-    pub use super::{Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, UiBridge};
+    pub use super::{Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, ToolCallView, ToolRenderer, ToolResultView, UiBridge};
     pub use crate::events::{NoticeLevel, SessionEvent};
     pub use crate::session::{CodingSession, ExtensionSession, SessionHandle, StreamingBehavior};
 }
