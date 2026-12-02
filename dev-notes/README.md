@@ -970,6 +970,42 @@ Two ways out are in the design rather than added to it: an empty file is nothing
 missing one is what `write` is for. A person who finds the guard wrong about their file system has
 `tau uninstall tau-ext-seen-before-write`, which is the same way out of `permission-gate`.
 
+### 27. A gate for the files whose names say what they hold
+
+`extensions/keep-secrets` stops the model from reading `.env`, `~/.ssh/id_ed25519`,
+`credentials.json` and their like into the conversation, on the argument that a file whose *name*
+says what it holds is a file whose contents nobody needs in a model's context in order to do the
+work. Four things came out of building it:
+
+- **Guard the direction, not the file.** The first version held `write` back with everything else,
+  which made it refuse the commonest real request — "put the new setting in `.env`" — for no gain:
+  a model that was refused the file cannot have read it, so what it writes there is a placeholder.
+  The rule is now that contents may come *in* no other way than through the guard, and bytes may go
+  *out* however they like. That one change is the difference between a guard people keep and one
+  they uninstall.
+- **Match arguments, not tool names.** Holding back the tool called `read` would have been the easy
+  version, and it fails the moment anything else can print a file: the tests install a second
+  extension whose tool is called `show_file`, and it is stopped by the same rule, because the rule
+  is about the `path` a call carries.
+- **A name is not a substring.** `credentials.rs` matches the pattern `credentials.*`, so the
+  guard as written held back the code that *reads* a credentials file, along with `keys.ts` and
+  `secrets.md`. What clears those is a rule of its own, said in the list rather than slipped into a
+  pattern: a file whose extension says it is source code is code about secrets, not a secret. Two of
+  the tests that failed on the way here were the tests being wrong about `?` and `*`, which took two
+  rounds to notice — an assertion written to match what the code did, rather than what a glob means.
+- **Say the way past, in the refusal.** Every message names both `!grep -m1 NAME <file>`, which puts
+  one value in front of the model *and* in front of the person, and `/secrets add <file>`, which
+  opens the whole file for the session and nothing after it. A guard whose refusals teach is a
+  guard that gets argued with less.
+
+What it cannot do is written where a person will read it before relying on it. A shell line is
+matched for its plain cases — a guarded file named to `cat`, `cp`, `strings`, `git add` — and no
+reading of a command line can prove what else the line does with it, so an encoding or a program not
+on the list gets through. `!` and `!!` are not held back at all: those are commands the person chose
+to run, and the second spelling is the one the refusal message recommends. A project with a
+`sessions/` folder of its own is not guarded; only Tau's `.tau/sessions` is, because that is where
+the whole saved conversations of every project live, including the one being read.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -992,6 +1028,8 @@ These were made during the build without asking. Each can be made the other way.
 | Platform-dependent quoting is a parameter, with `cfg!` only choosing what to pass. | A `cfg!` branch, which can only ever be tested on the machine it is not. |
 | A `write` over a file nobody was shown is held back by an extension, not by the tool. | Making `write` refuse, which changes what the model is told about every project. |
 | The seen-before-write gate compares a result's timestamp with the file's last write, and says so. | Keeping a digest of every reading, which a restart loses and a branch cannot be reasoned about. |
+| `keep-secrets` guards reading a file whose name says what it holds, and not writing one. | Holding both ways, which refuses the placeholder a model is usually being asked to add. |
+| A source file's extension clears a guarded-looking name in `keep-secrets`. | Narrower patterns, which would still miss the next language someone names their key file in. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |

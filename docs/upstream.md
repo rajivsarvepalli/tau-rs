@@ -134,6 +134,9 @@ two problems, and the other two could not be shown from its code:
 - **Flags**: `-c` to continue the last session, `--no-session`, `--tools`, `--no-tools`,
   `--no-skills`, `--no-context-files`, `--max-turns`. `--offline` is new as a flag only: the
   Python version has the switch as the variable `TAU_OFFLINE`, which works here too.
+- **Extensions that guard the machine**: `permission-gate` holds back shell commands that are hard
+  to undo, and `keep-secrets` holds a model's read of `.env`, a private key, or a saved login
+  altogether. Neither is in the Python version, and neither is on by default here.
 - **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/context`, `/resources`, `/help`
   (also `/?`), and `/status` as another name for `/session`.
 - **Export to Markdown**, next to HTML and JSONL.
@@ -238,10 +241,10 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how. Six of the eighteen examples here are the Python
+  [the guide](guides/extensions.md) shows how. Six of the nineteen examples here are the Python
   version's own six, rewritten; the others are things this version's examples do that it has no
   equivalent for: search, checkpoints, background, plan-mode, recall, tasks, budget, changes,
-  git-context, and seen-before-write. `/undo`, which puts a file back the way it was before the model changed it, is not in
+  git-context, seen-before-write, and keep-secrets. `/undo`, which puts a file back the way it was before the model changed it, is not in
   the Python version in any form.
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.
