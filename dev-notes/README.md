@@ -1101,7 +1101,6 @@ which no gate can see coming — the sentence is aimed at the model, and the par
 person deciding whether to install this.
 
 
-
 ### 32. A hand-off written from the record, not from a summary
 
 `extensions/handoff` answers a question that comes up every time a session gets long: how do you start
@@ -1746,3 +1745,44 @@ created a "live" folder there, and passed -- while proving nothing, because the 
 consulted was an empty store and *both* folders were orphans. Using `scripted.session.paths()`
 made the assertion mean what it says. The bug was in the test's world, not its logic, and it is
 invisible unless the fixture is asked which store it is really reading.
+
+### 45. The calls of one answer, under one headline
+
+`docs/upstream.md` had carried this for as long as it has existed: *"Tool calls of one answer
+grouped under one headline. Each call has its own row here."* A model that reads three files
+asks for all three in one response, and the transcript drew three rows with nothing to say
+they were one thing.
+
+The grouping is an item, not a rendering rule. `Item::ToolGroup { count, summary }` goes in
+front of a run of two or more calls and the calls get a `grouped` flag that hangs them off it:
+
+```
+┌ 3 tool calls · read ×2, bash
+└ ○ read a.rs
+└ ○ read b.rs
+└ ○ $ ls
+```
+
+Three things I want to keep from building it.
+
+**A headline over one row is noise.** The rule is two or more, and it's in the code as
+`run.len() < 2` with the reason next to it. The first version grouped every run, and a
+transcript of single calls grew a forest of `1 tool call` lines that said nothing.
+
+**Only *consecutive* calls are one group.** A model that says something between two calls is
+doing two things; a test asserts that shape makes two groups of one and neither is headed.
+Grouping by "the message they came from" would have been the obvious implementation and would
+have put a headline over text, which reads as if the text were part of the calls.
+
+**The count is what has arrived, not what is expected.** Streaming replaces the whole
+response region on every snapshot, so the headline is rebuilt from what the answer holds at
+that moment. A line that promised 2 calls and then grew a third would be a claim about what
+the model intended, and it would be wrong. My first test for this applied two `MessageEnd`
+events and found a duplicate row -- which is not a bug but an impossible sequence, and the
+test was wrong. Real streaming is `MessageStart` then `MessageUpdate`, and the assertion
+passes on that.
+
+One substring assertion broke in a way worth writing down because it is the second time this
+week. The tool row's own header text is quoted in the answer, so assertions must match the
+*rendered form* (`1: line-1`, `└ ✓`) rather than a bare word that could appear anywhere in a
+command or a title.
