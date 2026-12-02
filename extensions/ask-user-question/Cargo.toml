@@ -10,6 +10,10 @@ publish = false
 [dependencies]
 tau-coding = { path = "../../crates/tau-coding" }
 serde = { workspace = true }
+# `timeoutSeconds` needs a clock, and a timeout is the one thing in this extension that cannot be
+# done with the session's own cancellation: the question has to leave the screen on a schedule the
+# model asked for.
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }

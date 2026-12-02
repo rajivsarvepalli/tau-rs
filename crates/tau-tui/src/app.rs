@@ -1899,6 +1899,45 @@ mod tests {
     }
 
     #[test]
+    fn a_question_nobody_waits_for_leaves_the_screen() {
+        // This is what makes `timeoutSeconds` on a question worth having: dropping the future that
+        // asked is enough to take the dialog away, so an extension can give up on an answer without
+        // leaving a stale question the person could still answer into a run that has moved on.
+        // The interface notices on its own, by finding the reply channel closed.
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let paths = tau_coding::paths::TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        let catalog = Catalog::builtin().unwrap_or_else(|error| panic!("{error}"));
+        let mut app = App::new(SessionOptions::new(paths, directory.path(), tau_coding::config::Config::default(), catalog), None);
+
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let items = vec![PickerItem::new("SQLite", "", ""), PickerItem::new("Postgres", "", "")];
+        app.modal = Some(Modal::Picker { picker: Picker::new("Which database?", items), purpose: Purpose::Answer(reply) });
+        assert!(!app.modal.as_ref().unwrap_or_else(|| panic!("the modal was not set")).is_abandoned(), "a question someone is waiting on stays");
+        app.tick();
+        assert!(app.modal.is_some(), "the tick removed a question that was still wanted");
+
+        drop(answer);
+        app.tick();
+        assert!(app.modal.is_none(), "the abandoned question is still on screen");
+
+        // The same for a question in the queue behind this one, which is the case where a stale
+        // dialog would otherwise surface later and demand an answer nobody asked for.
+        let (first_reply, first_answer) = tokio::sync::oneshot::channel();
+        let (second_reply, second_answer) = tokio::sync::oneshot::channel();
+        app.waiting.push_back(Modal::Picker { picker: Picker::new("first", vec![PickerItem::new("a", "", "")]), purpose: Purpose::Answer(first_reply) });
+        app.waiting.push_back(Modal::Picker { picker: Picker::new("second", vec![PickerItem::new("b", "", "")]), purpose: Purpose::Answer(second_reply) });
+        drop(first_answer);
+        app.tick();
+        assert_eq!(app.waiting.len(), 1, "the abandoned question stayed in the queue");
+        let left = match &app.waiting[0] {
+            Modal::Picker { picker, .. } => picker.title.clone(),
+            other => panic!("a {other:?} was queued instead of a picker"),
+        };
+        assert_eq!(left, "second", "the wrong one was kept");
+        drop(second_answer);
+    }
+
+    #[test]
     fn the_terminal_is_asked_for_a_title_once_per_change_and_not_while_nothing_moves() {
         // A title rewritten every frame is traffic to the terminal for a thing nobody watches that
         // closely, and on a slow connection it is the kind of write that shows up as the interface
