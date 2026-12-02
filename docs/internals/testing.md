@@ -214,3 +214,14 @@ When you add a command, a setting, an event or a key, one of these fails until t
   path reaches. A process the system has to kill leaves a crash report behind on some
   systems.
 - `unwrap` is a clippy warning in library code, so there is none; tests may use it.
+
+## No merge conflict markers may be committed
+
+A `git add -A` after a half-resolved conflict commits the markers as content, and a text file
+with `<<<<<<<` in it compiles and passes every test. This has happened. The docs tests read
+Markdown as text and do not object, and neither does anything else, because the marker is valid
+prose to every tool in the chain.
+
+`crates/tau-coding/tests/docs.rs` therefore checks that no tracked file contains a conflict
+marker, and it is the only test in the repository that looks at the shape of the text rather
+than its meaning. Run `git grep -n '^<<<<<<< '` before any commit that follows a rebase.
