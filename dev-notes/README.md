@@ -257,6 +257,17 @@ every push and pull request, with clippy's warnings made errors, and the ignored
 install` test on a merge to `main`. Nothing in it contacts a model: the suite is scripted
 from end to end, so a run needs no key and no network.
 
+The first run found what that sentence had predicted. On Windows **no file lock could be taken
+at all**, and so no session could be written: `File::lock` and `File::lock_shared` go to
+`LockFileEx`, which asks the handle for write access and for read access respectively, and Tau
+opened every lock file for appending alone. Eight tests in `tau-agent`'s session storage failed
+with `Access is denied (os 5)` -- the storage tests, and with them every saved session, every
+credential, every remembered state. Lock files are now opened for reading and writing
+(`crates/tau-agent/src/session/storage.rs`, `crates/tau-coding/src/fsutil.rs`), and the session
+file for writing beside appending, so that the rollback of a failed write can truncate it back
+to where it started. None of this shows on Unix, where `flock` never looks at how the handle was
+opened; `a_lock_file_takes_both_an_exclusive_and_a_shared_lock` says what the access is for.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

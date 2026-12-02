@@ -250,8 +250,10 @@ fixed route settings.
 
 **Platforms**
 
-- This version has been built and run on macOS only. The code has paths for Linux and for
-  Windows, and nobody has run them.
+- The test suite runs on Linux, macOS and Windows in CI (`.github/workflows/ci.yml`), and that
+  has already found one Windows-only bug: a lock file opened for appending alone cannot be locked
+  there, so no session could be written. The program itself has been driven by hand on macOS
+  only; nobody has yet run the interface on the other two.
 
 ## Using both, or moving over
 

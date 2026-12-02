@@ -64,11 +64,17 @@ impl FileLock {
         Ok(Self { file })
     }
 
+    /// Open a lock file so that it can be locked on every platform.
+    ///
+    /// Reading and writing, not appending: on Windows the access a lock asks for is the access
+    /// the handle carries, so a handle opened only to append cannot take an exclusive lock, and
+    /// one opened only to read cannot take a shared one. `create` does not empty the file --
+    /// nothing is written to a lock file, and it is never truncated.
     fn open(lock_file: &Path) -> std::io::Result<File> {
         if let Some(parent) = lock_file.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        private(OpenOptions::new().create(true).append(true)).open(lock_file)
+        private(OpenOptions::new().create(true).read(true).write(true)).open(lock_file)
     }
 }
 
