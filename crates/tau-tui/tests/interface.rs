@@ -11,6 +11,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, Mous
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
+use tau_agent::AgentEvent;
 use tau_ai::BoxFuture;
 use tau_ai::providers::fake::{FakeProvider, FakeTurn};
 use tau_coding::catalog::Catalog;
@@ -149,6 +150,19 @@ impl Harness {
 
     fn press(&mut self, code: KeyCode) {
         self.key(code, KeyModifiers::NONE);
+    }
+
+    /// The tab title Tau is asking for, and the escape sequence that carries it, if a change to it is
+    /// still queued.
+    fn title(&mut self) -> String {
+        self.app.tab_title()
+    }
+
+    /// Draw `frames` frames of the clock, which is what moves a spinner when nothing else is happening.
+    fn frames(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.app.tick();
+        }
     }
 
     fn type_text(&mut self, text: &str) {
@@ -1336,4 +1350,29 @@ async fn the_tree_can_filter_by_bookmarks_or_tools_and_show_bookmark_times() {
     ui.assert_shows("recorded");
     ui.key(KeyCode::Char('l'), KeyModifiers::CONTROL);
     ui.assert_shows(&format!("recorded · {time}"));
+}
+
+#[tokio::test]
+async fn the_tab_title_carries_a_moving_mark_while_a_run_is_in_flight_and_stops_carrying_it_after() {
+    // The tab is what a person sees from the other side of the room, or from another tab: the one
+    // question worth answering there is whether this session is working.
+    let mut ui = Harness::start(vec![FakeTurn::text("an answer")], |_, _| {}).await;
+    assert_eq!(ui.title(), "tau · project", "an idle session names itself and nothing else: {}", ui.title());
+
+    ui.app.on_session_event(*Box::new(SessionEvent::Agent(AgentEvent::AgentStart)));
+    let working = ui.title();
+    assert!(working.ends_with("tau · project"), "{working}");
+    assert!(working.chars().next().is_some_and(|first| !first.is_ascii()), "a run started with no mark in the tab title: {working}");
+
+    // The mark moves on the title's own clock, which is slower than the transcript's spinner.
+    ui.frames(3);
+    assert_ne!(ui.title(), working, "three frames went by and the tab title did not move");
+    let moved = ui.title();
+    ui.frames(2);
+    assert_eq!(ui.title(), moved, "the title stepped twice in the time the transcript's spinner steps once");
+
+    ui.app.on_session_event(*Box::new(SessionEvent::AgentSettled));
+    assert_eq!(ui.title(), "tau · project", "the mark outlived the run");
+    ui.frames(30);
+    assert_eq!(ui.title(), "tau · project", "an idle interface is not animating: {}", ui.title());
 }

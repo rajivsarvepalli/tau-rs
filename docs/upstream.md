@@ -23,6 +23,8 @@ describe code that has changed since.
   The instructions of the requests for a compaction summary, a branch summary and a session
   name, and the way a summary reads to the model, character for character. How the
   conversation is written above those instructions is under "Changed on purpose".
+- The animated tab title: a mark moves in front of `tau · <name>` while a run is going, and
+  stops when it is not.
 - The provider catalog: the Python version's 28 providers with all their models and
   settings, unchanged as data. Amazon Bedrock is added.
 - The agent loop: steering and follow-up queues, cancelling, a tool that ends the run, and
@@ -236,7 +238,6 @@ fixed route settings.
   named file in your own editor and use `/reload`.
 - Mouse selection of transcript text is handled by the terminal (hold its modifier).
   Sidebar resource links respond to a click.
-- An animated tab title while Tau works. The title is set, and does not move.
 
 **Extensions**
 
