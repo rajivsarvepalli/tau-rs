@@ -1021,6 +1021,23 @@ impl CodingSession {
         self.core().entries.clone()
     }
 
+    /// The entries of the conversation as it now stands, oldest first: the path from the first
+    /// entry to the one the next message will follow. [`entries`](Self::entries) is everything the
+    /// file holds, including the branches that were left behind.
+    ///
+    /// Anything that asks "what is the current state" wants this. Reading the file instead finds,
+    /// along with what is true now, what was true in a conversation the person walked away from —
+    /// and the two are not told apart by the order they were written in.
+    pub fn line(&self) -> Vec<SessionEntry> {
+        let core = self.core();
+        match core.leaf_id.as_deref().and_then(|leaf| tau_agent::session::path_to_entry(&core.entries, leaf).ok()) {
+            Some(path) => path.into_iter().cloned().collect(),
+            // A session with no leaf has one line: all of it. A leaf that is not in the file is a
+            // damaged file, and the whole of it is the honest answer rather than nothing.
+            None => core.entries.clone(),
+        }
+    }
+
     /// The replay of the active branch.
     pub fn state(&self) -> SessionState {
         self.core().state.clone()

@@ -135,6 +135,30 @@ impl ExtensionSession {
         self.inner.append_custom_entry(custom_type, data).await
     }
 
+    /// What the session's conversation is made of, oldest first: every entry of the line the
+    /// person is on. Use [`messages`](Self::messages) for what the model is shown.
+    pub fn line(&self) -> Vec<SessionEntry> {
+        self.inner.line()
+    }
+
+    /// The data an extension stored with [`append_custom_entry`](Self::append_custom_entry), of
+    /// one type, oldest first — read back from the conversation as it now stands.
+    ///
+    /// An extension that keeps state of its own has to answer two questions when it is asked for
+    /// it: which type is mine, and which of these entries still count. This answers the second by
+    /// reading only the current line, so a value saved in a branch that was abandoned does not
+    /// come back. The last of what it returns is the current one; all of them are the history.
+    pub fn custom_entries(&self, custom_type: &str) -> Vec<serde_json::Value> {
+        self.inner
+            .line()
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                tau_agent::session::EntryKind::Custom { custom_type: written, data } if written == custom_type => Some(data.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub async fn continue_run(&self) -> Result<PromptOutcome, SessionError> {
         self.inner.continue_run().await
     }
