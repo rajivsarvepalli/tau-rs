@@ -62,7 +62,7 @@ input or output is not a terminal, it runs the prompt and exits
 
 | Command | Does |
 |---|---|
-| `tau sessions [--all] [--archived] [--json]` | List the sessions of this directory, newest first: id, last change, messages, model, name. `--all` for every project, `--archived` for the archived ones. |
+| `tau sessions [--all] [--archived] [--query <words>] [--json]` | List the sessions of this directory, newest first: id, last change, messages, model, name. `--all` for every project, `--archived` for the archived ones. `--query` narrows the list to sessions where every word appears in one thing said, and prints the line it was found in under each row. |
 | `tau archive <SESSION>` | Hide a session of this directory from the lists without deleting it. The session is the one with exactly this id, or else the only one whose id begins with it. |
 | `tau unarchive <SESSION>` | Bring an archived session back. Nothing is replaced: if a file of that name is in the way, it stays and the command fails. |
 | `tau export <SESSION> [DESTINATION] [--format html\|md\|jsonl] [-o, --output PATH] [--include-jsonl]` | Export a session. The session is an id, a unique id prefix, or a file. The destination is the second argument or `--output`. Without `--format`, the extension of the destination decides, and HTML is the default. `--include-jsonl` adds a download of all entries to the HTML. |

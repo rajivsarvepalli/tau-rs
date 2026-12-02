@@ -16,6 +16,7 @@ use tau_coding::paths::TauPaths;
 use tau_coding::provider_probe::{self, ModelFacts};
 use tau_coding::provider_runtime::{AuthStatus, auth_status};
 use tau_coding::session_manager::{SessionInfo, SessionManager, format_time};
+use tau_coding::session_search::SessionHit;
 use tau_coding::state::State;
 use tau_coding::stats::format_tokens;
 use tau_coding::trust::{TrustDecision, TrustStore, detect_protected_resources};
@@ -51,41 +52,67 @@ fn print_json(value: &serde_json::Value) {
 
 /// Print rows as columns padded to the widest cell.
 fn print_table(rows: &[Vec<String>]) {
+    print_table_with_notes(rows, &vec![Vec::new(); rows.len()])
+}
+
+/// The same, with lines of detail under the row they belong to. The columns are still sized by
+/// the rows alone, so the detail cannot push the table about.
+fn print_table_with_notes(rows: &[Vec<String>], notes: &[Vec<String>]) {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let width = |column: usize| rows.iter().filter_map(|row| row.get(column)).map(|cell| cell.chars().count()).max().unwrap_or(0);
     let widths: Vec<usize> = (0..columns).map(width).collect();
-    for row in rows {
+    for (row, note) in rows.iter().zip(notes) {
         let cells: Vec<String> = row.iter().enumerate().map(|(column, cell)| format!("{cell:<width$}", width = widths[column])).collect();
         say!("{}", cells.join("  ").trim_end());
+        for line in note {
+            say!("    {line}");
+        }
     }
 }
 
-fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool) -> Result<ExitCode, String> {
+fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: Option<&str>) -> Result<ExitCode, String> {
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
-    let sessions: Vec<SessionInfo> = if all {
+    let listed: Vec<SessionInfo> = if all {
         manager.list_all()
     } else if archived {
         manager.list_archived(&cwd)
     } else {
         manager.list(&cwd)
     };
+    // A query narrows the list to the sessions that say the words, and costs a read of every
+    // file in the scope. That is the right trade: the scope is one project's folder, and the
+    // person asking has already given up on the titles.
+    let hits: Vec<SessionHit> = match query {
+        Some(query) => tau_coding::session_search::search(&listed, query),
+        None => listed.iter().cloned().map(|session| SessionHit { session, snippets: Vec::new() }).collect(),
+    };
     if as_json {
-        print_json(&json!(sessions));
+        print_json(&json!(hits));
         return Ok(ExitCode::SUCCESS);
     }
-    if sessions.is_empty() {
-        say!("No sessions{}.", if all { "" } else { " for this directory. Use --all to see every project" });
+    if hits.is_empty() {
+        say!(
+            "{}",
+            match query {
+                Some(query) => format!("No session of {} says \"{query}\".", scope(all, archived)),
+                None => format!("No sessions{}.{}", if all { "" } else { " for this directory" }, if all { "" } else { " Use --all to see every project" }),
+            }
+        );
         return Ok(ExitCode::SUCCESS);
     }
     // As much of each id as it takes to tell these sessions apart, and at least eight characters.
+    let sessions: Vec<&SessionInfo> = hits.iter().map(|hit| &hit.session).collect();
     let longest = sessions.iter().map(|session| session.id.chars().count()).max().unwrap_or(0);
     let short = |session: &SessionInfo, length: usize| session.id.chars().take(length).collect::<String>();
     let distinct = |length: usize| sessions.iter().map(|session| short(session, length)).collect::<std::collections::HashSet<_>>().len() == sessions.len();
     let shown = (8..longest).find(|length| distinct(*length)).unwrap_or(longest.max(8));
-    let rows: Vec<Vec<String>> = sessions
+    // One row per session, and under each row the places the words were found. A search that
+    // only says "this one matches" leaves the person to open the session and look.
+    let rows: Vec<Vec<String>> = hits
         .iter()
-        .map(|session| {
+        .map(|hit| {
+            let session = &hit.session;
             let mut row = vec![
                 short(session, shown),
                 format_time(session.updated_at),
@@ -99,9 +126,26 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool) -> Resul
             row
         })
         .collect();
-    print_table(&rows);
-    say!("\nResume one with: tau -r <id>");
+    let notes: Vec<Vec<String>> =
+        hits.iter().map(|hit| hit.snippets.iter().map(|snippet| format!("{}: {}", snippet.found_in, snippet.text)).collect()).collect();
+    print_table_with_notes(&rows, &notes);
+    say!(
+        "\n{}",
+        match query {
+            Some(_) => "Resume one with: tau -r <id>. With --json, each match also carries the entry it was found in.",
+            None => "Resume one with: tau -r <id>",
+        }
+    );
     Ok(ExitCode::SUCCESS)
+}
+
+/// How a listing was scoped, for the sentence that says it found nothing.
+fn scope(all: bool, archived: bool) -> &'static str {
+    match (all, archived) {
+        (true, _) => "any project",
+        (false, true) => "this directory's archived sessions",
+        (false, false) => "this directory",
+    }
 }
 
 /// Move a session of this directory into its archive, or back out of it.
@@ -545,7 +589,7 @@ async fn local(paths: &TauPaths, action: Option<String>, target: Vec<String>, ye
 
 pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     match command {
-        Command::Sessions { all, archived, json } => sessions(paths, all, archived, json),
+        Command::Sessions { all, archived, json, query } => sessions(paths, all, archived, json, query.as_deref()),
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
         Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,

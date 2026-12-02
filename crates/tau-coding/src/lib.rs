@@ -39,6 +39,7 @@ pub mod resources;
 pub mod rpc;
 pub mod session;
 pub mod session_manager;
+pub mod session_search;
 pub mod skills;
 pub mod state;
 pub mod stats;

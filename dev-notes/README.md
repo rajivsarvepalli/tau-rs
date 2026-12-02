@@ -246,6 +246,33 @@ and gives shutdown handlers one shared deadline. A title request returns a candi
 it can time out during compaction, and cannot save a name while the run that asked for it
 is still able to fail. Recovery uses the current turn and call order, even with reused IDs.
 
+### 11. Which sessions say it: `session_search`, and `tau sessions --query`
+
+The listing answers *what sessions has this project had*. It does not answer *in which of them did
+we talk about the rate limiter*, which is the question a person asks after a few weeks, and which
+has an answer only in the text of the files.
+
+The rule took more thought than the code: **every word of the query has to appear in one thing
+said.** In one message, one bookmark, one name. Three alternatives were worse. Anywhere in the
+file matches almost everything a project has held, because a session that read a file mentioning
+the words contains the words. An exact phrase misses "the limiter watches the rate" for
+`rate limiter`, which is the kind of thing a person remembers loosely. And a query language —
+quoting, negation, `author:` — is a different product, and the question here is one question.
+
+Tool and shell output is searched, because "which session ran the test that fails like that" is a
+question about output. But output is not what a list should lead with, so a session where the words
+were *said* is listed before one where they only scrolled past, and within a session said matches
+are reported before printed ones. The first version of this printed three `toolResult` lines for
+every session in the project and was useless; that is what the ordering test is for.
+
+A match carries the entry it was found in, so a caller that wants to open the session *there* can.
+The command line does not yet — it prints the line, which is the answer to the question as asked.
+
+`--query` costs a read of every session in the scope, which is why it takes the scope from the
+listing rather than having one of its own: one project's folder is quick, `--all` is slower and was
+chosen deliberately. The listing's cache does not help here and was not extended; caching message
+text is how an index starts, and an index is a thing that can be wrong.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

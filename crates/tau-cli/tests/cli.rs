@@ -114,6 +114,44 @@ fn exists(path: &Path) -> bool {
 }
 
 #[test]
+fn a_session_is_found_by_what_was_said_in_it() {
+    let sandbox = Sandbox::new();
+    sandbox.tau(&["the limiter watches the rate closely"], &["-p", "fix the rate limiter please"], None);
+    sandbox.tau(&["not the same subject"], &["-p", "what is the weather like"], None);
+
+    let found = sandbox.tau(&[], &["sessions", "--query", "rate limiter"], None);
+    assert_eq!(found.status, 0, "{}", found.stderr);
+    assert!(found.stdout.contains("fix the rate limiter please"), "the row of the session that says it:\n{}", found.stdout);
+    assert!(!found.stdout.contains("what is the weather"), "the other session is not in the list");
+    assert!(found.stdout.contains("user: fix the rate limiter please"), "the row says where the words were found:\n{}", found.stdout);
+
+    // Words from two different things said are not one answer, even when both were said.
+    let split = sandbox.tau(&[], &["sessions", "--query", "limiter weather"], None);
+    assert!(split.stdout.contains("No session of this directory says \"limiter weather\""), "{}", split.stdout);
+
+    // What the model said counts as what was said; the second session answers a different question.
+    let by_model = sandbox.tau(&[], &["sessions", "--query", "watches the rate"], None);
+    assert!(by_model.stdout.contains("assistant: the limiter watches the rate closely"), "{}", by_model.stdout);
+
+    // JSON carries the entry each match was found in, so a caller can open the session there.
+    let listed = sandbox.tau(&[], &["sessions", "--query", "rate limiter", "--json"], None);
+    let hits: Vec<Value> = serde_json::from_str(&listed.stdout).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["firstMessage"], "fix the rate limiter please", "the session that says it is the one listed");
+    assert_eq!(hits[0]["snippets"][0]["foundIn"], "user");
+    assert!(hits[0]["snippets"][0]["entryId"].is_string(), "{:?}", hits[0]["snippets"]);
+
+    // Listing without a query is unchanged: no snippets, every session, the same fields.
+    let plain = sandbox.tau(&[], &["sessions", "--json"], None);
+    let all: Vec<Value> = serde_json::from_str(&plain.stdout).unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|session| session["snippets"].as_array().is_some_and(Vec::is_empty)), "a listing makes no claims about matches");
+    for key in ["id", "path", "messageCount", "createdAt", "updatedAt"] {
+        assert!(all[0].get(key).is_some(), "a search result is a session row first, so it keeps {key}");
+    }
+}
+
+#[test]
 fn print_mode_answers_once_and_the_session_is_on_disk() {
     let sandbox = Sandbox::new();
     let run = sandbox.tau(&["hello from the model"], &["-p", "say hello"], None);
