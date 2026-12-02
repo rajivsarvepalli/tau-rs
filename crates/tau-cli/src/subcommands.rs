@@ -1,5 +1,6 @@
 //! The commands that do not open a session: listing, exporting, credentials, trust, checks.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -50,6 +51,93 @@ fn load_catalog(paths: &TauPaths) -> Result<(Config, Catalog), String> {
 
 fn print_json(value: &serde_json::Value) {
     say!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+}
+
+/// Delete one session's file, having said clearly which one it is.
+///
+/// Archiving is the ordinary answer to "this is finished"; deleting is the answer to "this is
+/// gone". So the command shows what is about to be lost, and asks — unless `--yes` was typed, or
+/// there is nobody to ask, in which case it refuses rather than guessing. A script that means it
+/// says `--yes`; a person who does not have a terminal in front of them is not being helped by a
+/// prompt that reads an empty line as consent.
+async fn remove(paths: &TauPaths, wanted: &str, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    let wanted = wanted.trim();
+    // A path first, and before any id rule: a path is a fair way to name a session and an invalid
+    // way to spell an id, so checking the id rules over it would refuse the thing the person typed
+    // while holding the file in front of them. `tau export` resolves a path the same way.
+    if crate::names_a_file(wanted) {
+        let path = tau_coding::paths::expand_user(wanted);
+        let info = manager.info_of(&path).ok_or_else(|| format!("{} holds no session.", path.display()))?;
+        return remove_one(&manager, &info, yes).await;
+    }
+    tau_coding::session_manager::validate_session_id(wanted)?;
+    // The saved sessions, and the archived ones when asked for — `--archived` because an archived
+    // session is the usual thing to be finished with, and being told to bring it back first in
+    // order to delete it would be a joke.
+    let mut candidates = manager.list(&cwd);
+    if also_archived {
+        candidates.extend(manager.list_archived(&cwd));
+    }
+    // The whole id of a session in another project is never taken for the beginning of one here.
+    if candidates.iter().all(|session| session.id != wanted)
+        && (manager.list_all().iter().any(|session| session.id == wanted) || manager.list_all_archived().iter().any(|session| session.id == wanted))
+    {
+        return Err(format!(
+            "Session {wanted} belongs to another directory. Run this where the session was made, or name its file: `tau sessions --all --json` shows the paths."
+        ));
+    }
+    let session = SessionManager::pick(&candidates, wanted)
+        .map_err(|error| error.to_string())?
+        .or_else(|| manager.list_all().into_iter().find(|session| session.id == wanted))
+        .ok_or_else(|| format!("No session of this directory has an id that is, or begins with, {wanted}."))?;
+    remove_one(&manager, &session, yes).await
+}
+
+/// The shown line, the asking, and the removal of one resolved session.
+async fn remove_one(manager: &SessionManager, session: &SessionInfo, yes: bool) -> Result<ExitCode, String> {
+    let what = format!(
+        "{} ({}) — {}, {} {} messages, {}",
+        session.id,
+        format_time(session.updated_at),
+        session.title(),
+        session.message_count,
+        if session.message_count == 1 { "message" } else { "messages" },
+        if session.archived { "archived" } else { "this directory" }
+    );
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            return Err(format!("Deleting a session cannot be undone. Ask again with --yes to delete {what}."));
+        }
+        say!("About to delete: {what}");
+        say!("Its file: {}", session.path.display());
+        let answer = login::read_line("Type yes to delete it: ".to_owned()).await?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y") {
+            say!("Nothing was deleted.");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    let bytes = manager.delete(session)?;
+    say!("Deleted {what}.");
+    say!("Freed {} and {} of data.", session.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), format_size(bytes));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Bytes as a person reads them: `4.1 MB`, `18 KB`, `910 bytes`.
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["bytes", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} {}", UNITS[0]),
+        1 => format!("{value:.0} {}", UNITS[1]),
+        _ => format!("{value:.1} {}", UNITS[unit]),
+    }
 }
 
 /// Print rows as columns padded to the widest cell.
@@ -594,6 +682,7 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
         Command::Sessions { all, archived, json, query } => sessions(paths, all, archived, json, query.as_deref()),
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
+        Command::Delete { session, yes, archived } => remove(paths, &session, yes, archived).await,
         Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,
         Command::Models { provider, all, probe, json } => models(paths, provider, all, json, probe).await,
         Command::Update { models, offline } => update(paths, models, offline).await,

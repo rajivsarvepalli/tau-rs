@@ -123,12 +123,22 @@ prompt. Both attachments are off by default, and the HTML footer says which are 
 tau archive 0b6d       # hide a session from the lists
 tau sessions --archived
 tau unarchive 0b6d
+tau delete 0b6d        # remove its file, after saying which one
 ```
 
-Archiving moves the file into an `archive` directory next to the others. To delete a session,
-delete its file. Both commands take a session of the current directory by its id or by the
-beginning of one; an id that is some session's whole id is never taken for the beginning of
-another.
+Archiving moves the file into an `archive` directory next to the others, which is the ordinary
+answer to a finished conversation: it is out of the way and still yours. Deleting is the other
+answer, and the command is careful about it. It prints what is about to be lost — id, when it last
+changed, its title, how many messages, whether it was archived — and asks. `--yes` says so in
+advance, and is required when there is no terminal to ask in, because a prompt that reads an empty
+line as consent would delete conversations nobody agreed to lose. The lock file beside a session
+goes with it, and the answer closes with how many bytes were freed.
+
+All three take a session of the current directory by its id or by the beginning of one — an id that
+is some session's whole id is never taken for the beginning of another — and `tau delete` also takes
+the path of a file, like `tau export` does. `--archived` lets it find one of the archived sessions
+of this directory, because an archived session is the usual thing to be finished with, and being
+told to bring it back first in order to delete it would be a joke.
 
 ## Sessions of the Python version
 
@@ -141,6 +151,9 @@ it. Tau reads them and never writes to them or moves them:
   keeps the session's name and the directory it was started in. The original stays as it is.
 - `tau archive` and `tau unarchive` refuse one and tell you to use the Python version, which
   finds its sessions by where they are.
+- `tau delete` refuses one too, and for a worse reason than the move: that version keeps an
+  `index.jsonl` of the folder listing its sessions by path, so a file deleted here is a broken
+  entry in someone else's data. Delete it with the version that made it.
 
 The [files reference](../reference/files.md#a-home-shared-with-the-python-version) has the
 rest of what the two versions share.

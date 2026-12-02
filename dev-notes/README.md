@@ -807,6 +807,73 @@ ones that worked.
 The sentence it ends with is the one that matters most: *what a shell command changed is not here*.
 A list of changes that is quietly incomplete is worse than a shorter list that says what it left out.
 
+### 24. `tau delete`: the command the guide used to hand back to you
+
+The sessions guide said, in so many words: *to delete a session, delete its file.* Archiving had a
+command, restoring had a command, and removal was left to the person with a shell — which is how a
+program ends up with an instruction its own documentation makes you perform by hand.
+`SessionManager::delete` had even been written, and no caller existed for it: the code could remove a
+session and there was no way to ask it to.
+
+Three things turned out to be the design, and none of them is the `rm` part.
+
+**Asking is only possible with someone there.** Without `--yes` the command shows what is about to be
+lost and asks. With no terminal on standard input it *refuses* rather than reading an empty line as
+consent — a script that means it types `--yes`, and a script that does not means what the refusal
+says. This is the shape `tau local` already uses for a mutation that needs confirmation; the same
+rule in a second place is the point of having a rule.
+
+**A session of the Python version is not yours to remove.** Archiving refuses those because that
+version finds its sessions by where they are. Deleting has a worse reason: the folder carries an
+`index.jsonl` listing those sessions by path, so a file removed here is a broken entry in someone
+else's data — and this version has no business editing that index. The refusal comes before anything
+is deleted, and the test checks that the person's own session in the same folder is still deletable
+afterwards, so the refusal cannot become an excuse for "deleting is broken here".
+
+**A path is a fair way to name a session, and it has to be tried first.** `tau export` accepts one,
+so `tau delete` should; but a path is not a valid *id*, and the id rules were checked first — which
+made the command answer "Invalid session id: /home/you/.tau/sessions/…/19315e87….jsonl" at someone
+holding the file. A test found it by doing the obvious thing.
+
+Two small pieces came out of it and both are shared now. `SessionManager::info_of(path)` is the
+listing's own reading of one file, so a command acting on a path knows the same things the listing
+knows — whose it is, whether it is archived, whether the Python version wrote it — rather than a
+third answer invented at the call site. And the lock file beside a session (`.id.jsonl.lock`) goes
+with it: the file is what `ls` shows, and an orphaned lock is a thing nobody will ever remove.
+
+The lock is *held* across the removal, as it is across a move. That does not prove nobody is using
+the session — a session locks only while it writes — and the code says so rather than implying the
+stronger claim. What it does guarantee is that no append can land on a name that has just been taken
+away.
+
+### 12. A 64 KB listing and a 64 KB pipe: a test that failed only when the machine was busy
+
+`a_reader_that_goes_away_ends_a_listing_quietly` is about `tau models --all | head -1`: the reader
+closes the pipe, the writes after that fail, and the program dies of `SIGPIPE` with status 141 and
+nothing on stderr. It had been in the suite for a while and failed the first time I ran the CLI
+tests in parallel with everything else — and then failed four times in a row, which is not a flake
+but a rule I had broken.
+
+The listing it piped was **64,769 bytes** and a pipe holds **65,536**. So the child could put the
+whole listing into the buffer and exit with status 0 without ever noticing the reader had gone, and
+whether it did depended on how quickly the parent got to the `drop` — on scheduling, not on the
+behaviour under test. Under load the parent is slow to close, the child finishes, and the assertion
+about 141 fails.
+
+The fix is not a sleep. The test now pipes the JSON listing (182 KB, near three buffers, so the
+child *must* still be writing), and it checks the size before closing the pipe, with a failure
+message that names the byte counts. That last part is the difference between a fixed test and a
+fixed-up one: if a change ever makes the listing smaller than a buffer, the test says "the listing
+is N bytes; this test needs more than a pipe buffer", which is a fact about the code, rather than
+going back to failing under load and looking like the machine's fault.
+
+Worth noticing that this is the third time in a day I wrote the same mistake in a different place:
+the background-job test that polled until a job that had already finished, the `bg_wait` test whose
+job might finish before the wait was called, and here a pipe that might close after the writing was
+done. All three are an assertion about a *race* where the race was never forced. The rule that keeps
+them out: make the timing part of the test's preconditions, and let the precondition fail by name
+when it stops holding.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

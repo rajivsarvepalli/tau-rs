@@ -409,6 +409,22 @@ impl SessionManager {
     /// Whether this id is taken: a session file with exactly this id exists in any project,
     /// archived or not, or the Python version has a session of this id, which it may have put
     /// on its lists and not written yet.
+    /// What the listing would say about one session file, read the same way the listing reads it.
+    /// `None` for a file that holds no session.
+    ///
+    /// A person names a session by its path as easily as by its id — `ls`, a tab completion, a
+    /// paste from a file manager — and a command that acts on the file has to know the same things
+    /// the listing knows: whose it is, whether it is archived, whether the Python version wrote it.
+    /// Reading those here keeps a third answer out of the program.
+    pub fn info_of(&self, path: &Path) -> Option<SessionInfo> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let modified = std::fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .map_or(0, |time| time.duration_since(UNIX_EPOCH).map(|since| since.as_millis() as i64).unwrap_or(0));
+        scan(path, &text, modified)
+    }
+
     pub fn exists(&self, id: &str) -> bool {
         if is_reserved_id(id) {
             return false;
@@ -611,8 +627,38 @@ impl SessionManager {
         if session.archived { self.move_session(session, false) } else { Ok(session.path.clone()) }
     }
 
-    pub fn delete(&self, session: &SessionInfo) -> std::io::Result<()> {
-        std::fs::remove_file(&session.path)
+    /// Delete a session's file for good, and the lock file beside it. Returns how many bytes of
+    /// conversation went with it, which is what a person clearing out a hundred sessions wants to
+    /// hear about.
+    ///
+    /// One refusal, and it is the interesting one: **a session of the Python version.** That
+    /// version keeps an index of this folder listing its sessions by path, so a file deleted here
+    /// is a broken entry in someone else's data — and this version reads those sessions and leaves
+    /// them where they are, which is the rule archive follows too.
+    ///
+    /// The lock is held across the removal, as it is across a move. It does not prove nobody is
+    /// using the session — a session locks only while it writes — but it does mean no append can
+    /// land on a name that has just been taken away.
+    pub fn delete(&self, session: &SessionInfo) -> Result<u64, String> {
+        if session.python_format {
+            return Err(format!(
+                "Session {} was written by the Python version of Tau, which keeps its own index of this folder and would go on listing a file that is not there. Remove it with the Python version.",
+                session.id
+            ));
+        }
+        let failed = |error: std::io::Error| format!("could not delete {}: {error}", session.path.display());
+        let held =
+            JsonlSessionStorage::new(&session.path, None).hold().map_err(|error| format!("could not open {} for deletion: {error}", session.path.display()))?;
+        let bytes = std::fs::metadata(&session.path).map(|metadata| metadata.len()).unwrap_or(0);
+        std::fs::remove_file(&session.path).map_err(failed)?;
+        drop(held);
+        // The lock file is the session's too. Left behind it is an orphan no listing shows and no
+        // program will ever remove.
+        let name = session.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(parent) = session.path.parent() {
+            let _ = std::fs::remove_file(parent.join(format!(".{name}.lock")));
+        }
+        Ok(bytes)
     }
 }
 
@@ -661,6 +707,80 @@ mod tests {
 
     fn user(text: &str) -> EntryKind {
         EntryKind::Message { message: Arc::new(AgentMessage::user(text)) }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_takes_its_file_and_its_lock_and_says_the_size() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let kept = write_session(&manager, &cwd, "kept", vec![user("still here")]).await;
+        let gone = write_session(&manager, &cwd, "gone", vec![user("two messages here")]).await;
+        // A lock file is what a session leaves beside itself; deleting must not orphan it.
+        std::fs::write(gone.with_file_name(format!(".{}.lock", gone.file_name().unwrap().to_string_lossy())), "").unwrap();
+
+        let bytes = manager.delete(&manager.list(&cwd).into_iter().find(|session| session.id == "gone").unwrap()).unwrap();
+        assert!(bytes > 0, "the answer should say how much went");
+        assert!(!gone.exists() && kept.exists(), "the wrong file, or an extra one, was removed");
+        assert_eq!(manager.list(&cwd).iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["kept"]);
+        let orphans = std::fs::read_dir(manager.project_dir(&cwd))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("gone"))
+            .collect::<Vec<_>>();
+        assert!(orphans.is_empty(), "deleting left {orphans:?} behind");
+    }
+
+    #[tokio::test]
+    async fn a_session_of_the_python_version_is_refused_before_anything_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        std::fs::create_dir_all(&directory).unwrap();
+        let written = directory.join("py-1.jsonl");
+        std::fs::write(&written, include_str!("../../tau-agent/tests/fixtures/python_tau_compaction.jsonl")).unwrap();
+        std::fs::write(
+            directory.join("index.jsonl"),
+            "{\"id\":\"py-1\",\"path\":\"py-1.jsonl\",\"cwd\":\"/w\",\"model\":\"m\",\"created_at\":1.0,\"updated_at\":2.0}\n",
+        )
+        .unwrap();
+
+        let session = manager.list(&cwd).into_iter().find(|session| session.id == "py-1").unwrap();
+        assert!(session.python_format);
+        let problem = manager.delete(&session).unwrap_err();
+        assert!(problem.contains("Python version") && problem.contains("index"), "{problem}");
+        assert!(written.exists(), "the refusal still deleted the file");
+    }
+
+    #[tokio::test]
+    async fn an_archived_session_is_a_session_like_any_other_to_the_reader() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        write_session(&manager, &cwd, "filed", vec![user("a finished conversation")]).await;
+        let session = manager.list(&cwd).into_iter().find(|session| session.id == "filed").unwrap();
+        let moved = manager.archive(&session).unwrap();
+        assert!(manager.list_archived(&cwd).iter().any(|session| session.archived), "the archive did not take");
+
+        let info = manager.info_of(&moved).expect("the archived file reads as a session");
+        assert_eq!((info.id.as_str(), info.archived), ("filed", true));
+        let bytes = manager.delete(&info).unwrap();
+        assert!(bytes > 0 && !moved.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_session_is_none_rather_than_a_guess() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let other = root.path().join("notes.md");
+        std::fs::write(&other, "# notes\n").unwrap();
+        assert!(manager.info_of(&other).is_none());
+        assert!(manager.info_of(&root.path().join("missing.jsonl")).is_none(), "a file that is not there is not a session either");
     }
 
     #[test]

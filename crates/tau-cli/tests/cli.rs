@@ -156,6 +156,105 @@ fn a_session_is_found_by_what_was_said_in_it() {
 }
 
 #[test]
+fn a_session_is_deleted_only_when_the_command_says_so() {
+    let sandbox = Sandbox::new();
+    for prompt in ["first job", "second job"] {
+        sandbox.tau(&["done"], &["-p", prompt], None);
+    }
+    let ids = || sandbox.sessions().iter().map(|session| session["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let before = ids();
+    assert_eq!(before.len(), 2);
+
+    // Without `--yes` and with nothing to ask, it refuses and touches nothing. A prompt that
+    // reads an empty line as consent would delete conversations nobody agreed to lose.
+    let refused = sandbox.tau(&[], &["delete", &before[0]], None);
+    assert_eq!(refused.status, 1, "{}", refused.stdout);
+    assert!(refused.stderr.contains("cannot be undone") || refused.stdout.contains("cannot be undone"), "{}{} ", refused.stderr, refused.stdout);
+    assert!(refused.stderr.contains("--yes") || refused.stdout.contains("--yes"), "the answer says how to mean it");
+    assert_eq!(ids(), before, "a refusal deleted something");
+
+    // Saying so deletes one, and only that one.
+    let deleted = sandbox.tau(&[], &["delete", &before[1], "--yes"], None);
+    assert_eq!(deleted.status, 0, "{}", deleted.stderr);
+    assert!(deleted.stdout.contains("Deleted") && deleted.stdout.contains("Freed"), "{}", deleted.stdout);
+    assert_eq!(ids(), [before[0].clone()]);
+
+    // Its lock file went with it, and no other file in the folder was touched.
+    let files = |folder: &Path| std::fs::read_dir(folder).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let home = sandbox.root.path().join("user/.tau/sessions");
+    let project = files(&home).into_iter().map(|name| home.join(name)).find(|folder| folder.is_dir()).expect("the project folder");
+    let left = files(&project);
+    assert_eq!(left.iter().filter(|name| name.ends_with(".jsonl")).count(), 1, "{left:?}");
+    assert!(left.iter().any(|name| name.ends_with(".lock")), "the kept session lost its lock file: {left:?}");
+    assert!(!left.iter().any(|name| name.contains(&before[1])), "a file of the deleted session is left: {left:?}");
+
+    // An answer of "no" at a real prompt deletes nothing; an unknown id is an error, not a no-op.
+    let unknown = sandbox.tau(&[], &["delete", "00000000", "--yes"], None);
+    assert_eq!(unknown.status, 1);
+    assert!(unknown.stderr.contains("begins with") || unknown.stderr.contains("No session"), "{}", unknown.stderr);
+}
+
+#[test]
+fn a_session_of_the_other_version_survives_a_delete_attempt() {
+    let sandbox = Sandbox::new();
+    // Make this project's folder the way the program makes it, rather than guessing the name it
+    // hashes a directory into: the point of the test is what happens to a session *of this
+    // project*, and a folder named by hand would have tested the other-directory rule instead.
+    sandbox.tau(&["an answer"], &["-p", "one session of mine"], None);
+    let project = PathBuf::from(sandbox.sessions()[0]["path"].as_str().unwrap()).parent().unwrap().to_path_buf();
+    let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tau-agent/tests/fixtures/python_tau_compaction.jsonl")).unwrap();
+    std::fs::write(project.join("py-9.jsonl"), fixture).unwrap();
+    std::fs::write(
+        project.join("index.jsonl"),
+        "{\"id\":\"py-9\",\"path\":\"py-9.jsonl\",\"cwd\":\"/w\",\"model\":\"m\",\"created_at\":1.0,\"updated_at\":2.0}\n",
+    )
+    .unwrap();
+    assert!(sandbox.sessions().iter().any(|session| session["id"] == "py-9"), "the session of the other version is not even listed");
+
+    let run = sandbox.tau(&[], &["delete", "py-9", "--yes"], None);
+    assert_eq!(run.status, 1, "{}", run.stdout);
+    assert!(run.stderr.contains("Python version"), "{}", run.stderr);
+    assert!(run.stderr.contains("index"), "the refusal should say why: {}", run.stderr);
+    assert!(project.join("py-9.jsonl").exists(), "the refusal removed a session of the other version");
+    assert!(project.join("index.jsonl").exists(), "the index was taken too");
+    // The person's own session is still there, and still deletable.
+    let mine = sandbox.sessions().into_iter().find(|session| session["id"] != "py-9").unwrap();
+    let id = mine["id"].as_str().unwrap().to_owned();
+    assert_eq!(sandbox.tau(&[], &["delete", &id, "--yes"], None).status, 0);
+    assert!(sandbox.sessions().iter().any(|session| session["id"] == "py-9"), "deleting one session took another with it");
+}
+
+#[test]
+fn a_session_named_by_its_path_is_deleted_as_the_session_it_is() {
+    let sandbox = Sandbox::new();
+    sandbox.tau(&["an answer"], &["-p", "the prompt to find later"], None);
+    let session = &sandbox.sessions()[0];
+    let file = PathBuf::from(session["path"].as_str().unwrap());
+    assert!(file.is_file());
+
+    let run = sandbox.tau(&[], &["delete", &file.display().to_string(), "--yes"], None);
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("Deleted"), "{}", run.stdout);
+    assert!(!file.exists());
+    assert!(sandbox.sessions().is_empty());
+}
+
+#[test]
+fn an_archived_session_is_deleted_without_being_brought_back_first() {
+    let sandbox = Sandbox::new();
+    sandbox.tau(&["done"], &["-p", "a finished job"], None);
+    let id = sandbox.sessions()[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(sandbox.tau(&[], &["archive", &id], None).status, 0);
+
+    // The ordinary answer is "bring it back first", which for a delete would be a joke.
+    let plain = sandbox.tau(&[], &["delete", &id, "--yes"], None);
+    let with_flag = sandbox.tau(&[], &["delete", &id, "--yes", "--archived"], None);
+    assert_eq!(with_flag.status, 0, "{} / {}", plain.stderr, with_flag.stderr);
+    assert!(with_flag.stdout.contains("archived"), "{}", with_flag.stdout);
+    assert!(sandbox.sessions().is_empty());
+}
+
+#[test]
 fn print_mode_answers_once_and_the_session_is_on_disk() {
     let sandbox = Sandbox::new();
     let run = sandbox.tau(&["hello from the model"], &["-p", "say hello"], None);
@@ -529,19 +628,26 @@ fn every_list_can_be_had_as_json() {
 #[test]
 fn a_reader_that_goes_away_ends_a_listing_quietly() {
     let sandbox = Sandbox::new();
-    // What `tau models --all | head -1` comes to: the reader closes the pipe while the
-    // listing, which has hundreds of lines, is still being written.
-    let mut command = sandbox.command(&[], &["models", "--all"]);
+    // What `tau models --all --json | head -1` comes to: the reader closes the pipe while the
+    // listing is still being written, and every write after that fails.
+    //
+    // The listing has to be longer than a pipe holds for the child to still be writing when the
+    // reader goes away. The text form of this one is 64 KB and the buffer is 64 KB, so whether the
+    // program was still writing when the close landed came down to scheduling — a test that passed
+    // on an idle machine and failed under load. The JSON form is three times a buffer, and the
+    // size is checked before the pipe is closed, so a listing that ever shrinks fails here by name
+    // instead of turning into a flake. This is the same shape of mistake as a background job that
+    // finishes before the assertion about it is made; see the journal.
+    let whole = sandbox.tau(&[], &["models", "--all", "--json"], None);
+    assert_eq!(whole.status, 0);
+    assert!(whole.stdout.len() > 128 * 1024, "the listing is {} bytes; this test needs more than a pipe buffer (64 KB) of it", whole.stdout.len());
+
+    let mut command = sandbox.command(&[], &["models", "--all", "--json"]);
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     drop(child.stdout.take());
     let output = child.wait_with_output().unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stderr), "", "no panic, and nothing else is said about it");
     assert_eq!(output.status.code(), Some(141), "the status of a program that wrote into a closed pipe");
-
-    // Read to the end, the same listing ends well.
-    let whole = sandbox.tau(&[], &["models", "--all"], None);
-    assert_eq!(whole.status, 0);
-    assert!(whole.stdout.lines().count() > 100, "{}", whole.stdout.lines().count());
 }
 
 #[cfg(unix)]

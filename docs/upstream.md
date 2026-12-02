@@ -123,6 +123,9 @@ two problems, and the other two could not be shown from its code:
 
 ## New here
 
+- **`tau delete`**, which this version has and the Python version does not: archiving is the only
+  removal it offers, and "delete its file by hand" is not a command. [Sessions](guides/sessions.md#archiving-and-deleting)
+  has what the new command refuses to do.
 - **Amazon Bedrock** as a provider: the Converse API, request signing, and credentials from
   the environment, a profile's keys, or a profile's `credential_process`. Profiles that need
   SSO or role assumption are not resolved; the error says what to do instead.
