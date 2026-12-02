@@ -1,0 +1,21 @@
+[package]
+name = "tau-ext-git-context"
+description = "Tau extension: tell the model which repository it is in, and answer /git for the person."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

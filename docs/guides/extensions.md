@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Sixteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Seventeen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -55,6 +55,8 @@ are for:
   conversation itself, so it follows the branch you are on.
 - [budget](../../extensions/budget/src/lib.rs) holds the doing tools back once a session has spent
   what you said it may.
+- [git-context](../../extensions/git-context/src/lib.rs) tells the model which repository it is
+  in, and only what can be known about it.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -316,6 +318,32 @@ pub async fn child_of(parent: &ExtensionSession) -> Result<CodingSession, Sessio
   outright: a project the user declined would then be loaded into every child.
 - **Tools.** `allowed_tools` names the tools the child may have. It applies to the whole
   list, the tools of extensions included, and again after every reload.
+
+## One that asks another program
+
+[git-context](../../extensions/git-context/src/lib.rs) tells the model which repository it is
+in — the branch, what is changed, what was committed last — by asking Git once, while the session
+opens. It is the example of two things an extension that runs a program has to get right.
+
+**A reading, not a write.** It runs `git status` and `git log` and nothing else, and it passes
+`--no-optional-locks` so that even the status does not refresh the index by writing to it. An
+extension that ran `git add` or `git checkout` on the person's repository would be doing the thing
+the four tools are arranged so that it cannot do.
+
+**A bounded wait.** A child process can stop answering: `git status` will wait on a lock another
+Git holds, and a session that blocks on it shows nothing at all. So the program is killed after a
+short limit and the answer is reported as unknown rather than late — which means a test can point
+the same code at a script that sleeps, and check the wait really is bounded.
+
+What it could not learn stays out of the prompt. A section saying "nothing changed" because Git did
+not answer would be the worst possible way to be uncertain, so no section is added at all, and
+`/git` — which says the same thing in the same words the model was given — is where the reason goes.
+
+`/git diff` is the one place where that line between the two readers moves. The summary of a
+repository is names, and names go to the model; a *diff* is the contents of somebody's unfinished
+work, and it goes to the person's screen and nowhere near a provider. It is also the answer that
+cannot be capped by counting: a diff of a generated file is thousands of lines, so it is cut, and
+the cut says how much is missing and where to read the rest.
 
 ## Testing one
 

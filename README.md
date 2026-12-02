@@ -89,8 +89,8 @@ A provider needs credentials. Any of these works:
 - Context accounting and compaction: by hand, automatically when the context fills up (also in
   the middle of a long run), and as recovery when a request does not fit.
 - Extensions written in Rust: tools, commands, prompt text, providers, event hooks.
-  `tau install` builds a `tau` with them compiled in. Twelve of them are in
-  [extensions](extensions).
+  `tau install` builds a `tau` with them compiled in. Seventeen worked examples are in
+  [extensions](extensions), from a two-minute tool to a headless browser.
 
 ## Philosophy
 
