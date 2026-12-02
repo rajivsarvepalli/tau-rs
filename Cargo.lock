@@ -2455,6 +2455,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-format-on-write"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "tau-ai",
+ "tau-coding",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "tau-ext-git-context"
 version = "0.5.0"
 dependencies = [

@@ -1038,6 +1038,37 @@ The list of differences moved from "Not here" to "The same", and the interface g
 tab shows, which it had never done — the page described the sidebar, the meters and the keys, and not
 the one string visible when the window was not.
 
+### 29. A formatter that tells the model it formatted
+
+`extensions/format-on-write` is a hook on the far side of a tool call: after `write` or `edit` puts a
+file down, it runs the project's formatter over it, compares the bytes, and adds a line to the result
+the model reads. Tau asks the model to match indentation exactly and `edit` refuses a change whose
+text is not in the file; a project that formats on save breaks both quietly, and the model finds out
+by failing twice.
+
+Three things came of it that are worth keeping in mind about `after_tool_call` generally:
+
+- **The note is the feature; the formatting is incidental.** Running a formatter and saying nothing
+  leaves the model holding a picture of a file that no longer exists. This is the one place in Tau
+  where a component *knows* it changed the bytes — it watched — so saying so costs one line and
+  removes a class of failure that no amount of prompt wording could.
+- **Silence has to be earned.** When the formatter changes nothing the model is told nothing, which is
+  the common case: a model that formats as it goes. A note on every write would be a note the model
+  learns to skim, and the times it matters are the times it would be drowned.
+- **A rule that can be assumed is worth one, not ten.** `rs` is the only built-in rule, because
+  `rustfmt` is the only formatter whose presence follows from what Tau is — a Rust program built with
+  a Rust toolchain, checked with `cargo fmt`. Every other language goes in a file the person writes.
+  A default table of eight formatters would be a table of eight programs that may not be installed,
+  and a model told `prettier could not be run` on every third write is a model wasting turns on it.
+
+The failure modes are reported rather than swallowed, and each says what happened to the file: a
+formatter that exits non-zero, one that is not installed, and one that hangs long enough to be killed
+produce three different sentences, none of which claims the file was formatted.
+
+A test asserts the whole of the real path — the shipped entry point, a Rust file, actual `rustfmt` —
+and says plainly which way it went, so that a machine without `rustfmt` on the path reports that fact
+instead of reporting a failure of an extension it never got to run.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -1064,6 +1095,8 @@ These were made during the build without asking. Each can be made the other way.
 | A source file's extension clears a guarded-looking name in `keep-secrets`. | Narrower patterns, which would still miss the next language someone names their key file in. |
 | The tab title is asked from state and written only when it changes. | Writing it wherever a figure was refreshed, which is what left it frozen. |
 | The tab title's mark leads the name. | Trailing it, which a narrow tab bar cuts off along with the name. |
+| A formatter that changed a file says so in the tool result. | Formatting quietly, which leaves the model editing bytes that are no longer there. |
+| Only Rust has a formatter rule in the box. | A default table of formatters for programs this machine may not have. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |
