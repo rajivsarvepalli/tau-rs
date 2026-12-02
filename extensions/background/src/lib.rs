@@ -195,6 +195,9 @@ struct Snapshot {
     ended: Option<Ended>,
     /// Where the next answer would start, when no offset is given.
     cursor: usize,
+    /// Whether the last of the output has been read. The command can be gone with a line still in
+    /// its pipe, and several of the claims an answer makes are only true after the pipe closes.
+    complete: bool,
 }
 
 impl Background {
@@ -239,8 +242,7 @@ impl Background {
         // in its pipe, and a reader that is told "ended cleanly" while the last lines are missing
         // believes it has seen all of the output -- which is worse than being told the truth a moment
         // later. `complete` is the second condition for exactly this reason.
-        let ended = state.ended.clone().filter(|_| state.complete);
-        Snapshot { lines, total: state.total, first: state.first, ended, cursor }
+        Snapshot { lines, total: state.total, first: state.first, ended: state.ended.clone(), cursor, complete: state.complete }
     }
 
     fn end(&self) -> Option<Ended> {
@@ -263,7 +265,14 @@ impl Background {
             let nothing = match (running, snapshot.total) {
                 (true, 0) => "(no output yet)".to_owned(),
                 (true, _) => "(no new output)".to_owned(),
-                (false, 0) => "(the command printed nothing)".to_owned(),
+                (false, 0) if snapshot.complete => "(the command printed nothing)".to_owned(),
+                (false, 0) => "(no output read yet; the command ended a moment ago and its output is still arriving)".to_owned(),
+                // Only once the pipe has closed may an answer promise that what was read is all there
+                // was. A stopped command can leave a child holding the pipe for seconds, and a reader
+                // told "everything has been read" does not ask again.
+                (false, total) if !snapshot.complete => {
+                    format!("(nothing after line {total} so far; the command ended and the last of its output is still being read. Ask again in a moment.)")
+                }
                 (false, total) => format!("(nothing after line {total}: everything it printed has been read. Ask with offset 1 to read it again.)"),
             };
             out.push_str(&nothing);
@@ -271,7 +280,10 @@ impl Background {
         }
         let last = snapshot.lines.last().map(|(number, _)| *number);
         let state = match &snapshot.ended {
-            Some(ended) => ended.words(),
+            Some(ended) if snapshot.complete => ended.words(),
+            // The command is gone and is said to be gone; what is qualified is whether the answer has
+            // all of it. Hiding the ending instead makes a stopped command look still running.
+            Some(ended) => format!("{}; the last of its output is still being read", ended.words().trim_end_matches('.')),
             None => format!("running for {}", seconds(self.started.elapsed().as_secs_f64())),
         };
         let mut notes = vec![format!("{}: {state}.", self.describe())];
@@ -1133,12 +1145,18 @@ mod tests {
             stop: CancellationToken::new(),
         };
 
-        // Ended, but the pipe is still open, so nothing may be claimed about how it ended.
+        // Ended, but the pipe is still open. The command is *not* said to be running -- it is gone,
+        // and a person who just stopped it has to be told so -- but no answer may claim to hold the
+        // whole of its output either.
         let snapshot = background.snapshot(None, MAX_LIMIT_LINES).await;
-        assert!(snapshot.ended.is_none(), "the end is held back until the output is complete");
-        assert!(background.text(&snapshot, true).contains("running for"), "the answer says the command is still going: {:?}", background.text(&snapshot, true));
+        assert!(snapshot.ended.is_some(), "the ending is known, because the process is gone");
+        assert!(!snapshot.complete, "the output is not all in yet");
+        let text = background.text(&snapshot, false);
+        assert!(text.contains("still being read"), "the answer says so instead of being quietly short: {text}");
+        assert!(!text.contains("everything it printed has been read"), "no promise of completeness while a pipe is open: {text}");
+        assert!(!text.contains("running for"), "a command that has ended is not reported as running: {text}");
 
-        // The drain lands: now the ending may be said.
+        // The drain lands: now the whole output may be claimed.
         {
             let mut state = background.state.lock().await;
             state.push(Stream::Out, b"late\n").await;
@@ -1146,9 +1164,10 @@ mod tests {
         }
         background.drained.notify_waiters();
         let snapshot = background.snapshot(None, MAX_LIMIT_LINES).await;
-        assert_eq!(snapshot.ended.as_ref().map(|ended| ended.code), Some(Some(0)), "the end is reported once everything has been read");
-        assert!(background.text(&snapshot, false).contains("ended cleanly"), "{:?}", background.text(&snapshot, false));
-        // Both lines are in what it read, so the model is never told "all of it" about half of it.
+        assert_eq!(snapshot.ended.as_ref().map(|ended| ended.code), Some(Some(0)));
+        let text = background.text(&snapshot, false);
+        assert!(text.contains("ended cleanly"), "{text}");
+        assert!(!text.contains("still being read"), "the qualification goes with the incompleteness: {text}");
         assert_eq!(snapshot.total, 2);
     }
 
