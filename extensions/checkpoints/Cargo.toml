@@ -1,0 +1,24 @@
+[package]
+name = "tau-ext-checkpoints"
+description = "Tau extension: a snapshot of every file `write` and `edit` changes, and `/undo` to put it back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "sync"] }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+tau-agent = { path = "../../crates/tau-agent" }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
