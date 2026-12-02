@@ -569,6 +569,58 @@ fn find_files(env: &ToolEnv, args: &FindArgs, cancel: &CancellationToken) -> Res
     Ok(outcome)
 }
 
+/// How `search` and `find_files` are drawn in the transcript.
+///
+/// `content` is unused today and kept because the two tools differ only in what they return; when
+/// they diverge, this is the flag that says which is which.
+struct SearchRenderer {
+    #[allow(dead_code)]
+    content: bool,
+}
+
+impl ToolRenderer for SearchRenderer {
+    /// The call line, with the pattern quoted and the limits that will actually bite. Tau's own line
+    /// shows the pattern; this adds what the pattern was restricted to, because "found 40" reads
+    /// differently once you know it only looked at `*.rs`.
+    fn render_call(&self, call: &ToolCallView) -> Option<String> {
+        let text = |key: &str| call.arguments.get(key).and_then(Value::as_str);
+        let pattern = text("pattern")?;
+        let mut line = format!("{} {pattern:?}", call.name);
+        if let Some(scope) = text("path").filter(|scope| *scope != ".") {
+            line.push_str(&format!(" in {scope}"));
+        }
+        if let Some(glob) = text("glob") {
+            line.push_str(&format!(" · {glob}"));
+        }
+        if call.arguments.get("ignoreCase").and_then(Value::as_bool).unwrap_or(false) {
+            line.push_str(" · case-insensitive");
+        }
+        if let Some(limit) = call.arguments.get("limit").and_then(Value::as_u64) {
+            line.push_str(&format!(" · up to {limit}"));
+        }
+        Some(line)
+    }
+
+    /// The result, as one line of what came back. The whole of it is still what the model was sent;
+    /// this is the person's copy, and opening the fold gives them the raw lines back.
+    fn render_result(&self, result: &ToolResultView) -> Option<String> {
+        if result.expanded {
+            return None;
+        }
+        if result.is_error {
+            // A failure is short and every word of it matters. Folding it into a summary would hide
+            // the reason.
+            return Some(result.text.trim().to_owned());
+        }
+        // The count sentence, which this same file writes a few lines below: it is the one line of
+        // the answer that ends "searched)." Everything after it is a note about what was not
+        // searched, and everything before is a match. Taking the tool's own words means the line
+        // cannot disagree with the result, which a summary counted here could.
+        let counted = result.text.lines().find(|line| line.trim_end().ends_with("searched)."))?.trim();
+        Some(format!("{counted} (Ctrl+O shows the matches)"))
+    }
+}
+
 /// The extension.
 struct SearchExtension;
 
@@ -578,6 +630,13 @@ impl Extension for SearchExtension {
     }
 
     fn register(&self, api: &mut ExtensionApi<'_>) {
+        // This extension draws its own two tools. It is the one that knows what a search answer
+        // looks like, and a transcript that shows `path:line: text` for two hundred matches says
+        // the same thing twice: once to the model, who needs it, and once to the person, who wants
+        // to know what was asked and how much came back.
+        api.register_tool_renderer("search", SearchRenderer { content: false });
+        api.register_tool_renderer("find_files", SearchRenderer { content: false });
+
         // Tools are registered before the session runs, and each one keeps what it needs. The
         // working directory of a session does not change, so one ToolEnv serves all three.
         let env = ToolEnv::new(api.cwd());
@@ -1038,6 +1097,67 @@ mod tests {
         assert!(text.contains("note.txt:1: the answer is 42"), "{text}");
         // No answer was taken from the script: the model was never asked.
         assert_eq!(scripted.provider.requests().len(), 0);
+        Ok(())
+    }
+
+    fn view<'a>(name: &'a str, text: &'a str, is_error: bool, expanded: bool) -> ToolResultView<'a> {
+        ToolResultView { name, text, is_error, expanded }
+    }
+
+    fn call_view<'a>(arguments: &'a Value, cwd: &'a std::path::Path) -> ToolCallView<'a> {
+        ToolCallView { name: "search", arguments: arguments.as_object().unwrap(), title: "search needle", cwd }
+    }
+
+    #[test]
+    fn the_call_line_carries_what_the_pattern_was_restricted_to() {
+        let cwd = std::path::Path::new("/work");
+        let arguments = serde_json::json!({"pattern": "needle", "glob": "*.rs", "ignoreCase": true, "limit": 20});
+        let drawn = SearchRenderer { content: false }.render_call(&call_view(&arguments, cwd)).unwrap();
+        assert_eq!(drawn, r#"search "needle" · *.rs · case-insensitive · up to 20"#, "{drawn}");
+
+        // A search of one named directory says which; `.` is the whole project and says nothing.
+        let scoped = serde_json::json!({"pattern": "needle", "path": "docs"});
+        assert_eq!(SearchRenderer { content: false }.render_call(&call_view(&scoped, cwd)).unwrap(), r#"search "needle" in docs"#);
+        let whole = serde_json::json!({"pattern": "needle", "path": "."});
+        assert_eq!(SearchRenderer { content: false }.render_call(&call_view(&whole, cwd)).unwrap(), r#"search "needle""#);
+    }
+
+    #[test]
+    fn a_collapsed_search_result_says_how_much_came_back() {
+        // The count sentence of a real answer, with the notes that follow it in the tool's own text.
+        let text = "src/a.rs:10: needle here\nsrc/b.rs:3: a needle\n\n2 matches in 2 files (of 4 searched).\nNot searched: 1 binary file.";
+        let drawn = SearchRenderer { content: false }.render_result(&view("search", text, false, false)).unwrap();
+        assert_eq!(drawn, "2 matches in 2 files (of 4 searched). (Ctrl+O shows the matches)", "{drawn}");
+        // Taking the *last* line would have shown the note about binaries instead, which is a
+        // different question.
+        assert!(!drawn.contains("binary"), "the summary took a note for the count: {drawn}");
+    }
+
+    #[test]
+    fn an_opened_fold_shows_the_matches_the_tool_returned() {
+        // Returning None is how an extension says "draw it the plain way", and Ctrl+O is where the
+        // person asks for exactly that. A renderer that answered here would make the fold show the
+        // summary twice.
+        let text = "src/a.rs:10: needle here\n\n1 match in 1 file (of 4 searched).";
+        assert!(SearchRenderer { content: false }.render_result(&view("search", text, false, true)).is_none());
+    }
+
+    #[test]
+    fn a_failure_is_shown_as_it_was_said() {
+        let text = "the pattern is not a valid regular expression";
+        let drawn = SearchRenderer { content: false }.render_result(&view("search", text, true, false)).unwrap();
+        assert_eq!(drawn, text, "a folded error would hide the reason");
+    }
+
+    #[tokio::test]
+    async fn the_renderer_is_registered_for_both_search_tools() -> Result<(), Box<dyn std::error::Error>> {
+        // A renderer nobody registered draws nothing, and `find_files` is the same problem with
+        // different text: both names have to be listed. Asserted through a session that loaded the
+        // extension, because registration is the session's job, not this crate's.
+        let scripted = ScriptedSession::open(vec![FakeTurn::text("ok")], vec![extension()]).await?;
+        let drawn = format!("{:?}", scripted.session.draw_opinions());
+        assert!(drawn.contains("search"), "the session knows no renderer for search: {drawn}");
+        assert!(drawn.contains("find_files"), "the session knows no renderer for find_files: {drawn}");
         Ok(())
     }
 }

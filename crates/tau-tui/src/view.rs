@@ -9,7 +9,7 @@ use tau_coding::stats::{format_cost, format_tokens};
 
 use crate::app::{App, Modal, resources};
 use crate::theme::Theme;
-use crate::transcript::RenderContext;
+use crate::transcript::{RenderContext, Renderers};
 use crate::wrap::{truncate, truncate_start, width_of, wrap_exact};
 
 const MAX_EDITOR_ROWS: usize = 8;
@@ -35,7 +35,14 @@ fn welcome(theme: &Theme) -> Vec<Line<'static>> {
 
 fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     let text_area = Rect { width: area.width.saturating_sub(1), ..area };
-    let ctx = RenderContext { width: usize::from(text_area.width), theme: &app.theme, show_thinking: app.show_thinking, expanded: app.expanded };
+    let renderers = app.session.as_ref().map(|session| Renderers::for_session(session, app.expanded)).unwrap_or_default();
+    let ctx = RenderContext {
+        width: usize::from(text_area.width),
+        theme: &app.theme,
+        show_thinking: app.show_thinking,
+        expanded: app.expanded,
+        renderers: &renderers,
+    };
     let total = app.transcript.layout(&ctx);
     let viewport = usize::from(area.height);
     // New lines while scrolled up push the view down, so what is being read stays put.
