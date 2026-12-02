@@ -1404,3 +1404,71 @@ The lesson for the test is the one this repository already has written down: a W
 assertion written on a macOS machine proves nothing until it runs on Windows. Here the *test*
 was also wrong -- it asserted Git's spelling, which is neither spelling Tau uses -- and it had
 been passing on macOS only because the two agree when there is no `C:` and no verbatim prefix.
+
+### 37. A pin that held everywhere except where it mattered
+
+`hands-off` failed five of its Windows tests, and the message was the whole diagnosis:
+
+```
+a pinned file was written over:
+[("Successfully wrote to C:\\...\\project\\db/migrations/0017.sql.", false)]
+```
+
+The pin was built with `canonical(&simplify(&joined))`. The write target was built with
+`simplify(&resolve(...))`. Both sides folded `.` and `..`, and only one of them canonicalized --
+and on Windows `canonicalize` answers with a **verbatim** path, `\\?\C:\work\db\x.sql`, whose
+`\\?\` is a different path component from `C:`. So `covers(pin, target)` was false for every
+pin, on Windows only, and the guard did nothing at all.
+
+That is the worst shape a platform bug can have. It is not a crash and not a wrong message: it
+is a security-flavoured check that passes its own tests on the machine it was written on and
+silently declines to protect the machine it ships to. Five tests failed there and none failed
+here, and the extension had been merged with all of them green.
+
+The fix is structural rather than another call in the right place: **one function, `shape()`,
+and both sides go through it.**
+
+```rust
+fn shape(path: &Path) -> PathBuf {
+    tau_coding::fsutil::plain_path(&canonical(&simplify(path)))
+}
+```
+
+`covers` shapes the target itself, so a caller cannot shape one side and forget the other --
+which was the bug. `plain_path` takes the verbatim prefix off, which is the spelling Tau
+compares paths in everywhere else, including the trust store and the git-root fix.
+
+Checked the sibling that does the same kind of comparison: `seen-before-write` canonicalizes
+*both* sides, so verbatim meets verbatim and it is fine. The bug needed exactly one asymmetry.
+
+What I should have done when writing it: the reason `simplify` exists is "the two spellings must
+not differ", and I put that function on one side of the comparison. A normalisation applied
+to one side is not a normalisation. `#[cfg(windows)]` assertions in the test name the verbatim
+form explicitly, so the rule is stated on both machines even though only one can execute it.
+
+**The Windows assertion in this entry was itself broken, by the way it was written.** It
+failed on the runner with
+
+```
+left:  "C:work\\project\\db\\migrations\u{1}7.sql"
+right: "C:\\work\\project\\db\\migrations\u{1}7.sql"
+```
+
+Not a bug in `shape` -- the integration suite passed on Windows, which is the proof the fix
+holds. A bug in how I generated the file: the Rust source was written by a Python script, in a
+**non-raw** string, and Python had already eaten `\\?\` down to `\?\` and turned `\0017.sql`
+into octal escape `\001` plus `7.sql`. The compiler faithfully tested a path containing control
+character U+0001.
+
+Two rules came out of it. Patch source files from raw strings (`r"..."`) or from a heredoc with
+no interpolation, and **look at the written bytes** (`sed -n | cat -v`) before believing a
+generated literal. The audit since then is one command:
+
+```
+git grep -l -P "[\x00-\x08\x0b-\x1f]" -- '*.rs' '*.md' '*.toml'
+```
+
+which found nothing else, so this was the only file corrupted that way. The fixture name is
+`readme.sql` now: a path segment that begins with a digit after a backslash is exactly the
+shape that gets swallowed, and there is no reason to leave that trap in a test that only runs
+on one of three platforms.
