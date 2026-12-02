@@ -556,8 +556,11 @@ async fn a_dropped_file_is_pasted_as_its_path_and_the_footer_names_the_branch() 
 
     let file = ui.cwd.join("my shot.png").display().to_string();
     ui.type_text("look at");
-    // The terminal types the path of a dropped file, with its spaces escaped.
-    ui.app.on_terminal_event(Event::Paste(file.replace(' ', "\\ ")));
+    // What a terminal types for a dropped file differs by platform, and the program has to take
+    // both: a POSIX shell escapes the space with a backslash, and Windows sends the path as it is,
+    // spaces and all. What is decided here is which words name files that exist.
+    let pasted = if cfg!(windows) { file.clone() } else { file.replace(' ', "\\ ") };
+    ui.app.on_terminal_event(Event::Paste(pasted));
     assert_eq!(ui.app.editor_text(), format!("look at \"{file}\" "));
     // Any other paste goes in as it is.
     ui.app.on_terminal_event(Event::Paste("and tell me\nwhat it shows".to_owned()));
