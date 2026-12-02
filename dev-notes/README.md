@@ -302,6 +302,36 @@ It needs one thing the extension API did not have: which session it is part of, 
 sessions in one directory do not share one set of files. `ExtensionSession::session_id()` is
 that, and it is in the guide's table of what an extension can reach.
 
+### 14. Background commands
+
+`bash` waits. That is right for a build and wrong for a dev server: the command does not finish,
+so the tool call does not, so the run sits there until the model interrupts it -- which kills the
+server it wanted to keep. [extensions/background](../extensions/background/src/lib.rs) adds
+`bg_start`, `bg_output`, `bg_wait`, `bg_stop` and `bg_list`: a command that outlives the question,
+read by line number, stopped by id.
+
+It needed a change in the core, and only because the alternative was copying policy. Commands are
+started through `tau_coding::tools::bash::start_command`, which is what `bash` itself uses: the
+same shell, the same non-interactive environment (no terminal, no pager, no credential prompt
+drawing over the interface -- see issue #1), the working directory and `shell_command_prefix`, a
+process group of its own, and a guard that kills the group instead of only the shell. A tool that
+built a `Command` of its own would get some of that wrong, quietly. The `bash` tool now starts its
+command through the same function; its eleven tests did not change.
+
+Two things the tests insist on:
+
+- **`bg_stop` stops what the command started.** One test starts `sleep 0.4 && touch late.txt &`
+  with `sleep 30` in the foreground, stops it, and then lets the time pass: no file may arrive.
+  Killing the child alone leaves that grandchild to write it. The test was checked against a
+  build that used `start_kill` instead of the group kill, and fails there.
+- **A command is stopped when the session closes**, because an extension that leaves a server
+  running after its session is gone has leaked a process into the user's machine. Between turns it
+  is left alone; that is what it is for.
+
+An answer distinguishes four kinds of quiet: no output yet, no new output, a command that printed
+nothing, and a command whose every line has already been read. They are different facts, and the
+model draws a different conclusion from each.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

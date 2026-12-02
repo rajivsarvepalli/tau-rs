@@ -2396,6 +2396,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-background"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tau-ai",
+ "tau-coding",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "tau-ext-browser"
 version = "0.5.0"
 dependencies = [

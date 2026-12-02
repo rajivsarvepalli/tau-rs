@@ -237,7 +237,8 @@ fixed route settings.
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
   [the guide](guides/extensions.md) shows how. The Python version's six examples are all here,
-  and so are four this version has that it does not: browser, memory, search, and checkpoints.
+  and so are five this version has that it does not: browser, memory, search, checkpoints, and
+  background.
   `/undo`, which puts a file back the way it was before the model changed it, is not in the
   Python version in any form.
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
