@@ -421,6 +421,35 @@ fails and the claim in these files goes out of date loudly instead of quietly. A
 is real rather than rhetorical: that one panic, on that one platform, can leave a terminal in the
 alternate screen, which is listed under "Platforms" in the differences rather than left for a user to
 find.
+### 12. A search tool
+
+The four built-in tools can read a file, write one, edit one and run a command. They cannot
+answer "where is this name?", which is the first thing one wants in a codebase one has not
+seen. `bash` with `grep` was the only way, and it depends on what the machine happens to have:
+this repository's own machine has no `rg` installed.
+
+[extensions/search](../extensions/search/src/lib.rs) is the answer, and it stays an extension:
+the four tools are what this version shares with the Python one, and a fifth would be a change
+to what the model is told about every project. Two tools and a command:
+
+- `search` -- a regular expression over the text of the project, `path:line: text`, with
+  `mode` for names-only or counts, `glob` to narrow the walk, and context lines. It skips what
+  `.gitignore` skips (whether or not the directory is a git repository, because a `.gitignore`
+  says what a directory does not want looked at), never walks into `.git`, does not open a file
+  over 8 MB, counts a binary file instead of printing it, and stops at 200 matches while saying
+  that it did.
+- `find_files` -- the same walk by name: a glob when the pattern has glob characters, a part of
+  a name when it does not.
+- `/search` -- the same answer for the person at the keyboard, with no request to the model.
+
+The walk is sorted before any file is opened, so the same question gives the same answer twice;
+a model that sees two different first matches for one pattern learns nothing from either. The
+work runs on a thread of its own, as the costly parts of `read` do. A cancelled search returns
+what it had found and says it was interrupted.
+
+It brings in `ignore` (which the interface already uses for `@` completion) and `regex`, and it
+is tested against this repository itself: a search for `fn kind\(&self\)` over `*.rs` finds the
+two files that have it and no path under `.git` or `target`.
 
 ## Decisions worth knowing
 
