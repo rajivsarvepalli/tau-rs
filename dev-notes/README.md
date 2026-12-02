@@ -637,3 +637,37 @@ TAU_PYTHON_SOURCE=/path/to/tau cargo test -p tau-coding --lib -- --ignored the_f
 The first three are clean. The code is written wide (one thought on one line where it
 fits), and `rustfmt.toml` says so, so that `cargo fmt` keeps that style instead of
 rewrapping it.
+
+### 17. `bg_wait` answered before the output had arrived
+
+CI went red on all three platforms at once on a test that had passed on my machine every
+time: `no_line_is_given_twice_across_reads_of_one_command` said a five-line command had
+printed three. That is not a flake, that is a race, and the shape of it — same failure,
+every system, only under CI load — is the tell.
+
+`supervise` notified `finished` the moment the process exited, and only awaited the two
+pipe readers *after* that. A process ending and its last write arriving are two different
+moments; on a fast machine they are close enough that nobody notices, and on a loaded one
+they are not. `bg_wait` woke, took its snapshot, and reported "ended cleanly" over a log
+missing its tail. Worse than slow: the reader was told it had seen everything, and it had
+not.
+
+There are now two signals, because there are two facts. `finished` means the process is
+gone, which is what decides whether a command is still running — and it has to stay that
+way, because a grandchild that inherited the pipes can hold a reader open for minutes and
+a command that exited must not go on being reported alive because of it. `drained` means
+the last of the output has been read, and that is what decides whether an *ending* may be
+reported. `Snapshot::ended` is `None` until `complete` is set, so no answer can claim how
+a command finished while a line of it is still in flight.
+
+The lesson I want kept is about the test, not the code. My first attempt at covering this
+was an end-to-end test with a `sleep 0.3` in a backgrounded subshell, written to lose the
+race on purpose. It passed — and it passed with the fix removed as well. A test that only
+fails on a busy machine is not a test of the ordering, it is a bet on the scheduler, and it
+is how a bug like this gets merged in the first place. The version that works builds the
+state directly — ended, not yet drained — and asserts what an answer made from it says.
+It runs in no time at all, fails without the fix, and passes with it on any machine.
+
+The end-to-end one stayed, renamed to what it actually proves: that output from a child
+which outlived its shell is not lost, and that the command is still reported as ended
+rather than kept alive by a pipe nobody will close.
