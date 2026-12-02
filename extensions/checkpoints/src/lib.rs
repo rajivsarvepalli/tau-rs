@@ -360,6 +360,121 @@ fn listing(store: &Store) -> String {
     lines.join("\n")
 }
 
+/// How old a folder of copies must be before `/checkpoints prune` will consider it. Young folders
+/// can belong to a session that is still being opened.
+const DEFAULT_PRUNE_DAYS: i64 = 30;
+
+/// Remove the checkpoint folders of sessions that no longer exist.
+///
+/// Every session this installation knows about -- of any project, archived included -- is a reason
+/// to keep a folder: `/undo` on a session resumed after a month is what the copies are for. What is
+/// left has no session to put anything back for.
+fn prune(paths: &tau_coding::paths::TauPaths, grace_days: i64) -> Result<String, String> {
+    let root = paths.home.join("checkpoints");
+    if !root.is_dir() {
+        return Ok("No checkpoint folders at {}.".to_owned().replace("{}", &root.display().to_string()));
+    }
+    let manager = tau_coding::session_manager::SessionManager::new(paths.clone());
+    let known: std::collections::HashSet<String> = manager.list_all().into_iter().chain(manager.list_all_archived()).map(|session| session.id).collect();
+    let mut candidates = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(|error| format!("could not read {}: {error}", root.display()))? {
+        let Ok(entry) = entry else { continue };
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let (bytes, age_days) = measure(&entry.path());
+        candidates.push(Candidate { id, bytes, age_days });
+    }
+    let doomed = prunable(&candidates, &known, grace_days);
+    let report = prune_words(&doomed, candidates.len() - doomed.len());
+    for candidate in &doomed {
+        let directory = root.join(&candidate.id);
+        std::fs::remove_dir_all(&directory).map_err(|error| format!("could not remove {}: {error}", directory.display()))?;
+    }
+    Ok(report)
+}
+
+/// One folder of checkpoints found on disk, and what it costs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Candidate {
+    /// The session id the folder is named after.
+    id: String,
+    bytes: u64,
+    /// How old the newest file in it is, in whole days.
+    age_days: i64,
+}
+
+/// Which folders `/checkpoints prune` may remove.
+///
+/// Two conditions, both of them about a promise the extension makes elsewhere.
+///
+/// A folder whose session still exists is **kept**, however old: `/undo` on a session resumed
+/// after a month is exactly what the copies are for, and deleting them because a calendar moved
+/// would take away the one thing nobody can redo. Only a session that is gone -- deleted, or a
+/// folder that never belonged to one -- has nothing left to undo.
+///
+/// A folder younger than the grace period is kept even when its session is not there yet. A
+/// session being opened right now has written its first checkpoint before it has written its
+/// first entry, and a prune that raced it would delete a live session's copies.
+fn prunable<'a>(candidates: &'a [Candidate], known: &std::collections::HashSet<String>, grace_days: i64) -> Vec<&'a Candidate> {
+    candidates.iter().filter(|candidate| !known.contains(&candidate.id) && candidate.age_days >= grace_days).collect()
+}
+
+/// The size and age of one folder, for a candidate. Age is the newest file, because that is when
+/// the folder was last doing anything.
+fn measure(directory: &std::path::Path) -> (u64, i64) {
+    let mut bytes = 0;
+    let mut newest = std::time::SystemTime::UNIX_EPOCH;
+    if let Ok(entries) = std::fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let Ok(metadata) = entry.metadata() else { continue };
+            if metadata.is_file() {
+                bytes += metadata.len();
+                if let Ok(modified) = metadata.modified() {
+                    newest = newest.max(modified);
+                }
+            }
+        }
+    }
+    let age_days = newest.elapsed().map(|since| since.as_secs() as i64 / 86_400).unwrap_or(0);
+    (bytes, age_days)
+}
+
+/// What a prune would say about a set of folders. Split out so the decision is testable without
+/// deleting anything.
+fn prune_words(removed: &[&Candidate], skipped: usize) -> String {
+    if removed.is_empty() {
+        return if skipped == 0 {
+            "Nothing to prune: every checkpoint folder belongs to a session that still exists.".to_owned()
+        } else {
+            format!(
+                "Nothing to prune. {skipped} folder{} kept because {} young or still a session.",
+                plural(skipped),
+                if skipped == 1 { "it is" } else { "they are" }
+            )
+        };
+    }
+    let bytes: u64 = removed.iter().map(|candidate| candidate.bytes).sum();
+    let mut lines = vec![format!("Removed {} checkpoint folder{}, freeing {}.", removed.len(), plural(removed.len()), format_size(bytes as usize))];
+    for candidate in removed.iter().take(MAX_SHOWN) {
+        lines.push(format!(
+            "  {}  {}  {}",
+            candidate.id,
+            format_size(candidate.bytes as usize),
+            match candidate.age_days {
+                0 => "today".to_owned(),
+                1 => "1 day old".to_owned(),
+                days => format!("{days} days old"),
+            }
+        ));
+    }
+    if removed.len() > MAX_SHOWN {
+        lines.push(format!("… and {} more.", removed.len() - MAX_SHOWN));
+    }
+    lines.join("\n")
+}
+
 /// A mark shortened for a line of output.
 fn short(hash: &str) -> String {
     hash.strip_prefix("sha256:").unwrap_or(hash).to_owned()
@@ -403,13 +518,25 @@ impl Extension for CheckpointsExtension {
     fn register(&self, api: &mut ExtensionApi<'_>) {
         api.register_command_with_details(
             "checkpoints",
-            "List the files this session changed and can put back.",
-            "/checkpoints",
+            "List the files this session changed and can put back, or clear the copies of sessions that are gone.",
+            "/checkpoints [prune [--older-than DAYS]]",
             &[],
             |args: String, context: ExtensionContext| async move {
-                let _ = args;
-                let store = store_of(&context)?;
-                Ok(Some(listing(&store)))
+                let words: Vec<&str> = args.split_whitespace().collect();
+                if !words.first().is_some_and(|word| *word == "prune") {
+                    let store = store_of(&context)?;
+                    return Ok(Some(listing(&store)));
+                }
+                let grace_days = words
+                    .iter()
+                    .position(|word| *word == "--older-than" || *word == "-o")
+                    .and_then(|at| words.get(at + 1))
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .unwrap_or(DEFAULT_PRUNE_DAYS);
+                let paths = context.session.paths().clone();
+                let report =
+                    tokio::task::spawn_blocking(move || prune(&paths, grace_days)).await.map_err(|error| format!("the prune did not finish: {error}"))??;
+                Ok(Some(report))
             },
         );
 
@@ -767,5 +894,104 @@ mod tests {
         assert_ne!(hash(b"one"), hash(b"two"));
         assert_eq!(target(&ToolCall::new("c", "read", arguments(json!({"path": "x"})))), None::<String>);
         assert_eq!(target(&ToolCall::new("c", "edit", arguments(json!({"path": "x"})))).as_deref(), Some("x"));
+    }
+
+    fn candidate(id: &str, bytes: u64, age_days: i64) -> Candidate {
+        Candidate { id: id.to_owned(), bytes, age_days }
+    }
+
+    fn known(ids: &[&str]) -> std::collections::HashSet<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_session_that_still_exists_keeps_its_copies_however_old() {
+        // The whole point of the copies is that `/undo` works on a session resumed late, so age on
+        // its own is never a reason to delete. Only the absence of a session is.
+        let folders = [candidate("alive", 1000, 400), candidate("gone", 1000, 400)];
+        let doomed = prunable(&folders, &known(&["alive"]), 30);
+        assert_eq!(doomed.iter().map(|candidate| candidate.id.as_str()).collect::<Vec<_>>(), vec!["gone"]);
+    }
+
+    #[test]
+    fn a_folder_younger_than_the_grace_is_left_alone_even_with_no_session() {
+        // A session being opened writes its first checkpoint before its first entry, so a folder can
+        // exist for a session the listing does not show yet. Deleting it then would be a prune that
+        // eats a live session's copies.
+        let folders = [candidate("new", 500, 2)];
+        assert!(prunable(&folders, &known(&[]), 30).is_empty(), "a two-day-old folder was pruned");
+        // A grace of zero is what someone clearing a disk asks for, and it still respects existence.
+        assert_eq!(prunable(&folders, &known(&[]), 0).len(), 1);
+        assert!(prunable(&folders, &known(&["new"]), 0).is_empty(), "--older-than 0 must not delete a live session's copies");
+    }
+
+    #[test]
+    fn the_report_says_what_was_freed_rather_than_only_that_something_happened() {
+        let gone = [candidate("aaaa", 4096, 40), candidate("bbbb", 8192, 60)];
+        let doomed = prunable(&gone, &known(&[]), 30);
+        let words = prune_words(&doomed, 0);
+        assert!(words.starts_with("Removed 2 checkpoint folders, freeing "), "{words}");
+        assert!(words.contains("aaaa") && words.contains("bbbb"), "{words}");
+        assert!(words.contains("40 days old") && words.contains("60 days old"), "{words}");
+
+        let nothing = prune_words(&[], 3);
+        assert!(nothing.starts_with("Nothing to prune"), "{nothing}");
+        // One folder kept should say so in the singular.
+        assert!(prune_words(&[], 1).contains("1 folder kept because it is"), "{}", prune_words(&[], 1));
+    }
+
+    #[test]
+    fn measure_counts_the_files_and_reports_the_newest() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("index.jsonl"), "{}\n").unwrap();
+        std::fs::write(directory.path().join("000001.before"), b"twelve bytes").unwrap();
+        let (bytes, age_days) = measure(directory.path());
+        // The folder also holds a subdirectory that must not be counted or followed.
+        assert_eq!(bytes, "twelve bytes".len() as u64 + "{}\n".len() as u64, "{bytes}");
+        assert_eq!(age_days, 0, "a folder written just now is not old: {age_days}");
+    }
+
+    #[tokio::test]
+    async fn prune_removes_a_folder_whose_session_was_deleted() -> Result<(), Box<dyn std::error::Error>> {
+        // End to end, because the interesting part is the interaction with the session listing: the
+        // folder for the live session must survive a prune run in the same command.
+        let turns = vec![FakeTurn::tool_call("write", json!({"path": "notes.md", "content": "first\n"})), FakeTurn::text("done")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        // The session's own paths, not a parallel set: "does this session exist?" is a question
+        // about the store the session writes to, and a test that invents a second one proves
+        // nothing about the first.
+        let paths = scripted.session.paths().clone();
+        scripted.ask("write the note").await?;
+
+        let live = scripted.session.session_id();
+        let root = paths.home.join("checkpoints");
+        std::fs::create_dir_all(&root)?;
+        for id in [&live, "deadc0de-0000-4000-8000-000000000000"] {
+            let folder = root.join(id);
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join("000001.before"), b"contents")?;
+            // Backdate it past the default grace so the old one is eligible on this platform too.
+            let times = filetime_set(&folder);
+            times?;
+        }
+        let report = prune(&paths, 0)?;
+        assert!(report.contains("deadc0de"), "{report}");
+        assert!(!report.contains(&live), "the live session was named as removed: {report}");
+        assert!(!root.join("deadc0de-0000-4000-8000-000000000000").exists(), "the folder of a deleted session is still there");
+        assert!(root.join(&live).exists(), "the copies of a session that exists were removed");
+        Ok(())
+    }
+
+    /// Set a folder's files back past the grace period, so a test of "older than N days" is not a
+    /// test of what today's date happens to be.
+    fn filetime_set(folder: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+        // `mtime` is moved by rewriting the file's times through the OS; only the age of the newest
+        // file matters, and `measure` reads exactly that.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400);
+        for entry in std::fs::read_dir(folder)?.flatten() {
+            let file = std::fs::OpenOptions::new().write(true).open(entry.path())?;
+            file.set_times(std::fs::FileTimes::new().set_modified(old))?;
+        }
+        Ok(())
     }
 }

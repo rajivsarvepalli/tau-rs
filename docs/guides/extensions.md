@@ -46,7 +46,8 @@ holds back shell commands that are hard to undo. The rest are named for what the
 - [search](../../extensions/search/src/lib.rs) finds text and file names across the project by its
   own ignore rules, and adds a `/search` command with them.
 - [checkpoints](../../extensions/checkpoints/src/lib.rs) copies a file aside before `write` or `edit`
-  changes it, and gives you `/undo`.
+  changes it, and gives you `/undo`. `/checkpoints prune` clears the folders of sessions that are
+  gone, and only those.
 - [background](../../extensions/background/src/lib.rs) starts a command that keeps running — a dev
   server, a watch-mode test run — and lets the model read it, wait for it, and stop it by its id.
 - [plan-mode](../../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit`

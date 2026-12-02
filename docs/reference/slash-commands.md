@@ -78,7 +78,8 @@ like the built-in ones. A command of an extension cannot take the name of a buil
 The [search](../guides/extensions.md) example, once installed, adds `/search <pattern> [path]`,
 which looks for plain text in the project and answers without a request to the model. The
 [checkpoints](../guides/extensions.md) example adds `/undo [--force] [count]` and
-`/checkpoints`, which put back what `write` and `edit` changed. The
+`/checkpoints [prune]`, which put back what `write` and `edit` changed and clear the copies
+of sessions that no longer exist. The
 [plan-mode](../guides/extensions.md) example adds `/plan [on|off]`, which holds `write` and `edit`
 back while the model works out what it would do. The
 [budget](../guides/extensions.md) example adds `/budget [$2.50 | 2m | off]`, which limits what a

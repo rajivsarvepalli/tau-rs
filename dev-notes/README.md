@@ -1708,3 +1708,41 @@ with `the unmatched name passed without a word: ""`.
 
 The general shape: when a gap cannot be closed as written, find the wish underneath it and close
 that, then say plainly in the gap list which half is still open.
+
+### 44. Checkpoints of a session that no longer exists
+
+`checkpoints` capped each session at fifty copies and deleted the snapshots that fell out of the
+index, which is the right shape. It never deleted a **folder**: one per session, under
+`~/.tau/checkpoints/<id>/`, kept forever. A long stretch of sessions -- this repository's own
+merge queue, for instance -- leaves hundreds of folders holding copies of files whose sessions have
+been deleted, and nothing reports it.
+
+`/checkpoints prune` removes them, on one rule and one grace.
+
+**The rule is existence, not age.** A folder whose session still exists is kept however old it
+is, because `/undo` on a session resumed after a month is exactly what the copies are for, and a
+calendar has never been a reason to take away the one thing nobody can redo. Only a session that
+is gone -- deleted, or a folder that never belonged to one -- has nothing left to put back. Age
+appears only as a grace period (`--older-than`, 30 days by default), and its reason is a race:
+**a session being opened writes its first checkpoint before it writes its first entry**, so a
+folder can exist for a session the listing does not show yet. Without the grace, a prune started
+beside a launching session would eat a live one's copies.
+
+`--older-than 0` is offered for someone clearing a disk, and it still will not touch a folder
+whose session exists. The test for that is the interesting one: it asserts both that zero prunes
+an old orphan *and* that zero does not prune a live session's folder.
+
+Two things worth keeping about how it was built.
+
+The decision is a pure function -- `prunable(candidates, known, grace_days)` -- and the file
+system walk is separate. That is what let me check the tests are real: replacing the filter with
+`|_| false` makes all three of them fail (`prune_removes_a_folder...`,
+`a_session_that_still_exists...`, `a_folder_younger...`), and restoring it makes them pass. A
+retention rule you can only test by creating and deleting things is a rule you have not
+formulated yet.
+
+My first version of the end-to-end test built its own `TauPaths` beside the scripted session's,
+created a "live" folder there, and passed -- while proving nothing, because the listing it
+consulted was an empty store and *both* folders were orphans. Using `scripted.session.paths()`
+made the assertion mean what it says. The bug was in the test's world, not its logic, and it is
+invisible unless the fixture is asked which store it is really reading.
