@@ -117,6 +117,7 @@ fn exists(path: &Path) -> bool {
     path.try_exists().unwrap()
 }
 
+#[test]
 fn a_session_is_found_by_what_was_said_in_it() {
     let sandbox = Sandbox::new();
     sandbox.tau(&["the limiter watches the rate closely"], &["-p", "fix the rate limiter please"], None);
