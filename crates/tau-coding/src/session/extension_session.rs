@@ -74,6 +74,12 @@ impl ExtensionSession {
         Ok(ExtensionEvents { events: self.inner.subscribe(), closing: self.inner.shared.close_requested.clone() })
     }
 
+    /// Which session this is. An extension that keeps files of its own files them under this,
+    /// so that two sessions in one directory do not share what each has saved.
+    pub fn session_id(&self) -> String {
+        self.inner.session_id()
+    }
+
     pub fn cwd(&self) -> &Path {
         self.inner.cwd()
     }

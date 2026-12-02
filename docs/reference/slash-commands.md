@@ -76,4 +76,6 @@ Not slash commands, but typed in the same place:
 Extensions can add commands. `/help` lists them under "From extensions", and they complete
 like the built-in ones. A command of an extension cannot take the name of a built-in command.
 The [search](../guides/extensions.md) example, once installed, adds `/search <pattern> [path]`,
-which looks for plain text in the project and answers without a request to the model.
+which looks for plain text in the project and answers without a request to the model. The
+[checkpoints](../guides/extensions.md) example adds `/undo [--force] [count]` and
+`/checkpoints`, which put back what `write` and `edit` changed.
