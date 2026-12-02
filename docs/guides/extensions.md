@@ -339,6 +339,12 @@ What it could not learn stays out of the prompt. A section saying "nothing chang
 not answer would be the worst possible way to be uncertain, so no section is added at all, and
 `/git` — which says the same thing in the same words the model was given — is where the reason goes.
 
+`/git diff` is the one place where that line between the two readers moves. The summary of a
+repository is names, and names go to the model; a *diff* is the contents of somebody's unfinished
+work, and it goes to the person's screen and nowhere near a provider. It is also the answer that
+cannot be capped by counting: a diff of a generated file is thousands of lines, so it is cut, and
+the cut says how much is missing and where to read the rest.
+
 ## Testing one
 
 `tau-coding` has a `testing` feature with a session whose model is a script you write.

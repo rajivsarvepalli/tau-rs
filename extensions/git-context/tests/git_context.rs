@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used)]
 //! The extension end to end: a session opened in a repository is told about it, and a session
 //! opened anywhere else is not.
 
@@ -78,6 +79,32 @@ async fn the_command_says_the_same_thing_the_model_was_told() {
         assert!(shown.contains(line), "the model was told {line:?} and the person was not:\n{told}\n----\n{shown}");
     }
     assert!(shown.contains("branch main"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_diff_shown_to_the_person_is_not_shown_to_the_model() {
+    let session = ScriptedSession::open(vec![FakeTurn::text("done")], vec![Arc::new(GitContext)]).await.unwrap();
+    git(&session.cwd, &["init", "-q", "-b", "main"]);
+    git(&session.cwd, &["config", "user.email", "tau@example.invalid"]);
+    git(&session.cwd, &["config", "user.name", "Tau"]);
+    std::fs::write(session.cwd.join("notes.md"), "one\n").unwrap();
+    git(&session.cwd, &["add", "-A"]);
+    git(&session.cwd, &["commit", "-qm", "Notes"]);
+    // The secret is the point of the test: a diff carries file contents, and contents are the line
+    // this extension will not cross into a prompt.
+    std::fs::write(session.cwd.join("notes.md"), "one\ntoken=sk-not-for-a-provider\n").unwrap();
+    session.session.reload().await.unwrap();
+
+    let shown = command(&session.session, "/git diff").await;
+    assert!(shown.contains("sk-not-for-a-provider"), "the person could not read their own change:\n{shown}");
+    assert!(!session.session.system_prompt().text.contains("sk-not-for-a-provider"), "a diff leaked into the prompt");
+
+    // And asking for the diff did not put it in the conversation either: the model sees the
+    // summary the section gives it, and the prompt of the next request is the same one.
+    session.ask("what is changed?").await.unwrap();
+    let sent = session.provider.requests();
+    let text = format!("{sent:?}");
+    assert!(!text.contains("sk-not-for-a-provider"), "the diff reached a model request:\n{text}");
 }
 
 /// Run Git in a directory, for the repositories these tests stand in.

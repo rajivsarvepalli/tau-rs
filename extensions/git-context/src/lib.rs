@@ -49,6 +49,8 @@ const GIT_LIMIT: Duration = Duration::from_millis(600);
 const LISTED: usize = 6;
 /// How many commit subjects are quoted.
 const COMMITS: usize = 5;
+/// How many lines of a diff are shown before the rest is left to `git diff`.
+const DIFF_LINES: usize = 400;
 /// What is read from one output stream at most. A summary of a repository is not worth a megabyte,
 /// and past this the answer would be misleading rather than merely long.
 const CAP: u64 = 1 << 20;
@@ -69,16 +71,21 @@ impl Extension for GitContext {
         let cwd = api.cwd().to_path_buf();
         api.register_command_with_details(
             "git",
-            "Say which repository this is: the branch, what is changed, what was committed last.",
-            "/git",
+            "Say which repository this is: the branch, what is changed, what was committed last. A path, or `diff`, shows the changes themselves.",
+            "/git [diff] [path\u{2026}]",
             &[],
-            move |_args: String, context: tau_coding::extensions::ExtensionContext| {
+            move |args: String, context: tau_coding::extensions::ExtensionContext| {
                 let cwd = context.session.cwd().to_path_buf();
+                let (asked, paths) = arguments(&args);
                 async move {
-                    // Off the async task: this waits on a child process, and a session can have other
-                    // work running while a person types `/git`.
-                    let answer =
-                        tokio::task::spawn_blocking(move || describe(&cwd)).await.map_err(|_| "the question about Git did not come back".to_owned())?;
+                    // Off the async task: this waits on a child process, and a session can have
+                    // other work running while a person types `/git`.
+                    let answer = tokio::task::spawn_blocking(move || match asked {
+                        Question::Status => describe(&cwd),
+                        Question::Diff => diff(&cwd, &paths),
+                    })
+                    .await
+                    .map_err(|_| "the question about Git did not come back".to_owned())?;
                     Ok(Some(answer))
                 }
             },
@@ -184,6 +191,76 @@ fn describe_with(git: &Git, cwd: &Path) -> String {
         Ok(None) => format!("{} is not inside a Git repository, as far as Git can tell.", cwd.display()),
         Err(problem) => problem,
     }
+}
+
+/// Which of the two things `/git` was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    /// The summary: branch, position, names of changed files.
+    Status,
+    /// The changes themselves, as `git diff` writes them.
+    Diff,
+}
+
+/// Read the word after `/git`, and what follows it.
+///
+/// The first word is the question unless it is a name, in which case it is the first path and the
+/// question is the diff: a person typing `/git README.md` means *what changed in that file*, and a
+/// command that answers "unknown word" to someone who typed what they meant is a command they will
+/// stop typing.
+fn arguments(text: &str) -> (Question, Vec<String>) {
+    let mut words = text.split_whitespace();
+    match words.next() {
+        Some("status") | None => (Question::Status, Vec::new()),
+        Some("diff") => (Question::Diff, words.map(str::to_owned).collect()),
+        Some(first) => (Question::Diff, std::iter::once(first.to_owned()).chain(words.map(str::to_owned)).collect()),
+    }
+}
+
+/// What `/git diff` prints: the change in the working tree, with the staged half first, because
+/// that is the half a commit would take.
+///
+/// This is the one answer of this extension that contains file *contents*, and it goes to the
+/// person's screen and nowhere near a model. The cap is not politeness: a diff of a lock file or a
+/// generated bundle is megabytes, and a wall of it tells nobody anything. Git is asked for the whole
+/// thing, then cut, and what is missing is said.
+fn diff(cwd: &Path, paths: &[String]) -> String {
+    let git = Git::default();
+    // One `--` for the paths, and none when there are none: `git diff --` with nothing after it is
+    // the whole tree, which is what was asked for.
+    let mut unstaged = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--find-renames"];
+    let mut staged = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--find-renames", "--cached"];
+    if !paths.is_empty() {
+        for list in [&mut unstaged, &mut staged] {
+            list.push("--");
+            list.extend(paths.iter().map(String::as_str));
+        }
+    }
+    let shown = |label: &str, arguments: Vec<&str>| match git.run(&arguments, cwd) {
+        Ok((Some(0), text, _)) if !text.trim().is_empty() => format!("{label}\n{}", cut(&text)),
+        Ok((Some(0), _, _)) => String::new(),
+        Ok((code, _, error)) => format!("{label}\nGit answered {code:?}: {}", error.trim()),
+        Err(problem) => problem,
+    };
+    let staged_text = shown("Staged:", staged);
+    let unstaged_text = shown("Not staged:", unstaged);
+    let answer = [staged_text, unstaged_text].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+    if answer.trim().is_empty() {
+        return match paths {
+            [] => "Nothing in this working tree differs from the last commit.".to_owned(),
+            _ => format!("Nothing here differs from the last commit: {}.", paths.join(", ")),
+        };
+    }
+    answer
+}
+
+/// The first lines of a long answer, with the rest named rather than printed.
+fn cut(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= DIFF_LINES {
+        return text.to_owned();
+    }
+    format!("{}\n\n[{} lines of this diff are not shown; `git diff` prints all of it]", lines[..DIFF_LINES].join("\n"), lines.len() - DIFF_LINES)
 }
 
 /// How to ask Git: the program to run, and how long to give it.
@@ -616,6 +693,64 @@ mod tests {
         // The person asking gets the same sentence, because there is nothing else useful to say.
         let shown = describe_with(&missing, root.path());
         assert!(shown.contains("Is Git installed"), "{shown}");
+    }
+
+    #[test]
+    fn a_word_that_is_not_a_question_is_taken_for_a_path() {
+        // `/git README.md` means that file. Answering "unknown word" to a person who typed what
+        // they meant is how a command stops being typed.
+        assert_eq!(arguments(""), (Question::Status, vec![]));
+        assert_eq!(arguments("diff"), (Question::Diff, vec![]));
+        assert_eq!(arguments("diff src/main.rs"), (Question::Diff, vec!["src/main.rs".to_owned()]));
+        // A name is not a question, so it is a path — and the question a path answers is the diff.
+        assert_eq!(arguments("README.md"), (Question::Diff, vec!["README.md".to_owned()]));
+        assert_eq!(arguments("src/a.rs src/b.rs"), (Question::Diff, vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()]));
+        assert_eq!(arguments("status"), (Question::Status, vec![]));
+        assert_eq!(arguments("  diff   a.md   b.md "), (Question::Diff, vec!["a.md".to_owned(), "b.md".to_owned()]));
+    }
+
+    #[test]
+    fn the_diff_shows_what_would_be_committed_and_what_is_only_written_down() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["config", "user.email", "tau@example.invalid"]);
+        git(&project, &["config", "user.name", "Tau"]);
+        std::fs::write(project.join("notes.md"), "one\ntwo\n").unwrap();
+        git(&project, &["add", "-A"]);
+        git(&project, &["commit", "-qm", "Notes"]);
+
+        // Nothing changed yet, and that is said instead of printing nothing.
+        assert_eq!(diff(&project, &[]), "Nothing in this working tree differs from the last commit.");
+
+        std::fs::write(project.join("notes.md"), "one\nTWO three\n").unwrap();
+        std::fs::write(project.join("extra.md"), "new file\n").unwrap();
+        let shown = diff(&project, &[]);
+        // The changed file, with its lines: this is the answer the person cannot get from the
+        // summary, which only names the file.
+        assert!(shown.contains("Not staged:") && shown.contains("-two") && shown.contains("+TWO three"), "{shown}");
+        // A file Git has never seen has no diff at all, and the summary is where it is named.
+        assert!(!shown.contains("extra.md"), "an untracked file has no diff to print:\n{shown}");
+
+        // One path narrows it, and a path with nothing changed in it says so by name.
+        std::fs::write(project.join("other.md"), "x\n").unwrap();
+        git(&project, &["add", "other.md"]);
+        let shown = diff(&project, &["notes.md".to_owned()]);
+        assert!(shown.contains("Not staged:") && shown.contains("TWO three"), "{shown}");
+        assert!(!shown.contains("Staged:"), "the staged half belongs to other.md:\n{shown}");
+        let shown = diff(&project, &["nothing.md".to_owned()]);
+        assert_eq!(shown, "Nothing here differs from the last commit: nothing.md.");
+    }
+
+    #[test]
+    fn a_long_diff_is_cut_and_says_that_it_was() {
+        let text = (1..=600).map(|number| format!("line {number}")).collect::<Vec<_>>().join("\n");
+        let shortened = cut(&text);
+        assert!(shortened.lines().count() <= DIFF_LINES + 3, "{} lines", shortened.lines().count());
+        assert!(shortened.contains("200 lines of this diff are not shown"), "{}", shortened.lines().last().unwrap());
+        assert!(shortened.starts_with("line 1\nline 2"), "the beginning is what you read first");
+        assert_eq!(cut("short"), "short", "an answer that fits is left alone");
     }
 
     /// Run Git in a directory, for the test repositories this builds.

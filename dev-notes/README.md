@@ -921,6 +921,22 @@ name, and a parser that trims one space and hands back `"new file.md"` with the 
 invented a file that does not exist. Both were found by asking real Git what it prints instead of
 remembering it.
 
+
+A follow-up to the same extension added `/git diff`, and writing it turned into a question about
+where a *boundary* belongs. The section is names and the names go to the model; a diff is the
+contents of somebody's unfinished work. The obvious unification — show the model the diff too, it
+is one repository — would put whatever was in the working tree into a request sent to a provider,
+which is exactly what the "names, not contents" rule exists to prevent. So the boundary is not a
+limitation of the summary; it is the thing the summary is made of, and the second half of the
+command sits on the other side of it. What kept it honest is a test that puts a plausible secret in
+an uncommitted change, reads `/git diff` as the person, and then asserts the model's own prompt and
+the next request do not contain it.
+
+It also changed how the command reads its arguments. `/git README.md` was refused as an unknown
+word until I typed it to myself expecting a diff: a word that is not one of the two questions is a
+name, and the question a name answers is the diff. A command that makes you read its usage line
+before you can ask it a simple thing is a command you stop using.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
