@@ -88,13 +88,18 @@ fn shell() -> &'static (PathBuf, &'static str) {
     })
 }
 
-/// Kills a command's process group, also when the tool call is abandoned.
-struct ProcessGroup {
+/// Kills a command's process group, also when the call that started it is abandoned.
+///
+/// The group, not only the child: the shell forks, and a `cargo` left behind by a killed shell
+/// keeps compiling, keeps holding the port, and keeps writing to a pipe nobody reads.
+#[derive(Debug)]
+pub struct ProcessGroup {
     pid: Option<u32>,
 }
 
 impl ProcessGroup {
-    fn kill(&self, child: &mut tokio::process::Child) {
+    /// Stop the command now: the whole group on Unix, the child everywhere.
+    pub fn kill(&self, child: &mut tokio::process::Child) {
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             use nix::sys::signal::{Signal, killpg};
@@ -104,7 +109,8 @@ impl ProcessGroup {
         let _ = child.start_kill();
     }
 
-    fn disarm(&mut self) {
+    /// Let go of it: the command ended by itself, so there is nothing left to kill.
+    pub fn disarm(&mut self) {
         self.pid = None;
     }
 }
@@ -286,16 +292,37 @@ pub struct CommandRun {
     pub details: Value,
 }
 
-/// Run a shell command in the tool environment: the engine behind the `bash` tool and the
-/// user's own `!command`.
+/// A command that could not be started: the shell that was tried, and what it said.
+#[derive(Debug, thiserror::Error)]
+#[error("could not start {}: {source}", program.display())]
+pub struct SpawnError {
+    pub program: PathBuf,
+    pub source: std::io::Error,
+}
+
+/// A command that is running, and the guard for its process group.
+#[derive(Debug)]
+pub struct Started {
+    pub child: tokio::process::Child,
+    pub group: ProcessGroup,
+    /// The shell the command is under, for a message about it.
+    pub program: PathBuf,
+}
+
+/// Start `command` the way the `bash` tool does: the same shell, the same non-interactive
+/// environment, `env`'s working directory with its `shell_command_prefix` in front, a process
+/// group of its own, no terminal, and pipes for its output.
 ///
-/// `input` is written to the command's standard input and the input closed. With none, stdin is
-/// `/dev/null` so a program that reads it sees the end at once rather than waiting on a terminal
-/// Tau owns; set it to answer a prompt (a password on stdin, a `y` confirmation).
-pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, input: Option<&str>, context: &ToolContext) -> Result<CommandRun, ToolError> {
-    if context.is_cancelled() {
-        return Err(ToolError::new("Command cancelled"));
-    }
+/// This is public so that a command is started one way in this program. The rules it applies are
+/// not decoration: a command with a terminal of its own can redraw over the interface, which is
+/// what the non-interactive environment and the closed stdin are for (issue #1), and a command
+/// killed without its process group leaves children behind holding ports and pipes. An extension
+/// that runs something in the background should start it here rather than write those rules
+/// again, somewhere else, a little differently.
+///
+/// `input` is written to standard input and the pipe closed, on a task of its own: a command that
+/// reads none of it must not wedge the caller before its output is being read.
+pub fn start_command(env: &ToolEnv, command: &str, input: Option<&str>) -> Result<Started, SpawnError> {
     let script = match &env.shell_command_prefix {
         Some(prefix) => format!("{prefix}\n{command}"),
         None => command.to_owned(),
@@ -318,11 +345,7 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
     set_non_interactive_env(&mut process);
     #[cfg(unix)]
     process.process_group(0);
-    let started = Instant::now();
-    let mut child = process.spawn().map_err(|error| ToolError::new(format!("Could not start {}: {error}", program.display())))?;
-    let mut group = ProcessGroup { pid: child.id() };
-    // Write the input and close the pipe on a task of its own: a command that reads none of it
-    // must not wedge the tool here before the reader loop starts.
+    let mut child = process.spawn().map_err(|source| SpawnError { program: program.clone(), source })?;
     if let (Some(feed), Some(mut stdin)) = (input.map(str::to_owned), child.stdin.take()) {
         tokio::spawn(async move {
             let _ = stdin.write_all(feed.as_bytes()).await;
@@ -330,6 +353,22 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
             // Dropping `stdin` closes the pipe, which is the end-of-input the program waits for.
         });
     }
+    let group = ProcessGroup { pid: child.id() };
+    Ok(Started { child, group, program: program.clone() })
+}
+
+/// Run a shell command in the tool environment: the engine behind the `bash` tool and the
+/// user's own `!command`.
+///
+/// `input` is written to the command's standard input and the input closed. With none, stdin is
+/// `/dev/null` so a program that reads it sees the end at once rather than waiting on a terminal
+/// Tau owns; set it to answer a prompt (a password on stdin, a `y` confirmation).
+pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, input: Option<&str>, context: &ToolContext) -> Result<CommandRun, ToolError> {
+    if context.is_cancelled() {
+        return Err(ToolError::new("Command cancelled"));
+    }
+    let started = Instant::now();
+    let Started { mut child, mut group, .. } = start_command(env, command, input).map_err(|error| ToolError::new(error.to_string()))?;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
 

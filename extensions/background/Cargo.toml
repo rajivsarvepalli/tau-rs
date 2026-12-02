@@ -1,0 +1,23 @@
+[package]
+name = "tau-ext-background"
+description = "Tau extension: start a command that keeps running, read its output later, stop it when done."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+tau-ai = { path = "../../crates/tau-ai" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "process"] }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

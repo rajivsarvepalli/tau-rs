@@ -17,6 +17,7 @@ manages.
 | `local-models.json` | Tau | Last [llama.cpp inventory](../guides/local-models.md) and observed statuses, bound to one endpoint. No API key. |
 | `providers.json` | Tau | Providers added with `tau login NAME --url URL`, such as a local OpenAI-compatible server: connection facts, model ids, the thinking levels the server reported and the words it takes for them, and the context each model was loaded with. The key lives in `credentials.json`. |
 | `memory.md` | the [memory extension](../guides/memory.md) | Notes the agent keeps between sessions. One line each, plain text, folded into the system prompt. Only present when the extension is installed. |
+| `background/` | the [background extension](../guides/extensions.md) | The whole output of every command it started, one file per command (`bg1.log`), written while it runs. Only present when the extension is installed. |
 | `checkpoints/` | the [checkpoints extension](../guides/extensions.md) | One folder per session id, holding `index.jsonl` and a copy of every file `write` or `edit` changed, so `/undo` can put it back. The newest fifty only. Only present when the extension is installed. |
 | `public-models.json` | Tau | Last complete [public catalog refresh](../guides/providers-and-models.md#refreshing-model-lists). Model facts and HTTP cache tags only. No credentials, account inventories or provider endpoints. It can be removed to go back to the shipped list. |
 | `credentials.json` | Tau | Saved API keys and account logins. Readable by you only. It is not encrypted. |
