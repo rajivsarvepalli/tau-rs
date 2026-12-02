@@ -341,6 +341,26 @@ flight -- and a bookmark confirmation, a branch summary, and the end of an inter
 They wait for the thing itself now (`until`), which is what the testing page says to do and what
 these four had not been told.
 
+Two more came from the next Windows runs, and they are the same bug wearing two faces: **a directory was
+recorded in whichever spelling the code that touched it last had.**
+
+A session resumed from a file, or from the Python version's index, resolves the directory it was
+started in. Left as `canonicalize` answers it, that becomes the session's working directory in the
+verbatim spelling — and a working directory is not merely shown, it is *matched*: against the saved
+trust decision for the project, and against the project folder whose `AGENTS.md` is loaded. So a
+resumed session sat in the same files as its own project and belonged to no project: no decision
+matched, the question was asked a second time, the instructions were not read. The tests that caught
+it are exactly those three symptoms (`loads_project_files(&fork)`, "the question was put once"),
+which is what makes them worth having.
+
+The other face is in `trust.json` itself. Its entries are sorted by the path *as text*, because that
+is the order the Python version writes them in and the file is shared. A fixture that says
+`base.join("work/project")` gets a path whose text mixes separators — and `/` is a lower byte than
+`\`, so `work/project` sorts *before* `work\a-new-one`, where the same directory named natively
+sorts after it. The order in a shared file is part of the shared format, so a hand-written slash in a
+test fixture was changing the order the assertions compare. Both fixtures join part by part now, with
+a note about why the spelling is the point.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

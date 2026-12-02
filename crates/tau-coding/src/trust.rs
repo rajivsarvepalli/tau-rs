@@ -473,7 +473,12 @@ mod tests {
         // Plain, as the store keeps it. See `TrustStore::kept`.
         let base = crate::fsutil::plain_path(&root.path().canonicalize().unwrap());
         let paths = TauPaths::new(base.join("home/.tau"), base.join("home/.agents"));
-        let project = base.join("work/project");
+        // Joined part by part, not "work/project". On Windows a forward slash inside `join` stays
+        // in the path's text, and this path is *written* to trust.json and sorted as text beside
+        // paths written natively — `work/project` sorts before `work\a-new-one`, because `/` is a
+        // lower byte than `\`. The order in that file is part of the shared format, so a mixed
+        // spelling here is a different file.
+        let project = base.join("work").join("project");
         std::fs::create_dir_all(project.join(".git")).unwrap();
         let store = TrustStore::new(paths.trust_file());
         Fixture { _root: root, paths, store, project }
@@ -524,7 +529,7 @@ mod tests {
         assert_eq!(resolution.source, TrustSource::Prompt);
         assert_eq!(resolution.saved_path.as_deref(), Some(fixture.project.as_path()));
 
-        let nested = fixture.project.join("crates/core");
+        let nested = fixture.project.join("crates").join("core");
         write(&nested.join("AGENTS.md"), "nested rules");
         let (resources, resolution) = resolve_trust(&fixture.paths, &fixture.store, &nested, ask(&prompt)).await;
         assert!(resolution.trusted);

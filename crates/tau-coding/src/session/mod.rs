@@ -539,8 +539,13 @@ async fn open_target(options: &SessionOptions, manager: &SessionManager, cwd: Pa
                 from_file.or_else(|| record.as_ref().and_then(|record| record.cwd.clone()))
             }
         };
-        // A session works in the directory it was started in, when that still exists.
-        let recorded = started_in.map(PathBuf::from).and_then(|path| path.canonicalize().ok());
+        // A session works in the directory it was started in, when that still exists. Resolved,
+        // and then in the plain spelling, because this becomes the session's working directory:
+        // recorded in its header, shown as where it happened, and matched against the trust
+        // decision for the project. Left in the resolved spelling on Windows it is the same
+        // directory under a name nothing else uses, and a session resumed from a file silently
+        // belongs to no project -- no saved decision matches it, and its AGENTS.md is not loaded.
+        let recorded = started_in.map(PathBuf::from).and_then(|path| path.canonicalize().ok()).map(|path| crate::fsutil::plain_path(&path));
         let cwd = match recorded.filter(|recorded| recorded.is_dir() && *recorded != cwd) {
             Some(recorded) => {
                 // Worth saying out loud: the tools will run somewhere other than where Tau was started.
