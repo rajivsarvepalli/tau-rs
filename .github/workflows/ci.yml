@@ -5,8 +5,9 @@
 #   cargo clippy --workspace --all-targets
 #   cargo test --workspace
 #
-# Nothing here contacts a model or a provider: no test uses the network (see
-# docs/internals/testing.md), so a run is reproducible from the source alone.
+# Nothing here contacts a model or a provider, and the test jobs prove it rather than trusting it:
+# they point every proxy variable at a port where nothing listens, and fail the job if a request
+# still gets through. See docs/internals/testing.md.
 #
 # `tau install` is tested by a test that is ignored by default, because it builds Tau in
 # release mode. It runs on a merge to main and on a manual run, where the extra minutes do
@@ -40,6 +41,19 @@ env:
   # not set: the suite reads it through the configuration of a session, and a test that wants
   # a session offline or online says so in its own Config. See docs/internals/testing.md.
 
+# The environment of the test run: every proxy variable points at a port where nothing listens, so
+# a request that tries to leave the machine fails in a moment with "connection refused" instead of
+# succeeding, or hanging on someone else's timeout.
+#
+# `NO_PROXY` keeps loopback direct, because the suite's own scripted servers listen on 127.0.0.1 and
+# a test talking to one is not using the network. Without it the guard would break the tests it is
+# here to protect.
+#
+# `TAU_OFFLINE` is deliberately not set. It is not a guard but a setting: a session that reads it
+# stops asking its provider for the model's limits, so a test that asserts what happens when the
+# answer arrives would be asserting something that never happened. Blocking the network changes no
+# behaviour; that switch does.
+
 jobs:
   style:
     name: Format and lints
@@ -70,12 +84,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: cargo test --workspace
-        run: cargo test --workspace --locked --all-targets
-      # The library and binary documentation examples are compiled and run by `cargo test`,
-      # and `#![doc]` links are checked here.
-      - name: cargo test --doc
-        run: cargo test --workspace --locked --doc
+      # Build first, with the network available: a missing crate should be reported as that, and
+      # not as a connection refused to a port nobody listens on.
+      - name: cargo test --no-run
+        run: cargo test --workspace --locked --all-targets --no-run
+      # One step, because the guard and what it guards are one claim: the suite passes *without*
+      # reaching anything. The check comes first and fails the job when a request *works* — a guard
+      # that does not bite turns a green run into a lie about someone else's uptime.
+      - name: The suite passes with the network out of reach
+        shell: bash
+        env:
+          HTTP_PROXY: http://127.0.0.1:1
+          HTTPS_PROXY: http://127.0.0.1:1
+          ALL_PROXY: socks5h://127.0.0.1:1
+          NO_PROXY: 127.0.0.1,localhost,::1
+        run: |
+          if curl -sS --max-time 10 https://example.com -o /dev/null 2> /dev/null; then
+            echo "::error::an external HTTPS request succeeded, so the proxy guard is not in place"
+            exit 1
+          fi
+          echo "external requests fail, as they must for what follows"
+          cargo test --workspace --locked --all-targets
+          # The documentation examples are compiled and run here too, and `#![doc]` links are
+          # checked by the references' own tests in the step above.
+          cargo test --workspace --locked --doc
 
   ignored:
     name: The slow tests (tau install, end to end)

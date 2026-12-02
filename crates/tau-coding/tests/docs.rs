@@ -520,7 +520,11 @@ fn the_files_reference_describes_the_files_as_they_are() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().canonicalize().unwrap().join(".tau");
     let paths = TauPaths::new(&home, home.with_file_name(".agents"));
-    let inside = |path: PathBuf| path.strip_prefix(&home).unwrap().display().to_string();
+    // What a file is called *in the page*, which spells paths with `/` the way every path in the
+    // documentation does, and the way the code writes them on two of the three platforms. On the
+    // third, `display` answers with `\`, and the same file would read as a name that is not
+    // documented. The comparison is about names, not about spellings.
+    let inside = |path: PathBuf| path.strip_prefix(&home).unwrap().display().to_string().replace(['\\'], "/");
     for file in [
         paths.config_file(),
         paths.state_file(),

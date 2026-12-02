@@ -16,7 +16,33 @@ default and runs on a merge to `main` and on a manual run (`gh workflow run ci.y
 
 CI sets no provider key and asks for no model. It does not set `TAU_OFFLINE` either, because a
 session's offline state comes from its own `Config`: a test that wants one sets it there, and
-the run is the same whichever way a shell happens to be configured.
+the run is the same whichever way a shell happens to be configured. That switch is not a wall — it
+is a setting, and a session that reads it stops asking its provider for the model's limits, so a
+test that asserts what happens when the answer arrives would be asserting something that never
+happened.
+
+## The network is shut off, and said to be shut off
+
+Believing "no test uses the network" is the same mistake as believing "no test writes outside its
+directory": one test that does makes every later run depend on someone else's service, and the
+failure shows up weeks later in a job that has nothing to do with the change.
+
+So the test step of CI points every proxy variable — `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` — at a
+port where nothing listens, and keeps loopback direct through `NO_PROXY`, because the suite's own
+scripted servers bind to `127.0.0.1` and talking to one of them is not using the network. A request
+that tries to leave the machine now fails in a moment with *connection refused* rather than
+succeeding, or hanging on a timeout far away.
+
+The same step asks first whether the guard works: it tries an external HTTPS request and **fails the
+job if the request succeeds**. A guard that does not bite is worse than no guard, because the green
+check that follows would be evidence of something that was never tested.
+
+Two things this catches and one thing it does not. It catches a test that reaches a real provider,
+and a test that reaches a model-config URL someone added to a fixture. It does not catch a test that
+talks to an address outside loopback *without* going through the proxy environment — nothing here
+intercepts that, and a firewall rule would need root on the runner. What it does make impossible is
+the accident: the ordinary mistake of writing `https://api.example.com` into a test and having it
+work on your machine.
 
 ## How that is possible
 
