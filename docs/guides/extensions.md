@@ -348,6 +348,13 @@ for example `tokio::time::timeout(limit, ui.select(title, &options))`: when you 
 the question leaves the screen. Questions from several extensions are shown one after the
 other, in the order they were asked.
 
+A question can also stop waiting. `ask_user_question` takes `timeoutSeconds`, and when it runs
+out the answer to the model is that nobody answered *and the dialog is gone*. Dropping the future
+is what removes it: the interface watches for a closed reply channel and clears a modal nobody is
+waiting for, so a limit asked for by the tool does something a limit wrapped around the tool call
+from outside cannot — it leaves nothing behind for the person to answer a minute later into a run
+that has already moved on.
+
 Tools are registered before the session exists, so a tool that needs the session keeps the
 handle from `api.session()` and calls `.get()` on it when it runs. The
 [ask-user-question](../../extensions/ask-user-question/src/lib.rs) example does this.

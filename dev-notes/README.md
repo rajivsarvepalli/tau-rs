@@ -1289,18 +1289,16 @@ So `bg_output` waits now -- up to 400 ms, for the **first** line only, and only 
 seen and the process is alive. A read after line one answers at once; a command that has already
 ended is not waited for at all; a command with nothing to say costs the grace and says so. The tool's
 description says it waits, because what `(no output yet)` means has changed: it can no longer be
-"I got here first". The command now paces itself
--- two lines, `sleep 0.5`, three more -- and the answer is capped by the `limit` the caller gave, so
-the first read holds exactly lines 1 and 2 on any machine at any speed. The `limit` was always the
-thing that should have been deciding that; the timing was only ever an accident that happened to
-agree with it.
+"I got here first".
 
 `stopping_a_command_stops_what_it_started` killed a shell that had a child due to write a file
 0.4 seconds later, then asserted 1.1 seconds after that that the file was not there. On macOS the
 stop itself arrived later than 0.4 s after the start -- two fake-model turns on a busy machine --
 so the child had written the file before anything was killed, and the assertion that a group kill
-works failed because the *schedule* beat it. The child now has 2 seconds, the check waits 3.5, and
-the control still proves the file does arrive when nothing stops it.
+works failed because the *schedule* beat it. The child now writes a `ready.txt` marker before it
+starts waiting, the test waits for the marker, and only then is anything stopped -- synchronising
+beats enlarging, and the same change went into the session-close twin and into
+`a_timeout_kills_the_whole_process_group`, whose 1.5 s timeout was racing a child at 3 s.
 
 Fixing these taught me the rule I had written down an hour earlier and then broken myself: **a test
 that depends on real time is a test of the scheduler.** Both of these passed 100% of the time on a
@@ -1508,3 +1506,33 @@ the test says what it checks (relative-ness, and that the absolute case is untou
 the seven tests on `Tests (windows-latest)` as the proof. Some platform rules can only be tested
 by running the other platform, and a test that pretends otherwise is worse than no test, because
 it closes the question.
+
+### 39. A question that stops asking
+
+`ask_user_question` had no time limit, and the upstream note said so with the reason it was a
+gap rather than a missing feature: *put one around the call instead; the question then leaves the
+screen* — which is the problem, not the solution. A limit wrapped around the tool call from
+outside abandons the wait, and the dialog the person is looking at stays there. Answer it a
+minute later and the answer goes to a run that moved on, or to nothing.
+
+The extension takes `timeoutSeconds` now, and the interesting part is that making it work needed
+no new mechanism at all. `tokio::time::timeout` drops the future it was holding; the future is
+`ui.select`; `select` owns the receiving half of a oneshot channel; and the interface already
+sweeps for exactly that — `Modal::is_abandoned` asks whether the reply channel is closed, and a
+closed one means the question is removed and the next one shown. Dropping the wait *is* taking
+the question off the screen.
+
+That is why the two tests added here are in `app.rs` rather than only in the extension. The
+extension's test proves the answer the model gets. The claim the whole feature rests on is that
+the dialog disappears, and that is the interface's behaviour — which had a `is_abandoned` method
+and a sweep calling it, and **no test that the sweep ever removed anything**. Untested, the
+timeout would have been a lie on a code path nobody had walked: dropping the receiver is easy to
+write and easy to leave unhandled.
+
+The queue behind the modal matters as much as the modal, and is the case a person actually sees:
+two extensions ask, the first times out, and the second must not be shown the first's leftover.
+The test drops one reply out of two and asserts which survived.
+
+One wording decision: `seconds(90.0)` says *90 seconds* and not *a minute and a half*. A limit
+restated in units it was not given in is a limit the model has to convert back, and the answer
+should read like the argument.
