@@ -34,15 +34,17 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Nine extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Ten extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured
 answer, a gate that holds back shell commands that are hard to undo,
 [browser](../../extensions/browser/src/lib.rs), which reads a live web page through a real
 headless Chrome, [memory](../../extensions/memory/src/lib.rs), notes the agent keeps between
-sessions, and [search](../../extensions/search/src/lib.rs), which finds text and file names
-across the project by the project's own ignore rules and adds a `/search` command with them.
-Most are one short file with their tests; browser, memory and search are larger and bring in a
-crate of their own.
+sessions, [search](../../extensions/search/src/lib.rs), which finds text and file names across
+the project by the project's own ignore rules and adds a `/search` command with them, and
+[checkpoints](../../extensions/checkpoints/src/lib.rs), which copies a file aside before
+`write` or `edit` changes it and gives you `/undo`.
+Most are one short file with their tests; browser, memory, search and checkpoints are larger and
+bring in a crate of their own.
 
 ## Writing one
 
@@ -220,6 +222,7 @@ conversation, model, and statistics, and lets extensions send messages or reques
 | `context.set_status(key, text)` | A status line for frontends that have a place for one. |
 | `context.ui()` | Ask the user: `select`, `confirm`, `input`. Check `is_interactive()` first; print mode has nobody to ask. |
 | `context.session.send_user_message(text, behavior)` | Send a prompt, or queue it if the agent is running. |
+| `context.session.session_id()` | Which session this is. An extension that keeps files of its own files them under it, so two sessions in one directory do not share them. |
 | `context.session.send_custom_message(...)` | Add a message of your own type to the conversation. |
 | `context.session.append_custom_entry(type, data)` | Store data in the session file. The model never sees it. |
 | `context.session.subscribe()` | Listen for run events. Starting or waiting on the subscription returns `Closed` when closing starts. |

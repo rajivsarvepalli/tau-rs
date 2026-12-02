@@ -451,6 +451,32 @@ It brings in `ignore` (which the interface already uses for `@` completion) and 
 is tested against this repository itself: a search for `fn kind\(&self\)` over `*.rs` finds the
 two files that have it and no path under `.git` or `target`.
 
+### 13. Checkpoints and `/undo`
+
+An agent that edits files gets it wrong sometimes, and the cost of getting it wrong is the thing
+it overwrote. The session file holds every diff, so a change could be read back out and put in
+by hand; nothing put it back. [extensions/checkpoints](../extensions/checkpoints/src/lib.rs)
+does, for the two tools whose arguments name the one file they change:
+
+- `before_tool_call` copies the file aside, on a thread of its own, before `write` or `edit`
+  runs; `after_tool_call` hashes the file again and keeps the pair only if the two differ. A
+  write of the bytes that were already there, and an edit that failed before it wrote, leave
+  nothing behind.
+- `/undo [count]` puts files back newest first, so a chain of changes to one file unwinds in
+  order. A file that holds something other than what the tool left is one a person has edited
+  since: it is skipped and named, and `--force` is what overrides that. A checkpoint of a file
+  that did not exist is undone by removing it.
+- The undo is written to the session file as a `checkpoint_undo` entry, which the model does not
+  see. The conversation says the model wrote the file; only that entry says the person took it
+  back, and a session read next week has to show both.
+- `bash` is not checkpointed: a command can change anything, and there is no promise to keep.
+- A snapshot that cannot be taken is reported and the tool runs anyway. A gate holds work back;
+  a safety net does not.
+
+It needs one thing the extension API did not have: which session it is part of, so that two
+sessions in one directory do not share one set of files. `ExtensionSession::session_id()` is
+that, and it is in the guide's table of what an extension can reach.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
