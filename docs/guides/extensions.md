@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Twenty extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Twenty-one extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -63,6 +63,8 @@ are for:
   names say what they hold — `.env`, `~/.ssh/id_ed25519` — out of the conversation.
 - [format-on-write](../../extensions/format-on-write/src/lib.rs) formats what the agent writes
   and tells it when the file moved.
+- [hands-off](../../extensions/hands-off/src/lib.rs) keeps the agent out of the paths a project
+  pins in `.tau/pins` or with `/pin`.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -214,6 +216,27 @@ file was last written. It keeps nothing of its own, which is what makes a resume
 it was shown before it was saved, and what makes a reading on a branch nobody is on stop counting:
 the question is asked of the conversation each time, so the conversation is the only thing that has
 to be right.
+
+A gate can hold a *place* as well as a command.
+[hands-off](../../extensions/hands-off/src/lib.rs) refuses `write` and `edit` on paths listed in
+`.tau/pins` or given to `/pin`, and the refusal says which of the two set it, because "who said no" is
+the first thing a person asks and the first thing a model needs in order to route the question. Three
+rules in it are worth copying in any gate that works on paths:
+
+- The path a call names and the path a pin holds are both resolved against the project and folded, so
+  `db/x.sql`, `./db/x.sql` and `db/../db/x.sql` are one file. A gate that compared strings would hold
+  back writes it had every reason to allow, which is the failure that makes a guard get uninstalled.
+- A file that does not exist yet is still pinned. Much of the point is a file that must never be
+  created, and a check that starts by asking the file system has already answered the wrong question.
+- Reading is never held back, and the reason is in the header rather than implied: looking is not what
+  a pin is for, and a guard that stopped `read` would leave the model unable to find out why its own
+  change was refused.
+
+What it does not claim is the useful part of the documentation. A shell can write anything, so `bash`
+is not covered; a pin is a speed bump against an honest mistake, and the sentence in the refusal that
+says *do not make a copy under another name* is there because the failure mode of a refused write is a
+cleverer refused write, which no gate can see coming.
+
 
 Ordinary hooks are called in the order the extensions were installed. If one panics, Tau reports
 it, and what the hook was handling does not pass, because a hook that can change something

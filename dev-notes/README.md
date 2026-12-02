@@ -1069,6 +1069,38 @@ A test asserts the whole of the real path — the shipped entry point, a Rust fi
 and says plainly which way it went, so that a machine without `rustfmt` on the path reports that fact
 instead of reporting a failure of an extension it never got to run.
 
+### 30. A pin, not a sandbox
+
+`extensions/hands-off` refuses `write` and `edit` on paths a project pins in `.tau/pins` or a person
+gives to `/pin`. It is the second file-name gate here after `keep-secrets`, and building a second one
+is what made the rules worth extracting: three of them were learned the hard way on the first.
+
+- **Compare paths, not strings, and without asking the file system.** `notes.md`, `./notes.md` and
+  `src/../notes.md` are one file, and a gate that held back none of them because a pin was written for
+  one is not a gate. The obvious tool is `canonicalize`, and it is the wrong one: it needs the file to
+  exist, and half of what a pin is for is a file that must never be created — the migration that has
+  already run, the lockfile that must not be regenerated. So the fold is done by hand (`simplify`),
+  over the components, leaving a `..` that escapes the path standing rather than silently dropping it.
+- **A command and the gate have to read from the same place.** The first version loaded the project's
+  pins lazily, inside the hook. `/pin` listed from the in-memory set. So `/pin` answered "Nothing is
+  pinned" in a project whose `.tau/pins` named two files, and the gate went on refusing writes the
+  whole time — a list that was not a lie but was not the truth either, and the only thing a person
+  checks before trusting a guard. One function reads and loads, and both paths go through it. The test
+  that now covers it asserts the *listing*, not the refusal.
+- **A released pin stays released.** Same lazy load, second face: `/unpin` on a project pin removed it
+  from the list, and the next call re-read the file and put it back, so unpinning appeared to do
+  nothing. The fix is to read once per session and to say plainly in `/unpin`'s answer that a path
+  named in the project file will be pinned again next session, which is true and is what the person
+  needs to know to go edit the file.
+
+Two things are deliberately *not* done, and both are said in the header rather than left to be
+discovered. `bash` is not covered: a shell writes anything, and matching command lines for file names
+is a game you lose with confidence. And a refusal ends with *do not make a copy of the file under
+another name instead*, because the actual failure mode of a refused write is a cleverer refused write,
+which no gate can see coming — the sentence is aimed at the model, and the paragraph is aimed at the
+person deciding whether to install this.
+
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -1097,6 +1129,10 @@ These were made during the build without asking. Each can be made the other way.
 | The tab title's mark leads the name. | Trailing it, which a narrow tab bar cuts off along with the name. |
 | A formatter that changed a file says so in the tool result. | Formatting quietly, which leaves the model editing bytes that are no longer there. |
 | Only Rust has a formatter rule in the box. | A default table of formatters for programs this machine may not have. |
+
+| `/pin`, `/unpin` and the gate read through one function. | A lazily loaded list, which let the command say "nothing is pinned" while the gate refused writes. |
+| A pinned path is folded by hand, not with `canonicalize`. | Asking the file system, which cannot answer about a file that must never be created. |
+
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |
