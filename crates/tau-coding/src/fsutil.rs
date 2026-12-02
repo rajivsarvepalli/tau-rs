@@ -30,13 +30,18 @@ fn sibling(path: &Path, prefix: &str, suffix: &str) -> PathBuf {
 pub fn plain_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
+        // Written as raw strings, because the prefix is backslashes and a path is made of them.
+        const VERBATIM: &str = r"\\?\";
+        const VERBATIM_UNC: &str = r"\\?\UNC\";
         let text = path.display().to_string();
-        // A shared folder is `\\server\share` to everything but `\\?\UNC\server\share` to a
+        // A shared folder is `\\server\share` to everything, and `\\?\UNC\server\share` to a
         // verbatim path.
-        if let Some(shared) = text.strip_prefix(r"\?UNC") {
-            return PathBuf::from(format!("\\{shared}"));
+        if let Some(shared) = text.strip_prefix(VERBATIM_UNC) {
+            return PathBuf::from(format!(r"\\{shared}"));
         }
-        if let Some(rest) = text.strip_prefix(r"\?")
+        if let Some(rest) = text.strip_prefix(VERBATIM)
+            // Past the old length limit, or with a final dot or space the file system hides, the
+            // prefix is what keeps the path meaning the same thing. It stays.
             && rest.len() < 250
             && !rest.ends_with(['.', ' '])
         {
@@ -117,21 +122,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_plain_path_keeps_only_what_a_path_needs_to_be() {
-        // Nothing a plain path is asked for is changed on the platforms that have no verbatim
-        // form for it.
-        #[cfg(not(windows))]
-        {
-            assert_eq!(plain_path(Path::new("/srv/tau/.tau/bin")), PathBuf::from("/srv/tau/.tau/bin"));
-        }
-        // On Windows this is what a canonicalized path looks like, and what git and cargo are
-        // handed instead.
+    fn a_plain_path_takes_off_only_what_a_path_does_not_need() {
+        // On every platform, a path that is not verbatim is left exactly as it was.
+        assert_eq!(plain_path(Path::new("/srv/tau/.tau/bin")), PathBuf::from("/srv/tau/.tau/bin"));
+        assert_eq!(plain_path(Path::new("relative/with\\backslash")), PathBuf::from("relative/with\\backslash"));
+        // On Windows this is what a canonicalize answers with, and what git and cargo are then
+        // handed. Raw strings, because the whole test is backslashes.
         #[cfg(windows)]
         {
             assert_eq!(plain_path(Path::new(r"\\?\C:\Users\you\.tau")), PathBuf::from(r"C:\Users\you\.tau"));
             assert_eq!(plain_path(Path::new(r"\\?\UNC\server\share\tau")), PathBuf::from(r"\\server\share\tau"));
             // Past the old length limit, or with a final dot the file system would hide, the
-            // prefix is what keeps the path meaning the same thing. It stays.
+            // prefix is what keeps the path meaning the same thing. It stays on.
             let long = format!(r"\\?\C:\{}", "x".repeat(300));
             assert_eq!(plain_path(Path::new(&long)), PathBuf::from(&long));
             assert_eq!(plain_path(Path::new(r"\\?\C:\dir\file.")), PathBuf::from(r"\\?\C:\dir\file."));
