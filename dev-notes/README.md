@@ -246,6 +246,17 @@ and gives shutdown handlers one shared deadline. A title request returns a candi
 it can time out during compaction, and cannot save a name while the run that asked for it
 is still able to fail. Recovery uses the current turn and call order, even with reused IDs.
 
+### 11. Continuous integration
+
+Everything above was built and checked on one machine, running macOS. [The list of
+differences](../docs/upstream.md) said it plainly: "This version has been built and run on
+macOS only. The code has paths for Linux and for Windows, and nobody has run them."
+
+`.github/workflows/ci.yml` runs the three documented checks on Linux, macOS and Windows on
+every push and pull request, with clippy's warnings made errors, and the ignored `tau
+install` test on a merge to `main`. Nothing in it contacts a model: the suite is scripted
+from end to end, so a run needs no key and no network.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

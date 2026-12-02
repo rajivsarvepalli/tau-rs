@@ -9,6 +9,15 @@ cargo fmt --all --check
 All three must be clean before a change is done. The tests need no network, no account and no
 model: they run the same on a plane.
 
+`.github/workflows/ci.yml` runs them on every push to `main` and on every pull request, on
+Linux, macOS and Windows. The lint job turns clippy's warnings into errors, so one cannot be
+scrolled past. The `tau install` test, which builds a second Tau in release mode, is ignored by
+default and runs on a merge to `main` and on a manual run (`gh workflow run ci.yml`).
+
+CI sets no provider key and asks for no model. It does not set `TAU_OFFLINE` either, because a
+session's offline state comes from its own `Config`: a test that wants one sets it there, and
+the run is the same whichever way a shell happens to be configured.
+
 ## How that is possible
 
 Every layer is tested against the layer below it, and the bottom is scripted.

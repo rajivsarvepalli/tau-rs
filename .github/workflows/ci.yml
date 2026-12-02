@@ -1,0 +1,95 @@
+# The checks the development section of the README names, run on every push and every
+# pull request, on each of the three platforms the code has paths for.
+#
+#   cargo fmt --all --check
+#   cargo clippy --workspace --all-targets
+#   cargo test --workspace
+#
+# Nothing here contacts a model or a provider: no test uses the network (see
+# docs/internals/testing.md), so a run is reproducible from the source alone.
+#
+# `tau install` is tested by a test that is ignored by default, because it builds Tau in
+# release mode. It runs on a merge to main and on a manual run, where the extra minutes do
+# not stand between a change and the branch.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Also run the tests that are ignored by default (they build Tau in release mode)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep the output small and the crates.io index quiet.
+  CARGO_TERM_COLOR: always
+  CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+  # No key for a provider is set here, and no test asks for one. TAU_OFFLINE is deliberately
+  # not set: the suite reads it through the configuration of a session, and a test that wants
+  # a session offline or online says so in its own Config. See docs/internals/testing.md.
+
+jobs:
+  style:
+    name: Format and lints
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt --all --check
+        run: cargo fmt --all --check
+      # The workspace lints are warnings by default; a warning fails the job here, so that
+      # what clippy has found cannot be scrolled past.
+      - name: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test --workspace
+        run: cargo test --workspace --locked --all-targets
+      # The library and binary documentation examples are compiled and run by `cargo test`,
+      # and `#![doc]` links are checked here.
+      - name: cargo test --doc
+        run: cargo test --workspace --locked --doc
+
+  ignored:
+    name: The slow tests (tau install, end to end)
+    # A merge to main, or a manual run with `full` asked for.
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test -p tau-cli --test install -- --ignored
+        run: cargo test -p tau-cli --test install --locked --release -- --ignored --nocapture

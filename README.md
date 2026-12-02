@@ -139,6 +139,10 @@ cargo clippy --workspace --all-targets
 cargo fmt --all --check
 ```
 
+All three run on every push and every pull request, on Linux, macOS and Windows, in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml). The same checks are what a change has
+to pass by hand before it is done.
+
 No test uses the network or a real model: providers are tested against local mock servers, and
 everything above them runs on a scripted provider. Set `TAU_FAKE_PROVIDER` to a JSON script to
 drive the real `tau` binary the same way (see [docs/internals/testing.md](docs/internals/testing.md)).
