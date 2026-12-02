@@ -34,10 +34,14 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Twenty-two extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
-status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
-and a gate that holds back shell commands that are hard to undo. The rest are named for what they
-are for:
+Twenty-two extensions are in [`extensions/`](../../extensions). Six show one shape each:
+[hello-tool](../../extensions/hello-tool/src/lib.rs) is a tool,
+[prompt-section](../../extensions/prompt-section/src/lib.rs) prompt text,
+[sidebar-status](../../extensions/sidebar-status/src/lib.rs) a status line,
+[ask-user-question](../../extensions/ask-user-question/src/lib.rs) a tool that asks the person a
+question, [structured-output](../../extensions/structured-output/src/lib.rs) a run that ends with a
+structured answer, and [permission-gate](../../extensions/permission-gate/src/lib.rs) a gate that
+holds back shell commands that are hard to undo. The rest are named for what they are for:
 
 - [search](../../extensions/search/src/lib.rs) finds text and file names across the project by its
   own ignore rules, and adds a `/search` command with them.

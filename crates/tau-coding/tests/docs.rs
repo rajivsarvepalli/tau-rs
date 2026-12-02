@@ -425,6 +425,78 @@ fn the_pages_the_agent_is_pointed_to_exist() {
     assert_eq!(DocsPaths::in_source_tree(&root().join("crates")), None, "a directory without a README and docs is not one");
 }
 
+/// How many examples there are, said in the words each page uses.
+///
+/// Three documents count the examples in `extensions/`, and a new extension has to be written into
+/// all three. Every one of those counts was wrong at some point in this repository's history, and no
+/// other test noticed, because the numbers only ever have to agree with a directory listing that no
+/// test reads.
+#[test]
+fn the_three_counts_of_the_examples_all_match_the_directory() {
+    let words = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "twenty-one",
+        "twenty-two",
+        "twenty-three",
+        "twenty-four",
+        "twenty-five",
+        "twenty-six",
+        "twenty-seven",
+        "twenty-eight",
+        "twenty-nine",
+        "thirty",
+    ];
+    let counted = std::fs::read_dir(root().join("extensions"))
+        .expect("extensions/ is next to the docs that count it")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_dir())
+        .count();
+    assert!(counted > 0, "the directory that every page counts has nothing in it");
+    assert!(counted < words.len(), "the spelled numbers need extending past {counted}");
+    let spelled = words[counted];
+
+    let readme = read("README.md");
+    assert!(readme.to_lowercase().contains(&format!("{spelled} worked examples")), "README.md does not say {spelled} worked examples are in extensions/");
+
+    let guide = read("docs/guides/extensions.md");
+    let capitalised = format!("{} extensions are in", spelled[..1].to_uppercase() + &spelled[1..]);
+    assert!(guide.contains(&capitalised), "the extension guide does not say it: {capitalised}");
+
+    let upstream = read("docs/upstream.md");
+    assert!(upstream.to_lowercase().contains(&format!("of the {spelled} examples")), "upstream.md does not say six of the {spelled} examples");
+
+    // The guide lists the examples by name as well. Some are named by a link and some in the opening
+    // sentence, which describes the first six by what they are rather than by their directory, so
+    // either counts — but a directory the guide mentions in neither way is a count bumped without
+    // saying what was added.
+    for entry in std::fs::read_dir(root().join("extensions")).expect("extensions/") {
+        let name = entry.ok().unwrap().file_name().to_string_lossy().into_owned();
+        let linked = guide.contains(&format!("../../extensions/{name}/src/lib.rs"));
+        let described = guide.to_lowercase().contains(&name.replace('-', " "));
+        assert!(linked || described, "the guide counts {counted} examples but says nothing about {name}");
+    }
+}
+
 #[test]
 fn every_link_leads_somewhere_and_the_readme_links_every_page() {
     let readme = read("README.md");
