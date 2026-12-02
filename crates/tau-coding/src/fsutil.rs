@@ -18,6 +18,34 @@ fn sibling(path: &Path, prefix: &str, suffix: &str) -> PathBuf {
     path.with_file_name(format!("{prefix}{name}{suffix}"))
 }
 
+/// The path as other programs, and other people, expect to see it.
+///
+/// On Windows `Path::canonicalize` answers with a *verbatim* path: `\\?\C:\Users\you\...`. That
+/// form exists for the Win32 file system, which needs it for a name past the old 260-character
+/// limit or one that ends in a space or a dot. Everything else finds it strange: `git` refuses to
+/// create a directory whose name begins `\\?\`, `cargo` has no use for it, and a message that
+/// names a file of Tau's that way is harder to read than the same path written plainly. The
+/// prefix is taken off when what is left is a drive path short enough not to need it, and kept
+/// when the path may.
+pub fn plain_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.display().to_string();
+        // A shared folder is `\\server\share` to everything but `\\?\UNC\server\share` to a
+        // verbatim path.
+        if let Some(shared) = text.strip_prefix(r"\?UNC") {
+            return PathBuf::from(format!("\\{shared}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\?")
+            && rest.len() < 250
+            && !rest.ends_with(['.', ' '])
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// Replace `path` with `contents` in one step, readable by the owner only. A reader sees
 /// either the old file or the new one, never a partial write.
 pub fn write_private_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -87,6 +115,28 @@ impl Drop for FileLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_path_keeps_only_what_a_path_needs_to_be() {
+        // Nothing a plain path is asked for is changed on the platforms that have no verbatim
+        // form for it.
+        #[cfg(not(windows))]
+        {
+            assert_eq!(plain_path(Path::new("/srv/tau/.tau/bin")), PathBuf::from("/srv/tau/.tau/bin"));
+        }
+        // On Windows this is what a canonicalized path looks like, and what git and cargo are
+        // handed instead.
+        #[cfg(windows)]
+        {
+            assert_eq!(plain_path(Path::new(r"\\?\C:\Users\you\.tau")), PathBuf::from(r"C:\Users\you\.tau"));
+            assert_eq!(plain_path(Path::new(r"\\?\UNC\server\share\tau")), PathBuf::from(r"\\server\share\tau"));
+            // Past the old length limit, or with a final dot the file system would hide, the
+            // prefix is what keeps the path meaning the same thing. It stays.
+            let long = format!(r"\\?\C:\{}", "x".repeat(300));
+            assert_eq!(plain_path(Path::new(&long)), PathBuf::from(&long));
+            assert_eq!(plain_path(Path::new(r"\\?\C:\dir\file.")), PathBuf::from(r"\\?\C:\dir\file."));
+        }
+    }
 
     #[test]
     fn atomic_writes_replace_the_file_privately_and_leave_no_temporaries() {

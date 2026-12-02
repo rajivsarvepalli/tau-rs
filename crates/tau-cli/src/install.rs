@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tau_coding::Extension;
-use tau_coding::fsutil::write_private_atomic;
+use tau_coding::fsutil::{plain_path, write_private_atomic};
 use tau_coding::paths::TauPaths;
 use tau_coding::system_prompt::DocsPaths;
 
@@ -87,8 +87,8 @@ pub fn hand_over_to_installed_build(_extensions: &[Arc<dyn Extension>]) -> Optio
         return None;
     }
     let paths = TauPaths::from_env().ok()?;
-    let installed = installed_binary(&paths).canonicalize().ok()?;
-    if std::env::current_exe().ok()?.canonicalize().ok()? == installed {
+    let installed = plain_path(&installed_binary(&paths).canonicalize().ok()?);
+    if plain_path(&std::env::current_exe().ok()?.canonicalize().ok()?) == installed {
         return None;
     }
     let registry = read_registry(&paths);
@@ -133,6 +133,7 @@ fn source_root() -> Result<PathBuf, String> {
     };
     let root = root
         .canonicalize()
+        .map(|root| plain_path(&root))
         .map_err(|_| format!("building extensions needs the Tau source tree, which is not at {}. Set {SOURCE_ENV} to a checkout of Tau.", root.display()))?;
     if !root.join("crates/tau-cli/Cargo.toml").is_file() {
         return Err(format!("{} is not a Tau source tree. Set {SOURCE_ENV} to a checkout of Tau.", root.display()));
@@ -172,7 +173,7 @@ struct ExtensionCrate {
 
 fn inspect(crate_dir: &Path, tau_source: &Path) -> Result<ExtensionCrate, String> {
     let metadata = cargo_metadata(crate_dir)?;
-    let manifest = crate_dir.join("Cargo.toml").canonicalize().map_err(|error| error.to_string())?;
+    let manifest = plain_path(&crate_dir.join("Cargo.toml").canonicalize().map_err(|error| error.to_string())?);
     let package = metadata["packages"]
         .as_array()
         .and_then(|packages| packages.iter().find(|package| package["manifest_path"].as_str().map(Path::new) == Some(manifest.as_path())))
@@ -188,7 +189,9 @@ fn inspect(crate_dir: &Path, tau_source: &Path) -> Result<ExtensionCrate, String
         match dependency["source"].as_str() {
             // A path dependency must be this very source tree, or there would be two Taus.
             None => {
-                let path = dependency["path"].as_str().map(PathBuf::from).and_then(|path| path.canonicalize().ok());
+                // Cargo's own answer is a plain path; what this compares against was made
+                // plainly too. On Windows neither may carry the `\\?\` a canonicalize can give.
+                let path = dependency["path"].as_str().map(PathBuf::from).and_then(|path| path.canonicalize().ok()).map(|path| plain_path(&path));
                 if path.as_deref() != Some(tau_source.join("crates").join(crate_name).as_path()) {
                     return Err(format!("{name} depends on a copy of {crate_name} outside {}. Point it at this source tree.", tau_source.display()));
                 }
@@ -208,8 +211,14 @@ fn inspect(crate_dir: &Path, tau_source: &Path) -> Result<ExtensionCrate, String
     Ok(ExtensionCrate { name, patches })
 }
 
+/// A path as Cargo wants it in a manifest: in quotes, with a backslash written as one, and on
+/// Windows with `/` between the parts. Cargo takes `/` on every platform, and a generated file
+/// that reads `C:\\Users\\you\\.tau\\...` is harder to look at than one that does not.
 fn toml_string(path: &Path) -> String {
-    format!("\"{}\"", path.display().to_string().replace('\\', "\\\\").replace('"', "\\\""))
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// Write the generated crate whose `main` starts Tau with the installed extensions.
@@ -404,7 +413,10 @@ fn cloned_from(shown: &str) -> Option<String> {
 /// this scheme wrote differently, can still put one here. Building and running whatever is
 /// in it without checking would do that silently for the wrong source.
 fn fetch(paths: &TauPaths, source: &GitSource) -> Result<PathBuf, String> {
-    let directory = paths.extensions_dir().join("src").join(clone_name(source));
+    // A path handed to `git` is written the way a person would write it: `git` answers
+    // `Invalid argument` for a `\\?\` verbatim path on Windows, which is what a canonicalized
+    // temporary directory looks like there.
+    let directory = plain_path(&paths.extensions_dir().join("src").join(clone_name(source)));
     let shown = directory.display().to_string();
     let cloned = directory.join(".git").is_dir();
     if cloned {
@@ -451,7 +463,7 @@ pub fn install(paths: &TauPaths, source: Option<&str>, force: bool) -> Result<Ex
         Some(git) => fetch(paths, &git)?,
         None => PathBuf::from(source),
     };
-    let path = path.canonicalize().map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let path = path.canonicalize().map(|path| plain_path(&path)).map_err(|error| format!("could not open {}: {error}", path.display()))?;
     let name = inspect(&path, &source_root()?)?.name;
     if let Some(existing) = registry.extensions.iter().position(|item| item.name == name) {
         if !force && registry.extensions[existing].path != path {
@@ -542,6 +554,13 @@ mod tests {
         }
     }
 
+    /// A `file://` URL for a path on this machine, with the separators a URL takes. Windows
+    /// writes `file:///C:/dir`, everything else `file:///dir`.
+    fn file_url(path: &Path) -> String {
+        let text = path.display().to_string().replace('\\', "/");
+        if text.starts_with('/') { format!("file://{text}") } else { format!("file:///{text}") }
+    }
+
     /// Run git for a test: no hooks, and an identity of its own.
     fn test_git(directory: &Path, arguments: &[&str]) -> String {
         let identity = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Tau test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
@@ -556,7 +575,7 @@ mod tests {
             return;
         }
         let directory = tempfile::tempdir().unwrap();
-        let base = directory.path().canonicalize().unwrap();
+        let base = plain_path(&directory.path().canonicalize().unwrap());
         let paths = TauPaths::new(base.join(".tau"), base.join(".agents"));
         let repository = base.join("repository");
         std::fs::create_dir_all(&repository).unwrap();
@@ -570,7 +589,7 @@ mod tests {
         let first = commit("one");
         test_git(&repository, &["tag", "v1"]);
         commit("two");
-        let url = format!("file://{}", repository.display());
+        let url = file_url(&repository);
 
         // Another repository that, by whatever means, ends up in the same clone folder:
         // the file system folded two different names together, or an older build of this
@@ -650,6 +669,17 @@ mod tests {
         let read = read_registry(&paths);
         assert_eq!(read.extensions, registry.extensions);
         assert_eq!(read.built_for.as_deref(), Some("0.5.0"));
+    }
+
+    #[test]
+    fn a_manifest_path_is_written_the_way_cargo_reads_it_everywhere() {
+        assert_eq!(toml_string(Path::new("/src/tau/crates/tau-cli")), "\"/src/tau/crates/tau-cli\"");
+        // On Windows a joined path has backslashes; the manifest has `/` between the parts, and
+        // no escape to read past.
+        #[cfg(windows)]
+        assert_eq!(toml_string(&Path::new("C:\\src").join("crates").join("tau-cli")), "\"C:/src/crates/tau-cli\"");
+        // A name with a quote in it stays one name.
+        assert_eq!(toml_string(Path::new("/x/\"quoted\"")), "\"/x/\\\"quoted\\\"\"");
     }
 
     #[test]
