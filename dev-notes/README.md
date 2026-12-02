@@ -1006,6 +1006,38 @@ to run, and the second spelling is the one the refusal message recommends. A pro
 `sessions/` folder of its own is not guarded; only Tau's `.tau/sessions` is, because that is where
 the whole saved conversations of every project live, including the one being read.
 
+### 28. The tab title, which was already set
+
+[The list of differences](../docs/upstream.md) said this version set the terminal's tab title and
+did not move it, where the Python version animates it while a run is going. It was wrong in both
+halves: the title was written, and nothing about it moved, because the one place that built the
+string (`refresh_meters`) ran on *state* changes — a run settling, a model being switched — and not
+on the frame the interface already ticks for its own spinner.
+
+The fix is two lines of wiring and one decision about shape: **the title is state, not output.** It
+is a function of three values — busy, frame, label — asked of the app by `pub fn tab_title`, and a
+separate `queue_title` compares that against the last one asked for and writes only a change. Two
+things fall out of that which the old code could not have said. The moving part can be tested without
+a terminal, a session or a clock, which is where the rules about its rate belong; and "an idle
+interface asks for no titles" becomes an assertion rather than an emergent property of who happened
+to call the function.
+
+Three things found on the way:
+
+- **The mark goes at the front.** A tab bar that is narrow cuts from the right, so a title spelled
+  `tau · <name> <mark>` loses the name — the one part a person is reading — and keeps the animation.
+- **It moves on a slower clock than the transcript's spinner.** The redraw loop runs at thirty frames
+  a second; the spinner in the conversation is read close up and the tab is not, and a title rewritten
+  thirty times a second is traffic to the terminal for a thing nobody watches that finely. Three
+  frames per step, tested by asserting that two frames change nothing and the third does.
+- **A question is not "busy".** The first version counted an open question as work in flight, so the
+  tab spun while the interface waited for a person. That is the one state where *not* moving is the
+  message.
+
+The list of differences moved from "Not here" to "The same", and the interface guide says what the
+tab shows, which it had never done — the page described the sidebar, the meters and the keys, and not
+the one string visible when the window was not.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -1030,6 +1062,8 @@ These were made during the build without asking. Each can be made the other way.
 | The seen-before-write gate compares a result's timestamp with the file's last write, and says so. | Keeping a digest of every reading, which a restart loses and a branch cannot be reasoned about. |
 | `keep-secrets` guards reading a file whose name says what it holds, and not writing one. | Holding both ways, which refuses the placeholder a model is usually being asked to add. |
 | A source file's extension clears a guarded-looking name in `keep-secrets`. | Narrower patterns, which would still miss the next language someone names their key file in. |
+| The tab title is asked from state and written only when it changes. | Writing it wherever a figure was refreshed, which is what left it frozen. |
+| The tab title's mark leads the name. | Trailing it, which a narrow tab bar cuts off along with the name. |
 | RPC `fork` copies into a new session, like `/fork`. | Going back in place, as the Python version's `fork` does. That is `branch` here. |
 | Leaving the interface waits at most five seconds for the session to close. | Waiting until it has. |
 | An extension has three seconds for `agent_settled`; then Tau goes on without it and says so. | Waiting for it as long as it takes, as the Python version does. |

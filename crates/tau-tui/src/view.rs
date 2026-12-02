@@ -16,7 +16,7 @@ const MAX_EDITOR_ROWS: usize = 8;
 const MAX_COMPLETIONS: usize = 8;
 const SIDEBAR_WIDTH: u16 = 34;
 const MIN_WIDTH_FOR_SIDEBAR: u16 = 96;
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub(crate) const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 fn welcome(theme: &Theme) -> Vec<Line<'static>> {
     let muted = Style::new().fg(theme.muted);

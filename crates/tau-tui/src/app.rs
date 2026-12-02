@@ -217,6 +217,10 @@ pub struct App {
     pub(crate) running: bool,
     pub(crate) run_started: Option<Instant>,
     pub(crate) spinner: usize,
+    /// The session's name, or the folder it is in, as the tab title shows it.
+    pub(crate) tab_label: String,
+    /// The title last asked of the terminal, so that a frame that changes nothing writes nothing.
+    title_asked: Option<String>,
     pub(crate) opening: bool,
     /// What was entered before a session was open, in order. Sent once there is one.
     pending: Vec<String>,
@@ -427,6 +431,10 @@ impl App {
             running: false,
             run_started: None,
             spinner: 0,
+            // The folder the session is being opened in, until there is a name to show instead. The
+            // title is written before the session exists, so this is what a tab says while Tau starts.
+            tab_label: options.cwd.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            title_asked: None,
             opening: false,
             pending: initial_prompt.filter(|prompt| !prompt.trim().is_empty()).into_iter().collect(),
             waiting: VecDeque::new(),
@@ -627,10 +635,38 @@ impl App {
             queued: queued.steering.iter().chain(&queued.follow_up).map(|message| message.text()).collect(),
             branch: crate::git::branch(session.cwd()),
         };
-        let title = format!("\x1b]0;tau · {title}\x07");
-        if self.terminal_output.last() != Some(&title) {
-            self.terminal_output.push(title);
+        self.tab_label = title;
+        self.queue_title();
+    }
+
+    /// What the tab should say right now: Tau, the session's name, and while a run or an opening is
+    /// in flight a mark that moves. The mark comes first because a narrow tab bar cuts the name off
+    /// the right, and the one thing worth seeing there is whether this session is working.
+    ///
+    /// It is the state and not the escape sequence, so that a test can ask what the tab says without
+    /// wanting a terminal, and so that `queue_title` is the only place the spelling of an OSC is
+    /// written.
+    pub fn tab_title(&self) -> String {
+        title_for(self.busy(), self.spinner, &self.tab_label)
+    }
+
+    /// Whether the interface is the kind of busy that a person in another tab would want told: a run
+    /// going, or a session still opening. A question on screen is not this; it asks to be answered,
+    /// and says so in the tab by holding still.
+    fn busy(&self) -> bool {
+        self.running || self.opening
+    }
+
+    /// Ask the terminal for the title this state calls for, when it is not already what the last one
+    /// asked for. Every frame would otherwise write it again, and a tab title that is rewritten
+    /// thirty times a second is noise on the wire to the terminal.
+    fn queue_title(&mut self) {
+        let title = self.tab_title();
+        if self.title_asked.as_deref() == Some(title.as_str()) {
+            return;
         }
+        self.title_asked = Some(title.clone());
+        self.terminal_output.push(format!("\x1b]0;{title}\x07"));
     }
 
     fn note(&mut self, level: NoticeLevel, text: impl Into<String>) {
@@ -1755,8 +1791,9 @@ impl App {
             self.quit_armed = None;
             released = true;
         }
-        if self.running || self.opening {
+        if self.busy() {
             self.spinner = self.spinner.wrapping_add(1);
+            self.queue_title();
             return true;
         }
         released
@@ -1805,9 +1842,92 @@ pub enum Incoming {
     Event(Box<SessionEvent>),
 }
 
+/// The tab title for a state, where the whole of it is decided: Tau, the name it was given, and while
+/// a run or an opening is in flight a mark that moves. Before a session is open there is no name, and
+/// the folder is what the label holds.
+///
+/// This is a function of three values rather than a read of the app so that the two rules that matter
+/// — the mark is only there while the interface is busy, and it moves every three frames rather than
+/// every one — can be looked at without a session, a terminal or a clock.
+fn title_for(busy: bool, frame: usize, label: &str) -> String {
+    let named = match label.is_empty() {
+        true => "tau".to_owned(),
+        false => format!("tau · {label}"),
+    };
+    match busy {
+        // Three frames of the clock to a step of the title: at thirty frames a second the
+        // transcript's own spinner moves too fast for a tab bar to be worth reading, and a title that
+        // changes thirty times a second is traffic the terminal has no use for.
+        true => format!("{} {named}", crate::view::SPINNER[frame / 3 % crate::view::SPINNER.len()]),
+        false => named,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_title_names_tau_and_the_session() {
+        assert_eq!(title_for(false, 0, "payments"), "tau · payments");
+        // With nothing named yet — before the session is open — the word alone is what a tab can say.
+        assert_eq!(title_for(false, 0, ""), "tau");
+    }
+
+    #[test]
+    fn the_mark_is_only_there_while_there_is_work() {
+        let idle = title_for(false, 7, "payments");
+        let working = title_for(true, 7, "payments");
+        assert!(working.ends_with("tau · payments"), "{working}");
+        assert!(!idle.starts_with(crate::view::SPINNER[0]), "the idle title carries a mark: {idle}");
+        assert!(crate::view::SPINNER.iter().any(|mark| working.starts_with(*mark)), "{working} should begin with a spinner frame");
+        // The mark is at the front, because a narrow tab bar cuts the name off and not the mark.
+        assert!(working.chars().next().is_some_and(|first| !first.is_ascii()), "{working}");
+    }
+
+    #[test]
+    fn the_mark_moves_every_three_frames_and_not_every_one() {
+        // The clock counts frames of the redraw loop; the title steps more slowly than the
+        // transcript's own spinner, which is read at a different distance.
+        assert_eq!(title_for(true, 0, "x"), title_for(true, 1, "x"));
+        assert_eq!(title_for(true, 1, "x"), title_for(true, 2, "x"));
+        assert_ne!(title_for(true, 2, "x"), title_for(true, 3, "x"));
+        // And it comes round again rather than growing without limit.
+        let cycle = crate::view::SPINNER.len() * 3;
+        assert_eq!(title_for(true, 4, "x"), title_for(true, 4 + cycle, "x"));
+        assert_eq!(title_for(true, 4 + cycle * 7, "x"), title_for(true, 4, "x"));
+    }
+
+    #[test]
+    fn the_terminal_is_asked_for_a_title_once_per_change_and_not_while_nothing_moves() {
+        // A title rewritten every frame is traffic to the terminal for a thing nobody watches that
+        // closely, and on a slow connection it is the kind of write that shows up as the interface
+        // falling behind.
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let paths = tau_coding::paths::TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        let catalog = Catalog::builtin().unwrap_or_else(|error| panic!("{error}"));
+        let mut app = App::new(SessionOptions::new(paths, directory.path(), tau_coding::config::Config::default(), catalog), None);
+
+        app.queue_title();
+        let asked = app.terminal_output.len();
+        assert_eq!(asked, 1, "the first title is worth asking for");
+        for _ in 0..20 {
+            app.queue_title();
+        }
+        assert_eq!(app.terminal_output.len(), asked, "the same title was asked twenty-one times");
+
+        // What the interface is doing is a change; so is the name it is called by. Nothing else is.
+        app.running = true;
+        app.queue_title();
+        assert_eq!(app.terminal_output.len(), asked + 1, "a run starting did not change what the tab says");
+        let asked = app.terminal_output.len();
+        app.spinner += 3;
+        app.queue_title();
+        assert_eq!(app.terminal_output.len(), asked + 1, "the mark did not move the title");
+        app.tab_label = "payments".to_owned();
+        app.queue_title();
+        assert_eq!(app.terminal_output.len(), asked + 2, "a renamed session is a new title");
+    }
 
     #[tokio::test]
     async fn what_the_interface_waits_for_is_over_also_when_it_fails_inside_tau() {

@@ -91,6 +91,11 @@ paste belongs to a command, Enter first expands it for review.
 - Interrupting gives queued messages back to you: they return to the prompt.
 - A message that comes back is never dropped. If you have typed something by the time it
   arrives, it is put in front of that.
+- The tab title says `tau · <the session's name>` while it waits, and carries a moving mark at
+  the front while a run is going or a session is still opening. It is the one thing about this
+  window visible from another tab, so the mark comes first: a narrow tab bar cuts the name off
+  from the right. A question on screen is not shown there — a question asks to be answered, and
+  holds the title still.
 
 ## Reading the conversation
 
