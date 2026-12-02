@@ -133,8 +133,11 @@ gateway) during setup, run `tau login` and choose **add**, or do it in one line:
 tau login local --url http://localhost:11434/v1 --model qwen3-coder
 ```
 
-Tau asks for an API key; press enter when the server needs none. The provider's connection
-facts (name, URL, model ids) are saved to `~/.tau/providers.json`, which Tau owns and rewrites,
+Tau asks for an API key; press enter when the server needs none. If the server does reasoning,
+list the thinking levels it accepts (`low medium high`, say) and how it takes the choice
+(`qwen`, `deepseek`, or blank for the OpenAI `reasoning_effort` default); you can then set a
+level with `/thinking` as with any other model. The provider's connection facts (name, URL,
+model ids, thinking levels) are saved to `~/.tau/providers.json`, which Tau owns and rewrites,
 and the key, if any, to `~/.tau/credentials.json`. `tau providers`, `tau models`, `/model` and
 `/login` then show it like any other provider. Use it with
 `tau --provider local --model qwen3-coder`.

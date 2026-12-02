@@ -491,9 +491,10 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
         Command::Update { models, offline } => update(paths, models, offline).await,
         Command::Local { action, target, yes, offline } => local(paths, action, target, yes, offline).await,
         Command::Providers { json } => providers(paths, json),
-        Command::Login { provider, api_key, url, models } => {
+        Command::Login { provider, api_key, url, models, thinking, thinking_format } => {
             let (_, catalog) = load_catalog(paths)?;
-            login::run(paths, &catalog, provider, api_key, url, models).await
+            let new = url.map(|url| login::NewProvider { name: provider.clone(), url: Some(url), models, thinking, thinking_format });
+            login::run(paths, &catalog, provider, api_key, new).await
         }
         Command::Logout { provider } => logout(paths, &provider),
         Command::Trust { decision, cwd } => trust(paths, decision, cwd),

@@ -231,6 +231,12 @@ pub enum Command {
         /// A model to list under a newly added provider. Repeat for more than one.
         #[arg(long = "model", value_name = "ID")]
         models: Vec<String>,
+        /// Thinking levels a newly added server accepts (blank or omitted for none).
+        #[arg(long, value_name = "LEVELS", requires = "url")]
+        thinking: Option<String>,
+        /// How a newly added server takes the level (openai, qwen, deepseek, ...); implies --thinking.
+        #[arg(long, value_name = "FORMAT", requires = "thinking")]
+        thinking_format: Option<String>,
     },
     /// Remove the saved credentials of a provider.
     Logout { provider: String },

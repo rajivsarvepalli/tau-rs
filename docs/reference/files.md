@@ -15,7 +15,7 @@ manages.
 | `skills/`, `prompts/`, `themes/` | You | Your [skills, prompt templates](../guides/skills-and-prompts.md) and [themes](../guides/themes.md). |
 | `state.json` | Tau | What Tau remembers between runs: the model used last, favorite models, the thinking level chosen for each model, the theme. |
 | `local-models.json` | Tau | Last [llama.cpp inventory](../guides/local-models.md) and observed statuses, bound to one endpoint. No API key. |
-| `providers.json` | Tau | Providers added with `tau login NAME --url URL`, such as a local OpenAI-compatible server. Connection facts and model ids only. The key lives in `credentials.json`. |
+| `providers.json` | Tau | Providers added with `tau login NAME --url URL`, such as a local OpenAI-compatible server: connection facts, model ids and thinking levels. The key lives in `credentials.json`. |
 | `public-models.json` | Tau | Last complete [public catalog refresh](../guides/providers-and-models.md#refreshing-model-lists). Model facts and HTTP cache tags only. No credentials, account inventories or provider endpoints. It can be removed to go back to the shipped list. |
 | `credentials.json` | Tau | Saved API keys and account logins. Readable by you only. It is not encrypted. |
 | `trust.json` | Tau | [Trust decisions](../guides/project-trust.md) by directory. |

@@ -7,7 +7,7 @@ use tau_ai::{BoxFuture, CancellationToken};
 use tau_coding::catalog::{Catalog, ProviderEntry};
 use tau_coding::credentials::{Credential, CredentialStore};
 use tau_coding::login::{LoginMethod, login_methods, login_with_oauth, resolve_login_name, save_api_key};
-use tau_coding::managed_providers::{ManagedProvider, ManagedProviders, normalize_base_url};
+use tau_coding::managed_providers::{ManagedProvider, ManagedProviders, normalize_base_url, normalize_thinking_format};
 use tau_coding::oauth::{LoginUi, OAuthError};
 use tau_coding::paths::TauPaths;
 use tau_coding::provider_runtime::auth_status;
@@ -111,9 +111,20 @@ enum Choice {
     Add,
 }
 
+/// The arguments that define a new server added during setup: a base URL, its models, and how
+/// it takes a thinking level. Any part left out of a non-interactive call is asked for.
+pub struct NewProvider {
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub models: Vec<String>,
+    pub thinking: Option<String>,
+    pub thinking_format: Option<String>,
+}
+
 /// Collect the facts for a new local OpenAI-compatible server and save it. Any argument left
 /// blank is asked for. A key is optional: a server on this machine may need none.
-async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, name: Option<String>, url: Option<String>, models: Vec<String>) -> Result<ExitCode, String> {
+async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, args: NewProvider) -> Result<ExitCode, String> {
+    let NewProvider { name, url, models, thinking, thinking_format } = args;
     let credentials = CredentialStore::new(paths.credentials_file());
     let name = match name {
         Some(name) => resolve_login_name(&name).0,
@@ -139,6 +150,32 @@ async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, name: Option<St
     if models.is_empty() {
         return Err("list at least one model the server serves.".to_owned());
     }
+    let thinking = match thinking {
+        Some(line) => line,
+        None => {
+            read_line("Thinking levels the server accepts, separated by spaces (off minimal low medium high xhigh max; blank for none): ".to_owned()).await?
+        }
+    };
+    let thinking_levels = tau_coding::thinking::parse_levels(&thinking.split_whitespace().collect::<Vec<_>>()).map_err(|error| error.to_string())?;
+    let thinking_levels = thinking_levels.into_iter().map(|level| level.as_str().to_owned()).collect::<Vec<_>>();
+    let thinking_format = if thinking_levels.is_empty() {
+        None
+    } else {
+        let line = match thinking_format {
+            Some(format) => format,
+            None => {
+                read_line(
+                    "How the server takes the level - openai, qwen, qwen-chat-template, deepseek, openrouter, zai, together (blank for openai): ".to_owned(),
+                )
+                .await?
+            }
+        };
+        match normalize_thinking_format(&line) {
+            Some(format) => Some(format),
+            None if line.trim().is_empty() => None,
+            None => return Err(format!("unknown thinking format: {line}. Try one of: {}.", tau_coding::managed_providers::THINKING_FORMATS.join(", "))),
+        }
+    };
     let key = read_secret(&format!("API key for {name} (blank if none, not shown): "))?;
     let provider = ManagedProvider {
         name: name.clone(),
@@ -148,6 +185,8 @@ async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, name: Option<St
         api_key_env: None,
         models: models.clone(),
         default_model: Some(models[0].clone()),
+        thinking_levels,
+        thinking_format,
         context_windows: Default::default(),
     };
     ManagedProviders::upsert(paths, provider).map_err(|error| error.to_string())?;
@@ -164,17 +203,10 @@ async fn add_local_provider(paths: &TauPaths, catalog: &Catalog, name: Option<St
     Ok(ExitCode::SUCCESS)
 }
 
-pub async fn run(
-    paths: &TauPaths,
-    catalog: &Catalog,
-    provider: Option<String>,
-    api_key: bool,
-    url: Option<String>,
-    models: Vec<String>,
-) -> Result<ExitCode, String> {
+pub async fn run(paths: &TauPaths, catalog: &Catalog, provider: Option<String>, api_key: bool, new: Option<NewProvider>) -> Result<ExitCode, String> {
     let credentials = CredentialStore::new(paths.credentials_file());
-    if url.is_some() {
-        return add_local_provider(paths, catalog, provider, url, models).await;
+    if let Some(new) = new {
+        return add_local_provider(paths, catalog, new).await;
     }
     let (entry, wanted) = match provider {
         Some(name) => {
@@ -187,7 +219,10 @@ pub async fn run(
             (entry, wanted)
         }
         None => match choose_provider(catalog, &credentials).await? {
-            Choice::Add => return add_local_provider(paths, catalog, None, None, Vec::new()).await,
+            Choice::Add => {
+                return add_local_provider(paths, catalog, NewProvider { name: None, url: None, models: Vec::new(), thinking: None, thinking_format: None })
+                    .await;
+            }
             Choice::Existing(entry) => (*entry, None),
         },
     };

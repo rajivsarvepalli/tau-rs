@@ -16,6 +16,18 @@ use crate::catalog::{Catalog, ProviderKind, ProviderTable};
 use crate::fsutil::{FileLock, write_private_atomic};
 use crate::paths::TauPaths;
 
+/// The `compat.thinkingFormat` names an OpenAI-compatible server understands.
+pub const THINKING_FORMATS: [&str; 7] = ["openai", "openrouter", "zai", "qwen", "qwen-chat-template", "deepseek", "together"];
+
+/// Normalize a thinking format word, or `None` when it is blank or unknown.
+pub fn normalize_thinking_format(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    if value.is_empty() {
+        return None;
+    }
+    THINKING_FORMATS.iter().find(|name| *name == &value).map(|name| (*name).to_owned())
+}
+
 pub const VERSION: u32 = 1;
 const FILE_LIMIT: u64 = 1024 * 1024;
 
@@ -48,6 +60,16 @@ pub struct ManagedProvider {
     pub models: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// The thinking levels the server accepts, by Tau's name (off, minimal, low, medium,
+    /// high, xhigh, max). Empty means Tau offers none and sends no reasoning effort. When set,
+    /// an OpenAI-compatible server receives the choice as `reasoning_effort`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thinking_levels: Vec<String>,
+    /// The request field a thinking level is sent as, for an OpenAI-compatible server that
+    /// differs from `reasoning_effort`: one of openai, openrouter, zai, qwen, qwen-chat-template,
+    /// deepseek, together. Empty means the OpenAI default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_format: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub context_windows: BTreeMap<String, u64>,
 }
@@ -69,6 +91,8 @@ impl ManagedProvider {
             api_key_env: self.api_key_env.clone(),
             models: (!self.models.is_empty()).then(|| self.models.clone()),
             default_model: self.default_model.clone(),
+            thinking_levels: (!self.thinking_levels.is_empty()).then(|| self.thinking_levels.clone()),
+            compat: self.thinking_format.clone().map(|format| serde_json::Map::from_iter([("thinkingFormat".to_owned(), serde_json::Value::String(format))])),
             context_windows: (!self.context_windows.is_empty()).then(|| self.context_windows.clone()),
             ..ProviderTable::default()
         }
@@ -216,6 +240,8 @@ mod tests {
                 api_key_env: None,
                 models: vec!["qwen3-coder".into()],
                 default_model: None,
+                thinking_levels: Vec::new(),
+                thinking_format: None,
                 context_windows: BTreeMap::new(),
             },
         )
@@ -254,6 +280,8 @@ mod tests {
                 credential_name: None,
                 api_key_env: None,
                 default_model: None,
+                thinking_levels: Vec::new(),
+                thinking_format: None,
                 context_windows: BTreeMap::new(),
             },
         )
@@ -282,6 +310,8 @@ mod tests {
                 credential_name: None,
                 api_key_env: None,
                 default_model: None,
+                thinking_levels: Vec::new(),
+                thinking_format: None,
                 context_windows: BTreeMap::new(),
             },
         )
@@ -289,5 +319,33 @@ mod tests {
         assert!(ManagedProviders::remove(&paths, "gone").unwrap().is_some());
         assert!(ManagedProviders::remove(&paths, "gone").unwrap().is_none());
         assert!(ManagedProviders::load(&paths).is_empty());
+    }
+
+    #[test]
+    fn thinking_levels_and_format_reach_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        ManagedProviders::upsert(
+            &paths,
+            ManagedProvider {
+                name: "sushi".into(),
+                base_url: "http://localhost:8000".into(),
+                models: vec!["qwen-thinking".into()],
+                default_model: Some("qwen-thinking".into()),
+                thinking_levels: vec!["low".into(), "medium".into(), "high".into()],
+                thinking_format: normalize_thinking_format("qwen"),
+                display_name: None,
+                credential_name: None,
+                api_key_env: None,
+                context_windows: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+        let catalog = with_managed_providers(Catalog::default(), &paths);
+        let entry = catalog.provider("sushi").unwrap();
+        assert_eq!(entry.thinking_levels("qwen-thinking").iter().map(|level| level.as_str()).collect::<Vec<_>>(), ["low", "medium", "high"]);
+        assert_eq!(entry.compat_for("qwen-thinking")["thinkingFormat"], serde_json::json!("qwen"));
+        assert_eq!(normalize_thinking_format("bogus"), None);
+        assert_eq!(normalize_thinking_format(""), None);
     }
 }
