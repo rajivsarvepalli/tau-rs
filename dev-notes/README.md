@@ -1536,3 +1536,38 @@ The test drops one reply out of two and asserts which survived.
 One wording decision: `seconds(90.0)` says *90 seconds* and not *a minute and a half*. A limit
 restated in units it was not given in is a limit the model has to convert back, and the answer
 should read like the argument.
+
+### 40. An interrupt test that measured the machine instead of the run
+
+`an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close` exists to prove that a session
+which never finishes closing does not hold Tau open: the answer is printed, the run ends, and the
+interrupt arrives while the close is hung. The test asserted the answer had been printed. On a
+loaded ubuntu runner it failed with `left: ""  right: "an answer\n"` -- and the answer was never
+going to appear, because the interrupt had already ended the prompt.
+
+The press was scheduled by `sleep(150ms)`. That number is a guess about how fast the machine is,
+and CI is the place where such guesses stop being true. A test that interrupts on a timer is not
+testing the interrupt's effect; it is testing that the runner is quicker than 150 ms.
+
+The parked extension now says so:
+
+```rust
+self.1.store(true, Ordering::SeqCst);   // I am at the point the run cannot leave
+std::future::pending::<()>().await;
+```
+
+and the press waits for that flag, bounded so a case that parks on nothing at all (`!sleep 30`,
+which is *stopped* rather than stuck) still presses. The interrupt now arrives during the close
+because the run said it was in the close, not because a stopwatch said so.
+
+**Proof that the fix does the work, both directions.** With the timer restored and the press fired
+at 1 ms -- which is what a runner slower than the timer amounts to -- the test fails with exactly
+CI's message. With the park-wait but its budget cut to a single poll, so the press still beats the
+park, the same failure. At full budget, it passes. So the assertion is not decorative and the
+wait is what carries it.
+
+The general shape: a fixed delay in a test is a claim about hardware. Where the code under test can
+be asked whether it has arrived, ask it. This is the fourth time this session a timer-based
+synchronization has been replaced by a signal from the thing being timed (`ready.txt`, the
+first-line grace, the stop-vs-drain ordering, and now the interrupt), which suggests it wants to be
+a rule rather than four repairs.
