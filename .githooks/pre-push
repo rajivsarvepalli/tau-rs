@@ -1,0 +1,23 @@
+#!/bin/sh
+# Pre-push: refuse to push tracked content that contains a merge conflict marker.
+#
+# Three times in one session a `git add -A` after an unfinished rebase committed markers as
+# content, and every other tool accepted them: in Markdown prose a line of `=======` is a heading
+# underline, and in a comment it is a comment. `cargo fmt`, `clippy` and the tests are all happy
+# with a file that is half a merge.
+#
+# This is the same check crates/tau-coding/tests/docs.rs makes, moved to the one moment where it
+# still costs nothing to fix.
+set -u
+
+markers=$(git grep -n -E '^(<<<<<<< |=======$|>>>>>>> )' -- . 2>/dev/null)
+if [ -n "$markers" ]; then
+    echo "refusing to push: tracked files contain merge conflict markers." >&2
+    echo "$markers" | sed 's/^/    /' >&2
+    echo "" >&2
+    echo "Finish the merge (resolve, then 'git add'), or undo it ('git rebase --quit' /" >&2
+    echo "'git cherry-pick --abort'), then run the same files through:" >&2
+    echo "    dev-notes/README.md -> python3 /tmp/resolve_journal.py" >&2
+    exit 1
+fi
+exit 0
