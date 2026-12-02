@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Eighteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Nineteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -59,6 +59,8 @@ are for:
   in, and only what can be known about it.
 - [seen-before-write](../../extensions/seen-before-write/src/lib.rs) will not let a `write` cover
   a file nobody has been shown.
+- [keep-secrets](../../extensions/keep-secrets/src/lib.rs) keeps the contents of files whose
+  names say what they hold — `.env`, `~/.ssh/id_ed25519` — out of the conversation.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -243,6 +245,21 @@ limit you set, and says so in the conversation so the model finishes instead of 
 tool. Reading is never held back, because a wrap-up often has to look something up to describe it.
 A tool gate that blocks without an alternative gets the same call again, from a different tool if
 nothing else comes to mind.
+
+A gate can also stand between the model and a file on the machine.
+[keep-secrets](../../extensions/keep-secrets/src/lib.rs) holds back any tool call that names a
+file whose name says what it holds — `.env`, `credentials.json`, `id_ed25519`, anything under
+`~/.ssh` — whatever the tool is called, because a search tool that prints a key file is the same
+file reaching the model by another route. Two decisions in it are worth copying:
+
+- It guards contents coming *in*, not bytes going *out*. `write` and `edit` are left alone, so a
+  placeholder can still be put in `.env`; a model that was refused a file cannot have read it.
+- Every refusal names the way past itself (`!grep -m1 NAME .env`, `/secrets add .env`), because a
+  guard that only says no is a guard that gets uninstalled the first time it is in the way of
+  something real.
+
+It is a speed bump, not a sandbox, and the documentation of it says so: a shell line cannot be
+proved to do nothing with a file, so the gate reads the plain cases and not the clever ones.
 
 Tau reads extension names once when the session opens. Of two with the same name, only
 the first is used. An extension whose name panics is skipped. `/resources` reports both problems.
