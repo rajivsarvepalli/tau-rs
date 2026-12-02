@@ -139,6 +139,11 @@ two problems, and the other two could not be shown from its code:
 - **Extensions that guard the machine**: `permission-gate` holds back shell commands that are hard
   to undo, and `keep-secrets` holds a model's read of `.env`, a private key, or a saved login
   altogether. Neither is in the Python version, and neither is on by default here.
+
+- **Gates on files, not only on commands**: `hands-off` keeps the agent out of paths the project
+  pins in `.tau/pins` or with `/pin`. The Python version has no equivalent, and it is not on by
+  default here either.
+
 - **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/context`, `/resources`, `/help`
   (also `/?`), and `/status` as another name for `/session`.
 - **Export to Markdown**, next to HTML and JSONL.
@@ -248,6 +253,10 @@ fixed route settings.
   git-context, seen-before-write, keep-secrets,
   and format-on-write. `/undo`, which puts a file back the way it was before the model changed it, is not in
   the Python version in any form.
+
+  [the guide](guides/extensions.md) shows how, and six of the nine examples here are the Python
+  version's own six, in Rust.
+
 - Widgets in the interface, key interceptors, and replacing the main view. An extension
   publishes notices, status lines and messages, and can ask the user a question.
 - A tool that draws its own call and result (`render_call`, `render_result`). The interface
