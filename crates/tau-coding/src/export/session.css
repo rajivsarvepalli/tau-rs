@@ -1,0 +1,68 @@
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #fbfbfa; --fg: #1f2328; --muted: #505964; --line: #d9dce0;
+  --user: #eef4ff; --tool: #f1f2f2; --error: #b42318; --accent: #2458b0;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15171a; --fg: #e6e8eb; --muted: #aab3bf; --line: #383d46;
+  --user: #1c2738; --tool: #202329; --error: #ff938a; --accent: #9ac2ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #15171a; --fg: #e6e8eb; --muted: #aab3bf; --line: #383d46;
+    --user: #1c2738; --tool: #202329; --error: #ff938a; --accent: #9ac2ff;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, sans-serif; }
+main { max-width: 960px; margin: auto; padding: 28px clamp(16px, 4vw, 36px) 48px; overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.25; }
+h1 { font-size: 26px; margin: 0 0 6px; }
+h2 { font-size: 20px; margin: 32px 0 8px; }
+h3 { font-size: 16px; }
+a { color: var(--accent); }
+.meta, footer, .row-meta { color: var(--muted); font-size: 13px; }
+.meta p { margin: 2px 0; }
+.nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 12px 0; margin-top: 15px; border-block: 1px solid var(--line); }
+.nav a { font-weight: 600; }
+.controls { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; padding: 10px 0 0; }
+.controls label { display: inline-flex; gap: 5px; align-items: center; }
+.controls input[type="search"] { max-inline-size: 180px; }
+.controls fieldset { display: inline-flex; flex-wrap: wrap; gap: 8px; border: 0; padding: 0; margin: 0; }
+button, select, input[type="search"] { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.transcript-row { margin: 15px 0; scroll-margin-top: 12px; }
+.transcript-row:target { border-inline-start: 3px solid var(--accent); padding-inline-start: 8px; }
+.role { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.user .body { background: var(--user); border-radius: 8px; padding: 10px 14px; white-space: pre-wrap; }
+.assistant .body > :first-child { margin-top: 0; }
+.assistant .body > :last-child { margin-bottom: 0; }
+pre, code { font: 13px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+pre { background: var(--tool); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; white-space: pre-wrap; }
+:not(pre) > code { background: var(--tool); border-radius: 4px; padding: 1px 5px; }
+details { border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; background: var(--tool); }
+details > summary { cursor: pointer; padding: 6px 12px; font-size: 13px; color: var(--muted); }
+details > .inner { padding: 0 12px 10px; }
+details pre { border: 0; padding: 0; }
+.failed > summary, .error { color: var(--error); }
+.note { color: var(--muted); font-size: 13px; }
+img { max-width: 100%; height: auto; }
+.tree { list-style: none; margin: 0; padding: 0; }
+.tree > li { border-bottom: 1px solid var(--line); padding-block: 5px; }
+.tree details { margin: 0; }
+.tree details summary { font-size: 14px; }
+.tree .row-meta { margin-inline-start: 8px; }
+.tree [aria-current] { font-weight: 700; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 14px; }
+.stats div { border-top: 1px solid var(--line); padding: 6px 0; }
+.stats dt { color: var(--muted); font-size: 13px; }
+.stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+.usage-bars { list-style: none; margin: 0; padding: 0; }
+.usage-bars li { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(90px, 3fr) minmax(70px, 1fr); gap: 8px; align-items: center; }
+meter { width: 100%; accent-color: var(--accent); }
+table { border-collapse: collapse; } th, td { border: 1px solid var(--line); padding: 4px 8px; }
+footer { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 12px; }

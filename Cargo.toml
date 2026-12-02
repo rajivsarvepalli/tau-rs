@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = ["crates/tau-ai", "crates/tau-agent", "crates/tau-coding", "crates/tau-tui", "crates/tau-cli", "extensions/*"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "A small, readable terminal coding agent: the Rust rewrite of Tau."
+
+[workspace.dependencies]
+tau-ai = { path = "crates/tau-ai", version = "0.5.0" }
+tau-agent = { path = "crates/tau-agent", version = "0.5.0" }
+tau-coding = { path = "crates/tau-coding", version = "0.5.0" }
+tau-tui = { path = "crates/tau-tui", version = "0.5.0" }
+tau-cli = { path = "crates/tau-cli", version = "0.5.0" }
+
+async-stream = "0.3"
+bytes = "1"
+crc32fast = "1"
+hmac = "0.12"
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "http2",
+    "system-proxy",
+    "json",
+    "form",
+    "query",
+    "stream",
+    "socks",
+    "gzip",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+tokio-util = { version = "0.7", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# Dependencies are built without debug info to keep the target folder small.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

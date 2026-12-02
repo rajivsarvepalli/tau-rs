@@ -1,0 +1,623 @@
+//! The `tau` binary itself, run on a scripted model in a scratch home: print mode, RPC mode,
+//! what counts as a command, sessions on disk, and the flags that are refused.
+
+#![allow(clippy::unwrap_used)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+/// A scratch home and project. Nothing outside it is read or written.
+struct Sandbox {
+    root: tempfile::TempDir,
+}
+
+struct Run {
+    status: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("project")).unwrap();
+        Self { root }
+    }
+
+    fn project(&self) -> PathBuf {
+        self.root.path().join("project").canonicalize().unwrap()
+    }
+
+    /// `tau` in the project, with the model's scripted turns, not started yet.
+    fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
+        let script = self.root.path().join("script.json");
+        let turns: Vec<Value> = answers.iter().map(|text| serde_json::json!({"text": text})).collect();
+        std::fs::write(&script, serde_json::to_string(&turns).unwrap()).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
+        command
+            .args(arguments)
+            .current_dir(self.project())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.root.path().join("user"))
+            .env("TAU_HOME", self.root.path().join("user/.tau"))
+            .env("TAU_NO_HANDOVER", "1")
+            .env("TAU_FAKE_PROVIDER", &script);
+        command
+    }
+
+    /// Run `tau` in the project. `answers` are the model's scripted turns; `piped` is
+    /// standard input, which is closed when there is none.
+    fn tau(&self, answers: &[&str], arguments: &[&str], piped: Option<&str>) -> Run {
+        let mut command = self.command(answers, arguments);
+        command.stdin(if piped.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        if let Some(piped) = piped {
+            child.stdin.take().unwrap().write_all(piped.as_bytes()).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        Run {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
+    fn sessions(&self) -> Vec<Value> {
+        let listed = self.tau(&[], &["sessions", "--json"], None);
+        assert_eq!(listed.status, 0, "{}", listed.stderr);
+        serde_json::from_str(&listed.stdout).unwrap()
+    }
+}
+
+#[test]
+fn update_needs_an_explicit_online_refresh_and_keeps_the_cache_when_refused() {
+    let sandbox = Sandbox::new();
+    let home = sandbox.root.path().join("user/.tau");
+    std::fs::create_dir_all(&home).unwrap();
+    let cache = home.join("public-models.json");
+    std::fs::write(&cache, "leave this alone").unwrap();
+    let bare = sandbox.tau(&[], &["update"], None);
+    assert_eq!(bare.status, 1);
+    assert!(bare.stderr.contains("no self-update source"));
+    let flag = sandbox.tau(&[], &["update", "--models", "--offline"], None);
+    assert_eq!(flag.status, 1);
+    assert!(flag.stderr.contains("offline mode"));
+    let env = sandbox.command(&[], &["update", "--models"]).env("TAU_OFFLINE", "1").output().unwrap();
+    assert_eq!(env.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&env.stderr).contains("offline mode"));
+    std::fs::write(home.join("config.toml"), "offline = true\n").unwrap();
+    let config = sandbox.tau(&[], &["update", "--models"], None);
+    assert_eq!(config.status, 1);
+    assert!(config.stderr.contains("offline mode"));
+    assert_eq!(std::fs::read_to_string(&cache).unwrap(), "leave this alone");
+    assert!(!home.join(".public-models.json.lock").exists());
+}
+
+/// The text of the user messages a JSON-mode run reports, in order.
+fn user_messages(run: &Run) -> Vec<String> {
+    let events = run.stdout.lines().map(|line| serde_json::from_str::<Value>(line).unwrap_or_else(|error| panic!("not JSON: {line}: {error}")));
+    events
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "user")
+        .map(|event| match &event["message"]["content"] {
+            Value::String(text) => text.clone(),
+            blocks => blocks[0]["text"].as_str().unwrap_or_default().to_owned(),
+        })
+        .collect()
+}
+
+fn exists(path: &Path) -> bool {
+    path.try_exists().unwrap()
+}
+
+#[test]
+fn print_mode_answers_once_and_the_session_is_on_disk() {
+    let sandbox = Sandbox::new();
+    let run = sandbox.tau(&["hello from the model"], &["-p", "say hello"], None);
+    assert_eq!((run.status, run.stdout.as_str()), (0, "hello from the model\n"), "{}", run.stderr);
+
+    let sessions = sandbox.sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!((sessions[0]["firstMessage"].as_str(), sessions[0]["messageCount"].as_u64()), (Some("say hello"), Some(2)));
+    let table = sandbox.tau(&[], &["sessions"], None);
+    let row = table.stdout.lines().next().unwrap();
+    assert!(row.contains("2 msgs") && row.contains("fake-model") && row.ends_with("say hello"), "{row}");
+
+    // -c goes on with it; the second request carries the first exchange.
+    let again = sandbox.tau(&["and again"], &["-c", "-p", "once more"], None);
+    assert_eq!(again.stdout, "and again\n");
+    assert_eq!(sandbox.sessions()[0]["messageCount"], 4);
+}
+
+#[test]
+fn json_mode_is_one_event_a_line_and_names_the_session_first() {
+    let sandbox = Sandbox::new();
+    let run = sandbox.tau(&["hi"], &["--mode", "json", "hello"], None);
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    let events: Vec<Value> = run.stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(events[0]["type"], "session_start");
+    assert_eq!(events[0]["sessionId"], sandbox.sessions()[0]["id"]);
+    assert_eq!(events.last().unwrap()["type"], "agent_settled");
+    assert_eq!(user_messages(&run), ["hello"]);
+
+    // A flag may come after the prompt, and a prompt that begins with a dash goes after `--`.
+    let after = sandbox.tau(&["hi"], &["hello", "there", "--mode", "json"], None);
+    assert_eq!(user_messages(&after), ["hello there"], "{}", after.stderr);
+    let dashed = sandbox.tau(&["hi"], &["--mode", "json", "--", "-1", "is", "a", "number"], None);
+    assert_eq!(user_messages(&dashed), ["-1 is a number"], "{}", dashed.stderr);
+}
+
+#[test]
+fn transcript_mode_writes_the_answer_to_one_stream_and_what_the_tools_did_to_the_other() {
+    let sandbox = Sandbox::new();
+    let mut command = sandbox.command(&[], &["--mode", "transcript", "say it"]);
+    let script = r#"[{"toolCalls": [{"name": "bash", "arguments": {"command": "echo from-the-tool", "description": "Echoing"}}]}, {"text": "All done."}]"#;
+    std::fs::write(sandbox.root.path().join("script.json"), script).unwrap();
+    let output = command.stdin(Stdio::null()).output().unwrap();
+    let (answer, rest) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{rest}");
+    assert_eq!(answer.trim(), "All done.", "standard output is the answer and nothing else");
+    assert!(rest.contains("echo from-the-tool") && rest.matches("from-the-tool").count() >= 2, "the call and its output: {rest}");
+
+    // In text mode the same run prints the answer only, on both streams.
+    let mut command = sandbox.command(&[], &["-p", "say it"]);
+    std::fs::write(sandbox.root.path().join("script.json"), script).unwrap();
+    let output = command.stdin(Stdio::null()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "All done.\n");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("from-the-tool"));
+}
+
+#[test]
+fn what_is_piped_in_comes_first_and_is_text_for_the_model_whatever_it_begins_with() {
+    let sandbox = Sandbox::new();
+    let piped = "!touch should-not-exist\n/quit\nthe rest of a file\n";
+    let run = sandbox.tau(&["read"], &["--mode", "json", "summarize this"], Some(piped));
+    assert_eq!(run.status, 0, "{}", run.stderr);
+    assert_eq!(user_messages(&run), ["!touch should-not-exist\n/quit\nthe rest of a file\n\nsummarize this"]);
+
+    // With nothing else, what is piped in is the prompt, and still not a command.
+    let alone = sandbox.tau(&["read"], &["--mode", "json"], Some("!touch should-not-exist"));
+    assert_eq!(user_messages(&alone), ["!touch should-not-exist"]);
+    assert!(!exists(&sandbox.project().join("should-not-exist")), "nothing that was piped in ran as a shell command");
+}
+
+#[test]
+fn a_command_is_what_the_user_typed_as_the_prompt() {
+    let sandbox = Sandbox::new();
+    let shell = sandbox.tau(&[], &["-p", "!echo from-the-shell"], None);
+    assert_eq!(shell.status, 0, "{}", shell.stderr);
+    assert!(shell.stdout.starts_with("$ echo from-the-shell\n") && shell.stdout.ends_with("from-the-shell\n"), "{}", shell.stdout);
+
+    let status = sandbox.tau(&[], &["-p", "/session"], None);
+    assert!(status.stdout.contains("Model: fake/fake-model"), "{}", status.stdout);
+
+    // A command and piped input together are refused: it is not clear what was meant, and
+    // running a command on text from a pipe is what must not happen.
+    for command in ["!cat", "/session"] {
+        let refused = sandbox.tau(&["never"], &["-p", command], Some("some text"));
+        assert_eq!(refused.status, 1);
+        assert!(refused.stderr.contains("piped input cannot go with a command"), "{}", refused.stderr);
+        assert_eq!(refused.stdout, "");
+    }
+}
+
+#[test]
+fn a_bare_name_is_a_session_id_even_when_a_file_has_that_name() {
+    let sandbox = Sandbox::new();
+    let notes = sandbox.project().join("notes");
+    std::fs::write(&notes, "remember the milk\n").unwrap();
+    assert_eq!(sandbox.tau(&["one"], &["--session-id", "notes", "-p", "first"], None).status, 0);
+    let resumed = sandbox.tau(&["two"], &["-r", "notes", "-p", "second"], None);
+    assert_eq!((resumed.status, resumed.stdout.as_str()), (0, "two\n"), "{}", resumed.stderr);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "remember the milk\n", "the file of that name was not touched");
+    let sessions = sandbox.sessions();
+    assert_eq!((sessions.len(), sessions[0]["id"].as_str(), sessions[0]["messageCount"].as_u64()), (1, Some("notes"), Some(4)));
+
+    // A path is a path, and a file that is no session is not opened.
+    let not_a_session = sandbox.tau(&["never"], &["-r", "./notes", "-p", "third"], None);
+    assert_eq!(not_a_session.status, 1);
+    assert!(not_a_session.stderr.contains("is not a session file"), "{}", not_a_session.stderr);
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "remember the milk\n");
+}
+
+#[test]
+fn an_exact_id_is_never_taken_for_the_beginning_of_another() {
+    let sandbox = Sandbox::new();
+    for id in ["job1", "job10"] {
+        assert_eq!(sandbox.tau(&["done"], &["--session-id", id, "-p", "work"], None).status, 0);
+    }
+    let taken = sandbox.tau(&["never"], &["--session-id", "job1", "-p", "work"], None);
+    assert!(taken.status == 1 && taken.stderr.contains("A session with the id job1 already exists."), "{}", taken.stderr);
+
+    let archived = sandbox.tau(&[], &["archive", "job1"], None);
+    assert_eq!(archived.status, 0, "job1 is a whole id, not an ambiguous beginning: {}", archived.stderr);
+    let saved = || sandbox.sessions().iter().map(|session| session["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(saved(), ["job10"]);
+    // Archiving it once more does not archive the session that begins like it.
+    let again = sandbox.tau(&[], &["archive", "job1"], None);
+    assert!(again.status == 1 && again.stderr.contains("Session job1 is already archived."), "{}", again.stderr);
+    assert_eq!(saved(), ["job10"]);
+
+    // The archived id does not open the session that begins like it.
+    let resumed = sandbox.tau(&["never"], &["-r", "job1", "-p", "more"], None);
+    assert_eq!(resumed.status, 1);
+    assert!(resumed.stderr.contains("Session job1 is archived. Bring it back with `tau unarchive job1`."), "{}", resumed.stderr);
+    assert_eq!(sandbox.sessions()[0]["messageCount"], 2, "job10 was not written to");
+
+    assert_eq!(sandbox.tau(&[], &["unarchive", "job1"], None).status, 0);
+    assert_eq!(sandbox.tau(&["more"], &["-r", "job1", "-p", "more"], None).stdout, "more\n");
+
+    // The other way round: job10 is archived, and bringing back job1, which is not, does
+    // not bring back job10.
+    assert_eq!(sandbox.tau(&[], &["archive", "job10"], None).status, 0);
+    let back = sandbox.tau(&[], &["unarchive", "job1"], None);
+    assert!(back.status == 1 && back.stderr.contains("Session job1 is not archived."), "{}", back.stderr);
+    assert_eq!(saved(), ["job1"]);
+    // Nothing, or a blank, is not the beginning of every id.
+    for blank in ["", " "] {
+        for command in ["archive", "unarchive"] {
+            let refused = sandbox.tau(&[], &[command, blank], None);
+            assert!(refused.status == 1 && refused.stderr.contains("Invalid session id"), "{command} {blank:?}: {}", refused.stderr);
+        }
+    }
+    assert_eq!(saved(), ["job1"]);
+    // A beginning that only one archived session has still names it.
+    assert_eq!(sandbox.tau(&[], &["unarchive", "job10"], None).status, 0);
+    let mut both = saved();
+    both.sort();
+    assert_eq!(both, ["job1", "job10"]);
+}
+
+#[test]
+fn sessions_are_exported_by_command_and_by_flag() {
+    let sandbox = Sandbox::new();
+    sandbox.tau(&["an answer"], &["--session-id", "to-export", "-p", "a question"], None);
+    let by_command = sandbox.tau(&[], &["export", "to-export", "out.md"], None);
+    assert_eq!(by_command.status, 0, "{}", by_command.stderr);
+    let markdown = std::fs::read_to_string(sandbox.project().join("out.md")).unwrap();
+    assert!(markdown.contains("a question") && markdown.contains("an answer"));
+    let by_flag = sandbox.tau(&[], &["--export", "to-export", "out.html"], None);
+    assert_eq!(by_flag.status, 0, "{}", by_flag.stderr);
+    assert!(std::fs::read_to_string(sandbox.project().join("out.html")).unwrap().contains("an answer"));
+    let html = sandbox.tau(&[], &["export", "to-export", "attached.html", "--include-jsonl"], None);
+    assert_eq!(html.status, 0, "{}", html.stderr);
+    assert!(html.stderr.contains("attachment that may contain private content"));
+    let page = std::fs::read_to_string(sandbox.project().join("attached.html")).unwrap();
+    assert!(page.contains("Download JSONL") && page.contains("Current system prompt: no."));
+    let slash = sandbox.tau(&[], &["--resume", "to-export", "-p", "/export --include-jsonl slash.html"], None);
+    assert_eq!(slash.status, 0, "{}", slash.stderr);
+    assert_eq!(slash.stdout.lines().count(), 1, "{}", slash.stdout);
+    assert!(slash.stdout.ends_with("slash.html\n"));
+    assert!(slash.stderr.contains("attachment that may contain private content"));
+    let raw = sandbox.tau(&[], &["export", "to-export", "out.jsonl"], None);
+    assert_eq!(raw.status, 0);
+    assert!(raw.stderr.contains("Review the JSONL before sharing"));
+    let invalid = sandbox.tau(&[], &["export", "to-export", "invalid.md", "--include-jsonl"], None);
+    assert_eq!(invalid.status, 1);
+    assert!(!sandbox.project().join("invalid.md").exists());
+    let both = sandbox.tau(&[], &["export", "to-export", "a.md", "-o", "b.md"], None);
+    assert_eq!(both.status, 2, "two destinations are one too many");
+}
+
+#[test]
+fn what_cannot_work_is_refused_before_anything_runs() {
+    let sandbox = Sandbox::new();
+    let misspelt = sandbox.tau(&["never"], &["--tools", "raed", "-p", "hi"], None);
+    assert_eq!(misspelt.status, 1);
+    assert!(misspelt.stderr.contains("There is no tool named raed. The tools are: read, write, edit, bash."), "{}", misspelt.stderr);
+    assert_eq!(sandbox.tau(&["fine"], &["--tools", " read , bash ", "-p", "hi"], None).stdout, "fine\n", "spaces around names are not part of them");
+    assert_eq!(sandbox.tau(&["never"], &["--tools", " , ", "-p", "hi"], None).status, 1);
+
+    for refused in [&["--max-turns", "0", "-p", "hi"][..], &["--no-session", "--session-id", "x", "-p", "hi"], &["-c", "--session-id", "x", "-p", "hi"]] {
+        let run = sandbox.tau(&["never"], refused, None);
+        assert_eq!(run.status, 2, "{refused:?}: {}", run.stderr);
+    }
+    let nothing = sandbox.tau(&["never"], &["-p"], None);
+    assert!(nothing.status == 1 && nothing.stderr.contains("there is no prompt"), "{}", nothing.stderr);
+    assert_eq!(sandbox.sessions().len(), 1, "only the one run that was allowed left a session");
+}
+
+#[test]
+fn the_spellings_of_the_python_version_are_understood() {
+    let sandbox = Sandbox::new();
+    for flag in ["-v", "-V", "--version"] {
+        let version = sandbox.tau(&[], &[flag], None);
+        assert_eq!((version.status, version.stdout.trim()), (0, concat!("tau ", env!("CARGO_PKG_VERSION"))), "{flag}");
+    }
+    std::fs::write(sandbox.project().join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let declined = sandbox.tau(&["plain"], &["-na", "--mode", "json", "hi"], None);
+    assert_eq!(declined.status, 0, "{}", declined.stderr);
+    assert!(declined.stderr.contains("untrusted") || declined.stderr.contains("not trusted"), "-na declines the project's files: {}", declined.stderr);
+    let session = sandbox.tau(&["plain"], &["--session", sandbox.sessions()[0]["id"].as_str().unwrap(), "-p", "again"], None);
+    assert_eq!(session.stdout, "plain\n", "--session resumes, as --resume does");
+}
+
+#[test]
+fn a_prompt_without_a_terminal_is_answered_in_print_mode() {
+    let sandbox = Sandbox::new();
+    // Neither -p nor --mode. There is no terminal for the interface, and there is a prompt.
+    let run = sandbox.tau(&["an answer"], &["say", "something"], None);
+    assert_eq!((run.status, run.stdout.as_str()), (0, "an answer\n"), "{}", run.stderr);
+    let piped = sandbox.tau(&["another"], &[], Some("from a pipe"));
+    assert_eq!((piped.status, piped.stdout.as_str()), (0, "another\n"), "{}", piped.stderr);
+    // Without a prompt there is nothing to answer, and no terminal to ask in.
+    let nothing = sandbox.tau(&["never"], &[], None);
+    assert_eq!(nothing.status, 1);
+    assert!(nothing.stderr.contains("the interactive interface needs a terminal"), "{}", nothing.stderr);
+}
+
+#[test]
+fn rpc_mode_answers_commands_and_streams_a_run_until_its_input_ends() {
+    let sandbox = Sandbox::new();
+    let mut command = sandbox.command(&["over rpc"], &["--mode", "rpc"]);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    // Lines are read on a thread of their own, so that a program that says nothing fails the
+    // test instead of holding it up.
+    let (send, lines) = std::sync::mpsc::channel::<Value>();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(output)).map_while(Result::ok) {
+            let _ = send.send(serde_json::from_str(&line).unwrap_or_else(|error| panic!("not JSON: {line}: {error}")));
+        }
+    });
+    input.write_all(b"{\"id\":1,\"type\":\"get_state\"}\n{\"id\":2,\"type\":\"prompt\",\"message\":\"hi\"}\n").unwrap();
+    input.flush().unwrap();
+    let mut written = Vec::new();
+    while !written.iter().any(|line: &Value| line["type"] == "agent_settled") {
+        match lines.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(line) => written.push(line),
+            Err(_) => {
+                let _ = child.kill();
+                panic!("the run did not settle; so far: {written:?}");
+            }
+        }
+    }
+    // The client goes away: the program says goodbye and ends.
+    drop(input);
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    written.extend(lines.try_iter());
+
+    assert_eq!(status.code(), Some(0));
+    let response =
+        |id: u64| written.iter().find(|line| line["type"] == "response" && line["id"] == id).unwrap_or_else(|| panic!("no response {id}: {written:?}"));
+    let state = &response(1)["data"];
+    assert_eq!(response(1)["success"], true);
+    assert_eq!((state["cwd"].as_str(), state["messageCount"].as_u64()), (sandbox.project().to_str(), Some(0)));
+    assert_eq!(response(2)["data"]["outcome"], "started");
+    let answer = written.iter().rev().find(|line| line["type"] == "message_end" && line["message"]["role"] == "assistant").unwrap();
+    assert_eq!(answer["message"]["content"][0]["text"], "over rpc");
+    assert_eq!(written.last().unwrap()["type"], "session_shutdown", "{written:?}");
+    assert_eq!(sandbox.sessions().len(), 1, "the conversation is on disk");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_tau_you_type_starts_the_installed_build_except_to_change_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let sandbox = Sandbox::new();
+    let home = sandbox.root.path().join("user/.tau");
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    std::fs::create_dir_all(home.join("extensions")).unwrap();
+    // A stand-in for the build `tau install` makes: it says what it was started with.
+    let build = home.join("bin/tau");
+    std::fs::write(&build, "#!/bin/sh\necho \"the installed build got: $* (TAU_NO_HANDOVER=$TAU_NO_HANDOVER)\"\n").unwrap();
+    std::fs::set_permissions(&build, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let installed = |built_for: &str| {
+        let list = serde_json::json!({"extensions": [{"name": "tau-ext-x", "source": "x", "path": "/x"}], "builtFor": built_for});
+        std::fs::write(home.join("extensions/installed.json"), list.to_string()).unwrap();
+    };
+    let run = |arguments: &[&str]| {
+        let mut command = sandbox.command(&["from the tau that was typed"], arguments);
+        let output = command.env_remove("TAU_NO_HANDOVER").stdin(Stdio::null()).output().unwrap();
+        (String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+
+    installed(env!("CARGO_PKG_VERSION"));
+    // The build is told that it was handed over to by its first argument. Nothing is put
+    // into its environment, which the commands it runs would inherit: a `tau` among them
+    // must be handed over too.
+    assert_eq!(run(&["-p", "hi there"]).0, "the installed build got: --handed-over -p hi there (TAU_NO_HANDOVER=)\n");
+    assert_eq!(run(&["extensions"]).0, "the installed build got: --handed-over extensions (TAU_NO_HANDOVER=)\n");
+    // A build that was handed over to does not hand over again, and does not take the mark
+    // for something that was typed.
+    assert_eq!(run(&["--handed-over", "-p", "hi"]).0, "from the tau that was typed\n");
+    // Changing the build is not left to the build.
+    let (out, err) = run(&["uninstall", "no-such-extension"]);
+    assert!(out.is_empty() && err.contains("no extension named no-such-extension is installed"), "{out}{err}");
+    let (out, err) = run(&["install", "no/such/directory"]);
+    assert!(out.is_empty() && err.contains("could not open no/such/directory"), "{out}{err}");
+
+    // A build made for another version of Tau is not started, and Tau says why.
+    installed("0.0.1");
+    let (out, err) = run(&["-p", "hi"]);
+    assert_eq!(out, "from the tau that was typed\n");
+    assert!(err.contains("the installed extensions were built for tau 0.0.1; this is"), "{err}");
+    // With nothing installed there is nothing to start.
+    std::fs::write(home.join("extensions/installed.json"), r#"{"extensions": [], "builtFor": null}"#).unwrap();
+    assert_eq!(run(&["-p", "hi"]).0, "from the tau that was typed\n");
+}
+
+#[test]
+fn of_several_that_choose_the_same_id_at_once_one_gets_it() {
+    let sandbox = Sandbox::new();
+    // Six programs at once, from two directories, all with the same id.
+    std::fs::create_dir_all(sandbox.project().join("sub")).unwrap();
+    let children: Vec<_> = (0..6)
+        .map(|index| {
+            let mut command = sandbox.command(&["done"], &["--session-id", "the-one", "-p", "work"]);
+            if index % 2 == 1 {
+                command.current_dir(sandbox.project().join("sub"));
+            }
+            command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+        })
+        .collect();
+    let outputs: Vec<_> = children.into_iter().map(|child| child.wait_with_output().unwrap()).collect();
+    let won = outputs.iter().filter(|output| output.status.success()).count();
+    let said: Vec<String> = outputs.iter().map(|output| String::from_utf8_lossy(&output.stderr).into_owned()).collect();
+    assert_eq!(won, 1, "{said:?}");
+    let refused = said.iter().filter(|said| said.contains("A session with the id the-one already exists.")).count();
+    assert_eq!(refused, 5, "{said:?}");
+    let all = sandbox.tau(&[], &["sessions", "--all", "--json"], None);
+    let sessions: Vec<Value> = serde_json::from_str(&all.stdout).unwrap();
+    assert_eq!(sessions.iter().filter(|session| session["id"] == "the-one").count(), 1);
+}
+
+#[test]
+fn every_list_can_be_had_as_json() {
+    let sandbox = Sandbox::new();
+    for list in ["sessions", "models", "providers", "extensions"] {
+        let run = sandbox.tau(&[], &[list, "--json"], None);
+        assert_eq!(run.status, 0, "{list}: {}", run.stderr);
+        let listed: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|error| panic!("tau {list} --json: {error}: {}", run.stdout));
+        assert!(listed.is_array() || listed.is_object(), "{list}");
+    }
+    let extensions: Value = serde_json::from_str(&sandbox.tau(&[], &["extensions", "--json"], None).stdout).unwrap();
+    assert_eq!(extensions["installed"], serde_json::json!([]), "nothing is installed in a new home");
+    assert_eq!(extensions["builtFor"], Value::Null);
+    assert!(extensions["inThisTau"].is_array());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_that_goes_away_ends_a_listing_quietly() {
+    let sandbox = Sandbox::new();
+    // What `tau models --all | head -1` comes to: the reader closes the pipe while the
+    // listing, which has hundreds of lines, is still being written.
+    let mut command = sandbox.command(&[], &["models", "--all"]);
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "", "no panic, and nothing else is said about it");
+    assert_eq!(output.status.code(), Some(141), "the status of a program that wrote into a closed pipe");
+
+    // Read to the end, the same listing ends well.
+    let whole = sandbox.tau(&[], &["models", "--all"], None);
+    assert_eq!(whole.status, 0);
+    assert!(whole.stdout.lines().count() > 100, "{}", whole.stdout.lines().count());
+}
+
+#[cfg(unix)]
+#[test]
+fn with_home_set_to_nothing_a_projects_directory_is_named_as_the_python_version_names_it() {
+    // A short path, so that the directory's name is not cut and shows where it begins.
+    let root = tempfile::Builder::new().prefix("t").tempdir_in("/tmp").unwrap();
+    let base = root.path().canonicalize().unwrap();
+    std::fs::create_dir_all(base.join("project")).unwrap();
+    let script = base.join("script.json");
+    std::fs::write(&script, r#"[{"text": "ok"}, {"text": "ok"}]"#).unwrap();
+    let names = |home: &str, tau_home: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tau"))
+            .args(["-p", "hi"])
+            .current_dir(base.join("project"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home)
+            .env("TAU_HOME", base.join(tau_home))
+            .env("TAU_NO_HANDOVER", "1")
+            .env("TAU_FAKE_PROVIDER", &script)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let projects = std::fs::read_dir(base.join(tau_home).join("sessions")).unwrap().flatten().filter(|entry| entry.path().is_dir());
+        projects.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    // The Python version takes the root directory for home then, so every path is under home.
+    let unset = names("", "a");
+    assert!(unset.len() == 1 && unset[0].starts_with("home-") && unset[0].contains("-project-"), "{unset:?}");
+    // With a home that the project is not under, the name is the path's.
+    let elsewhere = names(base.join("user").to_str().unwrap(), "b");
+    assert!(elsewhere.len() == 1 && !elsewhere[0].starts_with("home-") && elsewhere[0].contains("-project-"), "{elsewhere:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_stops_a_shell_command_that_was_given_as_the_prompt() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::time::{Duration, Instant};
+
+    let sandbox = Sandbox::new();
+    // The shell writes down which process it is, and then takes its time.
+    let mut command = sandbox.command(&[], &["-p", "!echo $$ > shell.pid; sleep 30"]);
+    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let started = Instant::now();
+    let shell = loop {
+        let written = std::fs::read_to_string(sandbox.project().join("shell.pid")).unwrap_or_default();
+        if let Ok(pid) = written.trim().parse::<i32>() {
+            break Pid::from_raw(pid);
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "the command never started");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    kill(Pid::from_raw(i32::try_from(child.id()).unwrap()), Signal::SIGINT).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(started.elapsed() < Duration::from_secs(20), "Tau did not wait for the command to end by itself");
+    // The command was stopped, not left behind.
+    while kill(shell, None).is_ok() {
+        assert!(started.elapsed() < Duration::from_secs(25), "the shell is still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // And the session was closed with the command in it.
+    let sessions = sandbox.sessions();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let saved = std::fs::read_to_string(sessions[0]["path"].as_str().unwrap()).unwrap();
+    assert!(saved.contains("sleep 30") && saved.contains("\"cancelled\":true"), "{saved}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminate_or_a_hangup_signal_kills_the_shell_command_it_interrupts() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::time::{Duration, Instant};
+
+    for (signal, status) in [(Signal::SIGTERM, 128 + 15), (Signal::SIGHUP, 128 + 1)] {
+        let sandbox = Sandbox::new();
+        let mut command = sandbox.command(&[], &["-p", "!echo $$ > shell.pid; sleep 30"]);
+        let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let started = Instant::now();
+        let shell = loop {
+            let written = std::fs::read_to_string(sandbox.project().join("shell.pid")).unwrap_or_default();
+            if let Ok(pid) = written.trim().parse::<i32>() {
+                break Pid::from_raw(pid);
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the command never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        kill(Pid::from_raw(i32::try_from(child.id()).unwrap()), signal).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{signal}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(started.elapsed() < Duration::from_secs(20), "{signal}: Tau did not wait for the command to end by itself");
+        // The shell is not left running, orphaned in its own process group.
+        while kill(shell, None).is_ok() {
+            assert!(started.elapsed() < Duration::from_secs(25), "{signal}: the shell is still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_is_not_ended_by_a_standard_error_that_nobody_reads() {
+    let sandbox = Sandbox::new();
+    // Instructions of the project that nobody has decided about: print mode leaves them
+    // out and says so on standard error.
+    std::fs::write(sandbox.project().join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let said = sandbox.tau(&["hello"], &["-p", "say hello"], None);
+    assert!(said.stderr.contains("AGENTS.md") || said.stderr.contains("trust"), "the test needs something on standard error: {:?}", said.stderr);
+
+    // The same run with standard error as a pipe whose reading end is closed.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let mut command = sandbox.command(&["hello"], &["-p", "say hello"]);
+    let output = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(writer).output().unwrap();
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), "hello\n"));
+}

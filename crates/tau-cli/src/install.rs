@@ -1,0 +1,681 @@
+//! `tau install`: build a tau that has an extension compiled in.
+//!
+//! Extensions are Rust crates, so adding one means building a binary. Tau keeps a small
+//! generated crate under `~/.tau/extensions/host` whose `main` passes the installed
+//! extensions to [`crate::main_with`], builds it with cargo, and puts the result at
+//! `~/.tau/bin/tau`. The stock `tau` starts that binary when it exists, so the command you
+//! type stays the same.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use tau_coding::Extension;
+use tau_coding::fsutil::write_private_atomic;
+use tau_coding::paths::TauPaths;
+use tau_coding::system_prompt::DocsPaths;
+
+use crate::output::say;
+
+/// Set to keep the stock binary from starting the installed build.
+const NO_HANDOVER_ENV: &str = "TAU_NO_HANDOVER";
+/// The first argument of an installed build that the stock binary started, so that it is not
+/// started a second time. It is an argument and not a variable because the environment is
+/// inherited: a `tau` that the agent runs in its shell is handed over like any other.
+pub(crate) const HANDED_OVER: &str = "--handed-over";
+/// The Tau source tree to build against, when it is not where this binary was built.
+const SOURCE_ENV: &str = "TAU_SOURCE";
+const TAU_CRATES: [&str; 4] = ["tau-ai", "tau-agent", "tau-coding", "tau-cli"];
+
+/// An extension crate that is part of the installed build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Installed {
+    /// The crate's package name.
+    name: String,
+    /// What was given to `tau install`.
+    source: String,
+    /// The directory of the crate.
+    path: PathBuf,
+}
+
+#[derive(Debug, Default)]
+struct Registry {
+    extensions: Vec<Installed>,
+    /// The Tau version the installed build was made with.
+    built_for: Option<String>,
+}
+
+fn registry_file(paths: &TauPaths) -> PathBuf {
+    paths.extensions_dir().join("installed.json")
+}
+
+fn installed_binary(paths: &TauPaths) -> PathBuf {
+    paths.home.join("bin").join(if cfg!(windows) { "tau.exe" } else { "tau" })
+}
+
+fn read_registry(paths: &TauPaths) -> Registry {
+    let Ok(text) = std::fs::read_to_string(registry_file(paths)) else { return Registry::default() };
+    let value: Value = serde_json::from_str(&text).unwrap_or_default();
+    let text_of = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let extensions = value["extensions"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    Some(Installed { name: text_of(item, "name")?, source: text_of(item, "source")?, path: PathBuf::from(text_of(item, "path")?) })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Registry { extensions, built_for: text_of(&value, "builtFor") }
+}
+
+fn write_registry(paths: &TauPaths, registry: &Registry) -> Result<(), String> {
+    let extensions: Vec<Value> = registry.extensions.iter().map(|item| json!({"name": item.name, "source": item.source, "path": item.path})).collect();
+    let text = serde_json::to_string_pretty(&json!({"extensions": extensions, "builtFor": registry.built_for})).unwrap_or_default();
+    write_private_atomic(&registry_file(paths), format!("{text}\n").as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", registry_file(paths).display()))
+}
+
+/// Start the installed build in place of this one, when there is one that matches.
+///
+/// Returns `None` to carry on in this process: there is no installed build, this *is* it,
+/// or it was built for another version.
+pub fn hand_over_to_installed_build(_extensions: &[Arc<dyn Extension>]) -> Option<ExitCode> {
+    if std::env::var_os(NO_HANDOVER_ENV).is_some() || std::env::args_os().nth(1).is_some_and(|first| first == HANDED_OVER) {
+        return None;
+    }
+    let paths = TauPaths::from_env().ok()?;
+    let installed = installed_binary(&paths).canonicalize().ok()?;
+    if std::env::current_exe().ok()?.canonicalize().ok()? == installed {
+        return None;
+    }
+    let registry = read_registry(&paths);
+    if registry.extensions.is_empty() {
+        return None;
+    }
+    if registry.built_for.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+        eprintln!(
+            "tau: the installed extensions were built for tau {}; this is {}. Run `tau install` to rebuild them. Continuing without them.",
+            registry.built_for.as_deref().unwrap_or("an unknown version"),
+            env!("CARGO_PKG_VERSION")
+        );
+        return None;
+    }
+    let mut command = Command::new(&installed);
+    command.arg(HANDED_OVER).args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // On success this never returns: the installed build takes over the process.
+        let error = command.exec();
+        eprintln!("tau: could not start {}: {error}. Continuing without extensions.", installed.display());
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        match command.status() {
+            Ok(status) => Some(ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1))),
+            Err(error) => {
+                eprintln!("tau: could not start {}: {error}. Continuing without extensions.", installed.display());
+                None
+            }
+        }
+    }
+}
+
+/// The root of the Tau source tree the installed build is compiled against.
+fn source_root() -> Result<PathBuf, String> {
+    let root = match std::env::var_os(SOURCE_ENV) {
+        Some(root) => PathBuf::from(root),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
+    };
+    let root = root
+        .canonicalize()
+        .map_err(|_| format!("building extensions needs the Tau source tree, which is not at {}. Set {SOURCE_ENV} to a checkout of Tau.", root.display()))?;
+    if !root.join("crates/tau-cli/Cargo.toml").is_file() {
+        return Err(format!("{} is not a Tau source tree. Set {SOURCE_ENV} to a checkout of Tau.", root.display()));
+    }
+    Ok(root)
+}
+
+/// Tau's own documentation, when the source tree this binary knows of is still there. The
+/// agent is told where it is, so that it can answer questions about Tau.
+pub fn documentation() -> Option<DocsPaths> {
+    DocsPaths::in_source_tree(&source_root().ok()?)
+}
+
+fn cargo_metadata(crate_dir: &Path) -> Result<Value, String> {
+    let manifest = crate_dir.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Err(format!("{} has no Cargo.toml: an extension is a Rust crate", crate_dir.display()));
+    }
+    let output = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .map_err(|error| format!("could not run cargo: {error}. Extensions are built with the Rust toolchain; install it from https://rustup.rs"))?;
+    if !output.status.success() {
+        return Err(format!("cargo could not read {}:\n{}", manifest.display(), String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| format!("cargo metadata was not understood: {error}"))
+}
+
+/// What the host crate needs to know about an extension crate.
+struct ExtensionCrate {
+    name: String,
+    /// `[patch]` tables the host needs so the extension and Tau share one copy of Tau's
+    /// crates: the source the extension names, and the crates it takes from there.
+    patches: Vec<(String, Vec<String>)>,
+}
+
+fn inspect(crate_dir: &Path, tau_source: &Path) -> Result<ExtensionCrate, String> {
+    let metadata = cargo_metadata(crate_dir)?;
+    let manifest = crate_dir.join("Cargo.toml").canonicalize().map_err(|error| error.to_string())?;
+    let package = metadata["packages"]
+        .as_array()
+        .and_then(|packages| packages.iter().find(|package| package["manifest_path"].as_str().map(Path::new) == Some(manifest.as_path())))
+        .ok_or_else(|| format!("{} does not define a package", manifest.display()))?;
+    let name = package["name"].as_str().unwrap_or_default().to_owned();
+    let is_library = |target: &Value| target["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "lib" || kind == "rlib"));
+    if !package["targets"].as_array().is_some_and(|targets| targets.iter().any(is_library)) {
+        return Err(format!("{name} has no library target. An extension is a library with `pub fn extension() -> Arc<dyn Extension>`"));
+    }
+    let mut patches: Vec<(String, Vec<String>)> = Vec::new();
+    for dependency in package["dependencies"].as_array().into_iter().flatten() {
+        let Some(crate_name) = dependency["name"].as_str().filter(|name| TAU_CRATES.contains(name)) else { continue };
+        match dependency["source"].as_str() {
+            // A path dependency must be this very source tree, or there would be two Taus.
+            None => {
+                let path = dependency["path"].as_str().map(PathBuf::from).and_then(|path| path.canonicalize().ok());
+                if path.as_deref() != Some(tau_source.join("crates").join(crate_name).as_path()) {
+                    return Err(format!("{name} depends on a copy of {crate_name} outside {}. Point it at this source tree.", tau_source.display()));
+                }
+            }
+            Some(source) => {
+                let table = match source.strip_prefix("git+") {
+                    Some(url) => url.split(['?', '#']).next().unwrap_or(url).to_owned(),
+                    None => "crates-io".to_owned(),
+                };
+                match patches.iter_mut().find(|(existing, _)| *existing == table) {
+                    Some((_, crates)) => crates.push(crate_name.to_owned()),
+                    None => patches.push((table, vec![crate_name.to_owned()])),
+                }
+            }
+        }
+    }
+    Ok(ExtensionCrate { name, patches })
+}
+
+fn toml_string(path: &Path) -> String {
+    format!("\"{}\"", path.display().to_string().replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Write the generated crate whose `main` starts Tau with the installed extensions.
+fn write_host(host: &Path, tau_source: &Path, extensions: &[(Installed, ExtensionCrate)]) -> Result<(), String> {
+    let crate_path = |name: &str| toml_string(&tau_source.join("crates").join(name));
+    let mut manifest = String::from(
+        "# Generated by `tau install`. It is rewritten on every install.\n[package]\nname = \"tau-host\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n\
+         [[bin]]\nname = \"tau\"\npath = \"src/main.rs\"\n\n[dependencies]\n",
+    );
+    manifest.push_str(&format!("tau-cli = {{ path = {} }}\n", crate_path("tau-cli")));
+    for (installed, _) in extensions {
+        manifest.push_str(&format!("{} = {{ path = {} }}\n", installed.name, toml_string(&installed.path)));
+    }
+    let mut tables: Vec<(String, Vec<String>)> = Vec::new();
+    for (table, crates) in extensions.iter().flat_map(|(_, inspected)| inspected.patches.iter()) {
+        match tables.iter_mut().find(|(existing, _)| existing == table) {
+            Some((_, known)) => known.extend(crates.iter().filter(|name| !known.contains(name)).cloned().collect::<Vec<_>>()),
+            None => tables.push((table.clone(), crates.clone())),
+        }
+    }
+    for (table, crates) in tables {
+        let header = if table == "crates-io" { "[patch.crates-io]".to_owned() } else { format!("[patch.\"{table}\"]") };
+        manifest.push_str(&format!("\n{header}\n"));
+        for name in crates {
+            manifest.push_str(&format!("{name} = {{ path = {} }}\n", crate_path(&name)));
+        }
+    }
+    // Its own workspace, so cargo does not look for one in the directories above.
+    manifest.push_str("\n[workspace]\n\n[profile.release]\nstrip = true\n");
+
+    let mut main = String::from(
+        "//! Generated by `tau install`. It is rewritten on every install.\n\nfn main() -> std::process::ExitCode {\n    let mut extensions = tau_cli::builtin_extensions();\n",
+    );
+    for (installed, _) in extensions {
+        main.push_str(&format!("    extensions.push({}::extension());\n", installed.name.replace('-', "_")));
+    }
+    main.push_str("    tau_cli::main_with(extensions)\n}\n");
+
+    let write = |path: PathBuf, text: String| {
+        std::fs::create_dir_all(path.parent().unwrap_or(host))
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|error| format!("could not write {}: {error}", path.display()))
+    };
+    write(host.join("Cargo.toml"), manifest)?;
+    write(host.join("src/main.rs"), main)?;
+    // Start from the versions Tau itself was built and tested with. Cargo keeps them and
+    // adds only what the extensions need on top. Without this the build would take the
+    // newest version of everything on the day it runs.
+    let lock = tau_source.join("Cargo.lock");
+    match std::fs::copy(&lock, host.join("Cargo.lock")) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("could not copy {}: {error}", lock.display())),
+    }
+}
+
+/// Build the host crate and put the binary in place.
+fn build(paths: &TauPaths, registry: &mut Registry) -> Result<(), String> {
+    let binary = installed_binary(paths);
+    if registry.extensions.is_empty() {
+        // Nothing left to add: the stock tau is the whole story again.
+        let _ = std::fs::remove_file(&binary);
+        registry.built_for = None;
+        return write_registry(paths, registry);
+    }
+    let tau_source = source_root()?;
+    let mut inspected = Vec::new();
+    for installed in &registry.extensions {
+        inspected.push((installed.clone(), inspect(&installed.path, &tau_source)?));
+    }
+    let host = paths.extensions_dir().join("host");
+    write_host(&host, &tau_source, &inspected)?;
+    let target = paths.extensions_dir().join("target");
+    eprintln!("Building tau with: {}", registry.extensions.iter().map(|item| item.name.as_str()).collect::<Vec<_>>().join(", "));
+    let status = Command::new("cargo")
+        .args(["build", "--release", "--manifest-path"])
+        .arg(host.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", &target)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| format!("could not run cargo: {error}"))?;
+    if !status.success() {
+        return Err("the build failed; the installed tau was left as it was".to_owned());
+    }
+    let built = target.join("release").join(if cfg!(windows) { "tau.exe" } else { "tau" });
+    let staged = binary.with_extension("new");
+    let place = || {
+        std::fs::create_dir_all(binary.parent().unwrap_or(&paths.home))?;
+        std::fs::copy(&built, &staged)?;
+        std::fs::rename(&staged, &binary)
+    };
+    place().map_err(|error| format!("could not install {}: {error}", binary.display()))?;
+    registry.built_for = Some(env!("CARGO_PKG_VERSION").to_owned());
+    write_registry(paths, registry)?;
+    say!("Built {}", binary.display());
+    say!("`tau` starts it from now on. To use it directly, put {} on your PATH.", binary.parent().unwrap_or(&paths.home).display());
+    Ok(())
+}
+
+/// A Git repository to take an extension from, and the tag, branch or commit to use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitSource {
+    url: String,
+    reference: Option<String>,
+}
+
+/// How the address of a Git repository starts.
+const GIT_ADDRESSES: [&str; 6] = ["https://", "http://", "ssh://", "git://", "file://", "git@"];
+
+/// Read what was given to `tau install` as a Git source. `None` means it is a directory.
+///
+/// A Git source is an address Git understands, or the short form `git:host/owner/repo`.
+/// For GitHub the `git:` may be left out, when there is no directory of that name.
+/// `@name` at its end names a tag, a branch or a commit.
+fn git_source(source: &str) -> Result<Option<GitSource>, String> {
+    let short = source.strip_prefix("git:");
+    let given = short.unwrap_or(source);
+    let is_address = GIT_ADDRESSES.iter().any(|start| given.starts_with(start));
+    let bare_github = source.starts_with("github.com/") && !Path::new(source).exists();
+    if short.is_none() && !is_address && !bare_github {
+        return Ok(None);
+    }
+    // An `@` before the last `/` or `:` belongs to the address, as in `git@host:owner/repo`.
+    let (address, reference) = match given.rfind('@') {
+        Some(at) if given.rfind(['/', ':']).is_some_and(|separator| at > separator) => (&given[..at], Some(&given[at + 1..])),
+        _ => (given, None),
+    };
+    if reference.is_some_and(|reference| reference.is_empty() || reference.starts_with('-') || reference.contains(char::is_whitespace)) {
+        return Err(format!("{source}: what follows the @ is not a tag, a branch or a commit"));
+    }
+    let url = if is_address {
+        address.to_owned()
+    } else if address.split('/').count() >= 3 && address.split('/').next().is_some_and(|host| host.contains('.')) {
+        format!("https://{address}")
+    } else {
+        return Err(format!("{source} is not a Git source. Write git:host/owner/repo, or the address of the repository"));
+    };
+    Ok(Some(GitSource { url, reference: reference.map(str::to_owned) }))
+}
+
+/// Run git. `shown` says whether its own output goes to the terminal.
+fn git(arguments: &[&str], shown: bool) -> Result<(), String> {
+    let output = |shown: bool| if shown { Stdio::inherit() } else { Stdio::null() };
+    let status = Command::new("git").args(arguments).stdin(Stdio::null()).stdout(output(shown)).stderr(output(shown)).status();
+    match status.map_err(|error| format!("could not run git: {error}"))? {
+        status if status.success() => Ok(()),
+        _ => Err(format!("git {} failed", arguments.join(" "))),
+    }
+}
+
+/// How long the name of a clone folder may be.
+const LONGEST_CLONE_NAME: usize = 150;
+
+/// The name of the folder a source is cloned into. Every character that is not a letter, a
+/// digit, `.`, `-` or `_` is written as `%` and its code, so two sources never share a name.
+/// A pinned source has a clone of its own, so that pinning one install moves no other.
+fn clone_name(source: &GitSource) -> String {
+    let written = |text: &str| {
+        let mut name = String::new();
+        for byte in text.bytes() {
+            match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'_' => name.push(char::from(byte)),
+                other => name.push_str(&format!("%{other:02X}")),
+            }
+        }
+        name
+    };
+    let url = written(source.url.strip_suffix(".git").unwrap_or(&source.url));
+    let name = match &source.reference {
+        Some(reference) => format!("{url}@{}", written(reference)),
+        None => url,
+    };
+    if name.len() <= LONGEST_CLONE_NAME {
+        return name;
+    }
+    // A file system takes names up to 255 bytes. A longer one is cut to its end, which
+    // names the repository, behind a number worked out from the whole of it.
+    let number = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    format!("{number:016x}-{}", &name[name.len() - (LONGEST_CLONE_NAME - 17)..])
+}
+
+/// The address a clone's `origin` remote points to, or `None` if that cannot be read.
+fn cloned_from(shown: &str) -> Option<String> {
+    let output = Command::new("git").args(["-C", shown, "remote", "get-url", "origin"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Clone a Git repository of an extension, or bring the clone that is there up to date.
+///
+/// Two different sources are meant never to share a clone folder (see [`clone_name`]), but a
+/// file system that folds case or strips a trailing character, or a name an older build of
+/// this scheme wrote differently, can still put one here. Building and running whatever is
+/// in it without checking would do that silently for the wrong source.
+fn fetch(paths: &TauPaths, source: &GitSource) -> Result<PathBuf, String> {
+    let directory = paths.extensions_dir().join("src").join(clone_name(source));
+    let shown = directory.display().to_string();
+    let cloned = directory.join(".git").is_dir();
+    if cloned {
+        if let Some(remote) = cloned_from(&shown)
+            && remote != source.url
+        {
+            return Err(format!("{shown} already holds a clone of {remote}, not {}. Move it out of the way and run this again.", source.url));
+        }
+    } else {
+        std::fs::create_dir_all(directory.parent().unwrap_or(&directory)).map_err(|error| error.to_string())?;
+    }
+    let Some(reference) = &source.reference else {
+        return match cloned {
+            true => git(&["-C", &shown, "pull", "--ff-only"], true),
+            false => git(&["clone", "--depth", "1", "--", &source.url, &shown], true),
+        }
+        .map(|()| directory);
+    };
+    // The whole history: a tag or a commit may be anywhere in it. A clone that is there
+    // gets the branches as they are now. Its tags are left as they are: a tag that the
+    // repository has moved since does not move the pin.
+    match cloned {
+        true => git(&["-C", &shown, "fetch", "origin"], true)?,
+        false => git(&["clone", "--", &source.url, &shown], true)?,
+    }
+    // A branch is taken as the repository has it now, a tag or a commit by its name.
+    let branch = format!("origin/{reference}");
+    let target = if git(&["-C", &shown, "rev-parse", "--verify", "--quiet", &format!("{branch}^{{commit}}")], false).is_ok() { &branch } else { reference };
+    git(&["-C", &shown, "checkout", "--quiet", "--detach", target], false)
+        .map_err(|_| format!("{} has no tag, branch or commit named {reference}", source.url))?;
+    Ok(directory)
+}
+
+pub fn install(paths: &TauPaths, source: Option<&str>, force: bool) -> Result<ExitCode, String> {
+    let mut registry = read_registry(paths);
+    let Some(source) = source else {
+        if registry.extensions.is_empty() {
+            return Err("nothing is installed. Give a directory or a Git URL of an extension crate".to_owned());
+        }
+        build(paths, &mut registry)?;
+        return Ok(ExitCode::SUCCESS);
+    };
+    let path = match git_source(source)? {
+        Some(git) => fetch(paths, &git)?,
+        None => PathBuf::from(source),
+    };
+    let path = path.canonicalize().map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let name = inspect(&path, &source_root()?)?.name;
+    if let Some(existing) = registry.extensions.iter().position(|item| item.name == name) {
+        if !force && registry.extensions[existing].path != path {
+            return Err(format!("an extension named {name} is already installed from {}. Use --force to replace it", registry.extensions[existing].source));
+        }
+        registry.extensions.remove(existing);
+    }
+    let previous = read_registry(paths);
+    registry.extensions.push(Installed { name: name.clone(), source: source.to_owned(), path });
+    if let Err(error) = build(paths, &mut registry) {
+        // A failed build must not leave the list claiming an extension that is not in the binary.
+        write_registry(paths, &previous)?;
+        return Err(error);
+    }
+    say!("Installed {name}.");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn uninstall(paths: &TauPaths, name: &str) -> Result<ExitCode, String> {
+    let mut registry = read_registry(paths);
+    let before = registry.extensions.len();
+    registry.extensions.retain(|item| item.name != name);
+    if registry.extensions.len() == before {
+        return Err(format!("no extension named {name} is installed. `tau extensions` lists them"));
+    }
+    build(paths, &mut registry)?;
+    say!("Removed {name}.");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], as_json: bool) -> Result<ExitCode, String> {
+    let registry = read_registry(paths);
+    let running: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
+    if as_json {
+        let installed: Vec<Value> = registry.extensions.iter().map(|item| json!({"name": item.name, "source": item.source, "path": item.path})).collect();
+        let listed = json!({"inThisTau": running, "installed": installed, "builtFor": registry.built_for});
+        say!("{}", serde_json::to_string_pretty(&listed).unwrap_or_default());
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!("In this tau: {}", if running.is_empty() { "none".to_owned() } else { running.join(", ") });
+    if registry.extensions.is_empty() {
+        say!("Installed: none. Add one with `tau install <directory or Git URL>`.");
+    } else {
+        say!("Installed (built for tau {}):", registry.built_for.as_deref().unwrap_or("?"));
+        for item in &registry.extensions {
+            say!("  {}  {}", item.name, item.source);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_is_a_directory_or_a_git_repository_with_or_without_a_pin() {
+        let read = |source: &str| git_source(source).unwrap().map(|git| (git.url, git.reference));
+        let pinned = |url: &str, reference: &str| Some((url.to_owned(), Some(reference.to_owned())));
+        let latest = |url: &str| Some((url.to_owned(), None));
+        assert_eq!(read("extensions/hello-tool"), None);
+        assert_eq!(read("./a@b"), None, "a directory may have an @ in its name");
+        assert_eq!(read("https://example.com/owner/repo.git"), latest("https://example.com/owner/repo.git"));
+        assert_eq!(read("https://example.com/owner/repo@v1.2"), pinned("https://example.com/owner/repo", "v1.2"));
+        assert_eq!(read("https://user@example.com/owner/repo"), latest("https://user@example.com/owner/repo"));
+        assert_eq!(read("git@example.com:owner/repo.git"), latest("git@example.com:owner/repo.git"));
+        assert_eq!(read("git@example.com:owner/repo@main"), pinned("git@example.com:owner/repo", "main"));
+        assert_eq!(read("git:github.com/owner/repo"), latest("https://github.com/owner/repo"));
+        assert_eq!(read("github.com/owner/repo@v2"), pinned("https://github.com/owner/repo", "v2"), "for GitHub the git: may be left out");
+        assert_eq!(read("example.com/owner/repo"), None, "any other host without git: is a directory");
+        assert_eq!(read("git:example.com/owner/repo@0a1b2c3"), pinned("https://example.com/owner/repo", "0a1b2c3"));
+        assert_eq!(read("git:ssh://example.com/owner/repo"), latest("ssh://example.com/owner/repo"));
+        for wrong in ["git:", "git:owner/repo", "git:localhost/owner/repo", "https://example.com/owner/repo@", "git:example.com/owner/repo@--help"] {
+            assert!(git_source(wrong).is_err(), "{wrong}");
+        }
+        // An incomplete short form is refused here, with what to write; the Python version
+        // takes it and fails when it clones.
+        assert!(git_source("github.com/owner").is_err());
+        // Nothing that is typed reaches git as an option: an address starts with one of the
+        // known beginnings, and a name after the @ never with a dash.
+        for hostile in ["--upload-pack=x", "git:--upload-pack=x.y/owner/repo", "git:-o.x/owner/repo@-b", "github.com/-x/--y@--z", "https://example.com/a/b@-c"]
+        {
+            // What is refused, or taken for a directory, reaches git not at all.
+            if let Ok(Some(git)) = git_source(hostile) {
+                assert!(GIT_ADDRESSES.iter().any(|start| git.url.starts_with(start)), "{hostile}: {}", git.url);
+                assert!(!git.reference.is_some_and(|reference| reference.starts_with('-')), "{hostile}");
+            }
+        }
+    }
+
+    /// Run git for a test: no hooks, and an identity of its own.
+    fn test_git(directory: &Path, arguments: &[&str]) -> String {
+        let identity = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=Tau test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"];
+        let output = Command::new("git").arg("-C").arg(directory).args(identity).args(arguments).output().unwrap();
+        assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn a_git_source_is_cloned_updated_and_pinned() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().canonicalize().unwrap();
+        let paths = TauPaths::new(base.join(".tau"), base.join(".agents"));
+        let repository = base.join("repository");
+        std::fs::create_dir_all(&repository).unwrap();
+        test_git(&repository, &["init", "--quiet", "--initial-branch=main"]);
+        let commit = |text: &str| {
+            std::fs::write(repository.join("version.txt"), text).unwrap();
+            test_git(&repository, &["add", "version.txt"]);
+            test_git(&repository, &["commit", "--quiet", "-m", text]);
+            test_git(&repository, &["rev-parse", "HEAD"])
+        };
+        let first = commit("one");
+        test_git(&repository, &["tag", "v1"]);
+        commit("two");
+        let url = format!("file://{}", repository.display());
+
+        // Another repository that, by whatever means, ends up in the same clone folder:
+        // the file system folded two different names together, or an older build of this
+        // scheme wrote the folder under a name this one also reaches. Either way, it must
+        // not be mistaken for a clone of this source and built or run as it.
+        let elsewhere = base.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        test_git(&elsewhere, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(elsewhere.join("version.txt"), "not this one").unwrap();
+        test_git(&elsewhere, &["add", "version.txt"]);
+        test_git(&elsewhere, &["commit", "--quiet", "-m", "not this one"]);
+        let taken = paths.extensions_dir().join("src").join(clone_name(&GitSource { url: url.clone(), reference: None }));
+        std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+        test_git(&elsewhere, &["clone", "--quiet", "--", elsewhere.display().to_string().as_str(), taken.display().to_string().as_str()]);
+        let error = fetch(&paths, &GitSource { url: url.clone(), reference: None }).unwrap_err();
+        assert!(error.contains(&elsewhere.display().to_string()) && error.contains(&url), "{error}");
+        assert_eq!(std::fs::read_to_string(taken.join("version.txt")).unwrap(), "not this one", "left as it was");
+        std::fs::remove_dir_all(&taken).unwrap();
+        let version = |reference: Option<&str>| {
+            let clone = fetch(&paths, &GitSource { url: url.clone(), reference: reference.map(str::to_owned) })?;
+            Ok::<_, String>((std::fs::read_to_string(clone.join("version.txt")).map_err(|error| error.to_string())?, clone))
+        };
+
+        let (latest, clone) = version(None).unwrap();
+        assert_eq!(latest, "two");
+        let (tagged, pinned_clone) = version(Some("v1")).unwrap();
+        assert_eq!(tagged, "one");
+        assert_ne!(clone, pinned_clone, "a pinned install has a clone of its own");
+        assert_eq!(version(Some(&first)).unwrap().0, "one", "a commit is a pin too");
+        assert_eq!(version(Some("main")).unwrap().0, "two");
+
+        // The repository moves on: an install without a pin and one of a branch follow it,
+        // one of a tag stays where it is.
+        commit("three");
+        assert_eq!(version(None).unwrap().0, "three");
+        assert_eq!(version(Some("main")).unwrap().0, "three");
+        assert_eq!(version(Some("v1")).unwrap().0, "one");
+        let error = version(Some("no-such-name")).unwrap_err();
+        assert!(error.ends_with("has no tag, branch or commit named no-such-name"), "{error}");
+
+        // The repository moves the tag. The install that was pinned to it does not follow.
+        test_git(&repository, &["tag", "--force", "v1"]);
+        commit("four");
+        assert_eq!(version(Some("v1")).unwrap().0, "one");
+        assert_eq!(version(Some("main")).unwrap().0, "four", "a branch still does");
+    }
+
+    #[test]
+    fn every_source_has_a_clone_folder_of_its_own() {
+        let name = |url: &str, reference: Option<&str>| clone_name(&GitSource { url: url.to_owned(), reference: reference.map(str::to_owned) });
+        // Two addresses that differ only in where a dash and a slash stand.
+        assert_ne!(name("https://github.com/my-org/tool", None), name("https://github.com/my/org-tool", None));
+        assert_ne!(name("https://example.com/a/b", Some("v1")), name("https://example.com/a/b@v1", None));
+        assert_ne!(name("https://example.com/a/b", Some("v1")), name("https://example.com/a/b", Some("v-1")));
+        assert_eq!(name("https://example.com/a/b.git", None), name("https://example.com/a/b", None), "the same repository");
+        let folder = name("git@example.com:owner/my_repo.git", Some("release/1.2"));
+        assert_eq!(folder, "git%40example.com%3Aowner%2Fmy_repo@release%2F1.2");
+        assert!(folder.chars().all(|ch| ch.is_ascii_alphanumeric() || "%.-_@".contains(ch)), "a name every file system takes");
+        // A long address still gets a name a file system takes, and one of its own.
+        let deep = |start: &str| format!("file:///{start}/{}/repository", "a/very/long/way/down".repeat(12));
+        let (one, other) = (name(&deep("first"), Some("v1")), name(&deep("other"), Some("v1")));
+        assert!(one.len() == LONGEST_CLONE_NAME && other.len() == LONGEST_CLONE_NAME, "{one}");
+        assert_ne!(one, other);
+        assert!(one.ends_with("repository@v1"), "{one}");
+    }
+
+    #[test]
+    fn the_registry_round_trips() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        assert!(read_registry(&paths).extensions.is_empty());
+        let registry = Registry {
+            extensions: vec![Installed { name: "hello-tool".into(), source: "./hello".into(), path: PathBuf::from("/x/hello") }],
+            built_for: Some("0.5.0".into()),
+        };
+        write_registry(&paths, &registry).unwrap();
+        let read = read_registry(&paths);
+        assert_eq!(read.extensions, registry.extensions);
+        assert_eq!(read.built_for.as_deref(), Some("0.5.0"));
+    }
+
+    #[test]
+    fn the_host_crate_names_tau_and_every_extension() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = directory.path().join("host");
+        let installed = Installed { name: "hello-tool".into(), source: "x".into(), path: PathBuf::from("/ext/hello tool") };
+        let inspected = ExtensionCrate { name: "hello-tool".into(), patches: vec![("crates-io".into(), vec!["tau-coding".into()])] };
+        write_host(&host, Path::new("/src/tau"), &[(installed, inspected)]).unwrap();
+        let manifest = std::fs::read_to_string(host.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("tau-cli = { path = \"/src/tau/crates/tau-cli\" }"));
+        assert!(manifest.contains("hello-tool = { path = \"/ext/hello tool\" }"));
+        assert!(manifest.contains("[patch.crates-io]\ntau-coding = { path = \"/src/tau/crates/tau-coding\" }"));
+        assert!(manifest.contains("\n[workspace]\n"));
+        let main = std::fs::read_to_string(host.join("src/main.rs")).unwrap();
+        assert!(main.contains("extensions.push(hello_tool::extension());"));
+        assert!(main.contains("tau_cli::main_with(extensions)"));
+        assert!(!host.join("Cargo.lock").exists(), "a source tree without a lock file gives none");
+
+        // The build starts from the lock file of the Tau source tree, at every install.
+        let source = directory.path().join("tau");
+        std::fs::create_dir_all(&source).unwrap();
+        for locked in ["# the versions Tau was tested with\n", "# after an update of Tau\n"] {
+            std::fs::write(source.join("Cargo.lock"), locked).unwrap();
+            write_host(&host, &source, &[]).unwrap();
+            assert_eq!(std::fs::read_to_string(host.join("Cargo.lock")).unwrap(), locked);
+        }
+    }
+}

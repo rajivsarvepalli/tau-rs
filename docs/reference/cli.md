@@ -1,0 +1,104 @@
+# Command line
+
+```text
+tau [OPTIONS] [PROMPT]...
+tau <COMMAND>
+```
+
+With no command, `tau` opens the interactive interface. With `-p`, with `--mode`, or when its
+input or output is not a terminal, it runs the prompt and exits
+([print mode](../guides/print-mode.md)).
+
+## Options
+
+### What to run
+
+| Option | Meaning |
+|---|---|
+| `[PROMPT]...` | The prompt. In the interface it is sent as the first message. In print mode, what is piped in is put before it. A prompt that begins with `/` or `!` is a command; what is piped in never is. |
+| `-p`, `--print` | Answer the prompt and exit. |
+| `--mode <MODE>` | Run without the interface: `text` (only the final answer), `json` (every event as a JSON line), `transcript` (the answer as it streams, tool calls on standard error), `rpc` ([commands on standard input](rpc.md)). |
+| `--cwd <DIR>` | The working directory for the session and its tools. Default: the current directory. |
+| `--max-turns <N>` | Stop the agent after this many model requests in one run. At least 1. |
+| `--export <SESSION>` | Export a session and exit, as `tau export` does. A path after it is where to write. |
+| `--auto-compact-threshold <TOKENS>` | Summarize older conversation once the context is above this many tokens, for this run. See [context](../guides/context.md). |
+
+### Which session
+
+| Option | Meaning |
+|---|---|
+| `-c`, `--continue` | Continue the most recent session of this directory. |
+| `-r`, `--resume <SESSION>` | Resume a session by id, unique id prefix, or path to its file. Something with a `/` in it, or that ends in `.jsonl`, is a path; anything else is an id, also when a file of that name is in the current directory. `--session` is the same. |
+| `--no-session` | Do not save this session. |
+| `--session-id <ID>` | The id for the new session, for a script that needs to know it: letters, digits, `-`, `_` and `.`. The session's file is created at once, and it is an error if a session with this id exists, in any project. Not with `--no-session`: nothing holds the id of a session that is not saved. |
+| `--new-session` | Start a new session. That is what happens anyway; the option is for scripts that say so. |
+
+### Which model
+
+| Option | Meaning |
+|---|---|
+| `--provider <NAME>` | The provider to use. |
+| `-m`, `--model <MODEL>` | The model: a model id, or `provider/model`. |
+| `-t`, `--thinking <LEVEL>` | The thinking level for this run: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. It must be one the model has. |
+| `--offline` | Use the network for model requests only: providers are not asked about their models. `TAU_OFFLINE=1` does the same. |
+
+### What the agent gets
+
+| Option | Meaning |
+|---|---|
+| `--system-prompt <TEXT_OR_PATH>` | Replace the system prompt with this text, or with the contents of this file. |
+| `--append-system-prompt <TEXT_OR_PATH>` | Add text, or the contents of a file, to the system prompt. Can be given more than once. |
+| `--tools <NAMES>` | Allow only these tools, comma separated: `--tools read,bash`. A name that is no tool is an error. |
+| `--no-tools` | Give the agent no tools. |
+| `--no-skills` | Do not load skills. |
+| `--no-context-files` | Do not read `AGENTS.md` instruction files. |
+| `--no-extensions` | Run without extensions. |
+| `-a`, `--approve` | Trust this project's own instructions, skills and prompts for this run. |
+| `--no-approve` | Do not load them for this run. `-na` is the same. |
+
+`-h`, `--help` prints the help. `-v`, `-V` and `--version` print the version.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `tau sessions [--all] [--archived] [--json]` | List the sessions of this directory, newest first: id, last change, messages, model, name. `--all` for every project, `--archived` for the archived ones. |
+| `tau archive <SESSION>` | Hide a session of this directory from the lists without deleting it. The session is the one with exactly this id, or else the only one whose id begins with it. |
+| `tau unarchive <SESSION>` | Bring an archived session back. Nothing is replaced: if a file of that name is in the way, it stays and the command fails. |
+| `tau export <SESSION> [DESTINATION] [--format html\|md\|jsonl] [-o, --output PATH] [--include-jsonl]` | Export a session. The session is an id, a unique id prefix, or a file. The destination is the second argument or `--output`. Without `--format`, the extension of the destination decides, and HTML is the default. `--include-jsonl` adds a download of all entries to the HTML. |
+| `tau models [--provider NAME] [--all] [--json]` | List models: of the providers that are ready, of one provider, or of all. |
+| `tau update [--models] [--offline]` | Refresh public model facts from models.dev and NVIDIA with `--models`. Prints changes to the cache. `--offline`, `TAU_OFFLINE=1`, or `offline = true` refuses the refresh. Without `--models`, explains that this build has no release updater and exits without using the network. |
+| `tau local [ACTION] [TARGET] [--yes] [--offline]` | Discover and manage models at your configured [llama.cpp server](../guides/local-models.md). Defaults to cached `status`. Also accepts `refresh`, `search`, `load`, `unload`, `download`, and `cancel-download`. `--yes` confirms a mutation in a script. |
+| `tau providers [--json]` | List providers and whether they are ready to use. |
+| `tau login [PROVIDER] [--api-key] [--url URL] [--model ID]` | Connect a provider with an account login or an API key. Without a provider, Tau lists them and offers to add a local server. `--api-key` saves a key even when the provider also has an account login. `--url URL` adds a new OpenAI-compatible provider served at that URL under the name PROVIDER; repeat `--model` for each model it serves. |
+| `tau logout <PROVIDER>` | Remove the saved credentials of a provider. |
+| `tau trust [yes\|no\|forget] [--cwd DIR]` | Show or change whether a project's own files are loaded. |
+| `tau doctor` | Check the installation: paths, configuration, credentials, sessions, extensions. Exits with 1 when something needs attention. |
+| `tau install [SOURCE] [--force]` | Build a `tau` that includes an [extension](../guides/extensions.md): a directory, or a Git repository given by its address, as `git:host/owner/repo`, or as `github.com/owner/repo`, with `@tag`, `@branch` or `@commit` at the end to pin it. Without a source, rebuild. `--force` replaces an extension installed under the same name from somewhere else. |
+| `tau uninstall <NAME>` | Remove an installed extension and rebuild. |
+| `tau extensions [--json]` | List the installed extensions and the ones in the running `tau`. |
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | Success. |
+| 1 | The model request failed, a command failed, or Tau could not start. The reason is on standard error. |
+| 2 | The command line was not understood. |
+| 129, 143 | The interface was left because the terminal was closed (129) or the process was asked to end (143). The terminal is given back and the session is closed first. |
+| 130 | Interrupted. In print mode, with Ctrl+C: the first one stops what Tau is doing and lets it end; one after that exits at once. In the interface, by an interrupt signal from another program (Ctrl+C is a key there): Tau leaves as for 143. |
+| 141 | A listing was piped into a program that stopped reading, as in `tau models --all \| head -3`. Tau ends quietly. A print-mode run is not ended by this, nor by a standard error that nobody reads: it goes on and is saved. |
+
+## Environment
+
+| Variable | Meaning |
+|---|---|
+| `TAU_HOME` | Tau's home directory, instead of `~/.tau`. It must be an absolute path. |
+| `NO_COLOR` | When set, print mode writes no colors. |
+| `TAU_OFFLINE` | Set to `1` for what `--offline` does. |
+| `LLAMA_BASE_URL`, `LLAMA_API_KEY` | The local llama.cpp server and its optional key. See [local models](../guides/local-models.md#connect-and-choose-a-model). |
+| `TAU_SOURCE` | The Tau source tree `tau install` builds against, when it is not where your `tau` was built. |
+| `TAU_NO_HANDOVER` | When set, `tau` does not start the build that `tau install` made. |
+| `TAU_FAKE_PROVIDER` | The path of a JSON script of model answers. Tau then runs without a real model; see [testing](../internals/testing.md). |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... | API keys. `tau providers` shows the variable each provider reads. |
+| `AWS_PROFILE`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, ... | AWS credentials and region for [Amazon Bedrock](../guides/providers-and-models.md#amazon-bedrock). |

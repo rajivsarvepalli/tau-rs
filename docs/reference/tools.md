@@ -1,0 +1,93 @@
+# Tools
+
+Tau gives the model four tools. They are enough to work on a codebase, and few enough to
+read: each is one file in [`crates/tau-coding/src/tools`](../../crates/tau-coding/src/tools).
+
+A tool is a name, a description, a JSON schema for its arguments, and an async function. Tau
+checks the model's arguments against the schema before the function runs. Arguments that do
+not fit never reach the tool: the model gets an error that names what is wrong and tries
+again.
+
+Relative paths are resolved against the session's working directory, and `~` is your home
+directory. The tools can reach anything your user account can; Tau is not a sandbox.
+
+## `read`
+
+Read a file.
+
+| Argument | Meaning |
+|---|---|
+| `path` | The file. Required. |
+| `offset` | The line to start at, counting from 1. |
+| `limit` | The most lines to return. |
+
+- Text comes back as it is, cut to 2,000 lines or 50 KB, whichever comes first. The result
+  then says how to continue with `offset`.
+- Images (jpg, png, gif, webp, bmp) are attached for models that accept images, scaled down
+  when they are larger than 2,000 pixels on a side or 5 MB. For other models the result says
+  that the image could not be shown.
+- Other binary files are refused with a message, not dumped into the context.
+
+## `write`
+
+Create a file, or replace its whole content.
+
+| Argument | Meaning |
+|---|---|
+| `path` | The file. Required. |
+| `content` | The new content. Required. |
+
+Missing directories on the way are created.
+
+## `edit`
+
+Replace exact pieces of text in one file.
+
+| Argument | Meaning |
+|---|---|
+| `path` | The file. Required. |
+| `edits` | One or more replacements, each with `oldText` and `newText`. Required. |
+
+- Every `oldText` must occur exactly once in the file. Zero or several matches is an error
+  that says which, so the model adds context instead of changing the wrong place.
+- All replacements are matched against the file as it was, they must not overlap, and either
+  all are applied or none.
+- When an `oldText` is not found as written, Tau tries once more ignoring spaces and tabs at
+  the ends of lines, and says so in the result when that is what matched.
+- Line endings and a byte-order mark are kept: a file with Windows line endings still has
+  them after the edit.
+- The result carries a diff, which frontends show.
+
+## `bash`
+
+Run a shell command in the working directory.
+
+| Argument | Meaning |
+|---|---|
+| `command` | The command. Required. |
+| `description` | A few words on what it is for, shown to you while it runs. Required. |
+| `timeout` | Seconds after which the command is stopped. Without it, there is no limit. |
+
+- The command runs with `bash` when it is installed, otherwise with the system shell. It has
+  no terminal input, so a program that asks a question gets no answer instead of hanging on
+  your keyboard.
+- Output streams to the interface while the command runs. The model gets the last 2,000 lines
+  or 50 KB; when more was printed, the whole output is saved to a file under the system's
+  temporary directory, and the result names it.
+- A command that exits with a status other than 0 is an error result that includes its
+  output and the status.
+- Interrupting Tau, or the timeout, stops the command and everything it started.
+- `shell_command_prefix` in [`config.toml`](configuration.md) is run before every command,
+  for example to load aliases.
+
+## Running several at once
+
+When the model asks for several tools in one step, Tau runs them at the same time and hands
+the results back in the order they were asked for. `write` and `edit` on the same file take
+turns.
+
+## More tools
+
+[Extensions](../guides/extensions.md) add tools, and can replace one of these four by
+registering a tool with its name. `tau --tools read,bash` limits a run to the tools named,
+and `tau --no-tools` gives the model none.

@@ -1,0 +1,505 @@
+//! The commands that do not open a session: listing, exporting, credentials, trust, checks.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use serde_json::json;
+use tau_coding::Extension;
+use tau_coding::catalog::{Catalog, ProviderEntry};
+use tau_coding::catalog_refresh::{Changes, RefreshReport, refresh_public_models, with_cached_models};
+use tau_coding::commands::{ExportFormat, HtmlExportOptions};
+use tau_coding::config::Config;
+use tau_coding::credentials::CredentialStore;
+use tau_coding::export::export_session_file_report;
+use tau_coding::paths::TauPaths;
+use tau_coding::provider_runtime::auth_status;
+use tau_coding::session_manager::{SessionInfo, SessionManager, format_time};
+use tau_coding::state::State;
+use tau_coding::stats::format_tokens;
+use tau_coding::trust::{TrustDecision, TrustStore, detect_protected_resources};
+
+use crate::args::Command;
+use crate::{install, login};
+
+use crate::output::say;
+
+fn current_dir(cwd: Option<PathBuf>) -> Result<PathBuf, String> {
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => std::env::current_dir().map_err(|error| format!("could not find the current directory: {error}"))?,
+    };
+    cwd.canonicalize().map_err(|error| format!("could not open {}: {error}", cwd.display()))
+}
+
+/// The configuration and the catalog built from it, with what was wrong with the file.
+fn load_catalog(paths: &TauPaths) -> Result<(Config, Catalog), String> {
+    let (config, diagnostics) = Config::load(&paths.config_file()).map_err(|error| error.0)?;
+    for diagnostic in diagnostics {
+        eprintln!("{}", diagnostic.format());
+    }
+    let catalog = Catalog::builtin().and_then(|catalog| catalog.with_user_tables(config.providers.clone())).map_err(|error| error.0)?;
+    let catalog = tau_coding::managed_providers::with_managed_providers(catalog, paths);
+    let catalog = tau_coding::local::with_cached_provider(with_cached_models(catalog, paths), &config, paths);
+    Ok((config, catalog))
+}
+
+fn print_json(value: &serde_json::Value) {
+    say!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+}
+
+/// Print rows as columns padded to the widest cell.
+fn print_table(rows: &[Vec<String>]) {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let width = |column: usize| rows.iter().filter_map(|row| row.get(column)).map(|cell| cell.chars().count()).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns).map(width).collect();
+    for row in rows {
+        let cells: Vec<String> = row.iter().enumerate().map(|(column, cell)| format!("{cell:<width$}", width = widths[column])).collect();
+        say!("{}", cells.join("  ").trim_end());
+    }
+}
+
+fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool) -> Result<ExitCode, String> {
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    let sessions: Vec<SessionInfo> = if all {
+        manager.list_all()
+    } else if archived {
+        manager.list_archived(&cwd)
+    } else {
+        manager.list(&cwd)
+    };
+    if as_json {
+        print_json(&json!(sessions));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if sessions.is_empty() {
+        say!("No sessions{}.", if all { "" } else { " for this directory. Use --all to see every project" });
+        return Ok(ExitCode::SUCCESS);
+    }
+    // As much of each id as it takes to tell these sessions apart, and at least eight characters.
+    let longest = sessions.iter().map(|session| session.id.chars().count()).max().unwrap_or(0);
+    let short = |session: &SessionInfo, length: usize| session.id.chars().take(length).collect::<String>();
+    let distinct = |length: usize| sessions.iter().map(|session| short(session, length)).collect::<std::collections::HashSet<_>>().len() == sessions.len();
+    let shown = (8..longest).find(|length| distinct(*length)).unwrap_or(longest.max(8));
+    let rows: Vec<Vec<String>> = sessions
+        .iter()
+        .map(|session| {
+            let mut row = vec![
+                short(session, shown),
+                format_time(session.updated_at),
+                format!("{} msgs", session.message_count),
+                session.model.clone().unwrap_or_default(),
+            ];
+            if all {
+                row.push(session.cwd.clone().unwrap_or_default());
+            }
+            row.push(session.title().to_owned());
+            row
+        })
+        .collect();
+    print_table(&rows);
+    say!("\nResume one with: tau -r <id>");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Move a session of this directory into its archive, or back out of it.
+fn archive(paths: &TauPaths, wanted: &str, archive: bool) -> Result<ExitCode, String> {
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    let wanted = wanted.trim();
+    // Nothing, or something no id can be, is not the beginning of every id.
+    tau_coding::session_manager::validate_session_id(wanted)?;
+    let (saved, archived) = (manager.list(&cwd), manager.list_archived(&cwd));
+    let (candidates, others) = if archive { (saved, archived) } else { (archived, saved) };
+    // A whole id is looked for before anything is taken for the beginning of one: the id
+    // of a session that is in the other state, or in another project, never moves a
+    // different session whose id merely begins the same way.
+    if !candidates.iter().any(|session| session.id == wanted) {
+        if others.iter().any(|session| session.id == wanted) {
+            return Err(format!("Session {wanted} is {}.", if archive { "already archived" } else { "not archived" }));
+        }
+        if manager.exists(wanted) {
+            return Err(format!("Session {wanted} belongs to another directory. Run this where the session was made."));
+        }
+    }
+    // The session with exactly this id, or else the only one whose id begins with it.
+    let session = SessionManager::pick(&candidates, wanted)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("no {} session of this directory has an id that is, or begins with, {wanted}", if archive { "saved" } else { "archived" }))?;
+    let path = if archive { manager.archive(&session) } else { manager.unarchive(&session) }?;
+    say!("{} {} ({})", if archive { "Archived" } else { "Restored" }, session.title(), path.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) async fn export(paths: &TauPaths, session: &str, format: Option<String>, output: Option<PathBuf>, include_jsonl: bool) -> Result<ExitCode, String> {
+    let (_, catalog) = load_catalog(paths)?;
+    let cwd = current_dir(None)?;
+    let file = if crate::names_a_file(session) {
+        let file = tau_coding::paths::expand_user(session);
+        if !file.is_file() {
+            return Err(format!("there is no session file at {}", file.display()));
+        }
+        file
+    } else {
+        SessionManager::new(paths.clone()).find(Some(&cwd), session).map_err(|error| error.to_string())?.path
+    };
+    let format = match format {
+        Some(format) => format.parse::<ExportFormat>()?,
+        None => output.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()?.parse().ok()).unwrap_or_default(),
+    };
+    let html = HtmlExportOptions { include_jsonl, include_system: false };
+    let report = export_session_file_report(&catalog, &file, format, output.as_deref(), &cwd, html).await.map_err(|error| error.to_string())?;
+    say!("Exported the session to {}", report.path.display());
+    if let Some(warning) = report.warning {
+        crate::output::say_aside!("{warning}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn models(paths: &TauPaths, provider: Option<String>, all: bool, as_json: bool) -> Result<ExitCode, String> {
+    let (_, catalog) = load_catalog(paths)?;
+    let credentials = CredentialStore::new(paths.credentials_file());
+    if let Some(name) = &provider
+        && catalog.provider(name).is_none()
+    {
+        return Err(format!("unknown provider: {name}. `tau providers` lists them"));
+    }
+    let selected: Vec<&ProviderEntry> = catalog
+        .providers
+        .iter()
+        .filter(|entry| provider.as_ref().is_none_or(|name| *name == entry.name))
+        .filter(|entry| all || provider.is_some() || auth_status(entry, &credentials).is_usable())
+        .collect();
+    if as_json {
+        let models: Vec<serde_json::Value> = selected
+            .iter()
+            .flat_map(|entry| {
+                entry.models.iter().map(|model| {
+                    json!({
+                        "provider": entry.name,
+                        "id": model,
+                        "name": entry.model_name(model),
+                        "contextWindow": entry.context_window(model),
+                        "supportsImages": entry.supports_images(model),
+                        "thinkingLevels": entry.thinking_levels(model).iter().map(|level| level.as_str()).collect::<Vec<_>>(),
+                    })
+                })
+            })
+            .collect();
+        print_json(&json!(models));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if selected.is_empty() {
+        say!("No provider has credentials yet. Run `tau login`, or `tau models --all` to see every model.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut rows = Vec::new();
+    for entry in selected {
+        for model in &entry.models {
+            let window = entry.context_window(model).map_or(String::new(), |window| format!("{} ctx", format_tokens(window)));
+            let thinking = if entry.thinking_levels(model).is_empty() { "" } else { "thinking" };
+            let images = if entry.supports_images(model) { "images" } else { "" };
+            rows.push(vec![format!("{}/{model}", entry.name), window, thinking.to_owned(), images.to_owned()]);
+        }
+    }
+    print_table(&rows);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn providers(paths: &TauPaths, as_json: bool) -> Result<ExitCode, String> {
+    let (_, catalog) = load_catalog(paths)?;
+    let credentials = CredentialStore::new(paths.credentials_file());
+    if as_json {
+        let providers: Vec<serde_json::Value> = catalog
+            .providers
+            .iter()
+            .map(|entry| {
+                let status = auth_status(entry, &credentials);
+                json!({
+                    "name": entry.name,
+                    "displayName": entry.display_name,
+                    "ready": status.is_usable(),
+                    "auth": status.describe(),
+                    "apiKeyEnv": entry.api_key_env,
+                    "models": entry.models.len(),
+                    "defaultModel": entry.default_model,
+                    "builtin": entry.builtin,
+                })
+            })
+            .collect();
+        print_json(&json!(providers));
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = catalog
+        .providers
+        .iter()
+        .map(|entry| {
+            let status = auth_status(entry, &credentials);
+            let mark = if status.is_usable() { "ready" } else { "-" };
+            // What to set to make the provider ready, for the ones that take a key.
+            let variable = entry.api_key_env.clone().unwrap_or_default();
+            vec![entry.name.clone(), mark.to_owned(), status.describe(), variable, format!("{} models", entry.models.len()), entry.display_name.clone()]
+        })
+        .collect();
+    print_table(&rows);
+    say!("\nConnect one with: tau login <provider>");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn logout(paths: &TauPaths, provider: &str) -> Result<ExitCode, String> {
+    let (_, catalog) = load_catalog(paths)?;
+    let entry = catalog.provider(provider).ok_or_else(|| format!("unknown provider: {provider}. `tau providers` lists them"))?;
+    let credentials = CredentialStore::new(paths.credentials_file());
+    if !credentials.remove(entry.credential_key()).map_err(|error| error.to_string())? {
+        say!("No saved credentials for {}.", entry.display_name);
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!("Removed the saved credentials for {}.", entry.display_name);
+    let status = auth_status(entry, &credentials);
+    if status.is_usable() {
+        say!("It can still be used: {}.", status.describe());
+    } else {
+        // Do not start the next session on a model that can no longer be reached.
+        let _ = State::update(&paths.state_file(), |state| {
+            if state.last_model.as_ref().is_some_and(|last| last.provider == entry.name) {
+                state.last_model = None;
+            }
+        });
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn trust(paths: &TauPaths, decision: Option<String>, cwd: Option<PathBuf>) -> Result<ExitCode, String> {
+    let cwd = current_dir(cwd)?;
+    let store = TrustStore::new(paths.trust_file());
+    let resources = detect_protected_resources(paths, &cwd);
+    let saved = |decision| store.set(&resources.cwd, decision).map_err(|error| error.0);
+    match decision.as_deref().map(str::to_lowercase).as_deref() {
+        None => {
+            let state = match store.nearest(&resources.cwd).map_err(|error| error.0)? {
+                Some((path, TrustDecision::Trusted)) => format!("trusted (saved for {})", path.display()),
+                Some((path, TrustDecision::Untrusted)) => format!("not trusted (saved for {})", path.display()),
+                None if resources.is_empty() => "not decided, and nothing in it needs trust".to_owned(),
+                None => "not decided: Tau asks in the interactive interface and declines elsewhere".to_owned(),
+            };
+            say!("{}: {state}", resources.cwd.display());
+            say!("Project files that need trust: {}", resources.describe());
+            for path in &resources.sample_paths {
+                say!("  {}", path.display());
+            }
+        }
+        Some("yes" | "y" | "trust") => {
+            saved(TrustDecision::Trusted)?;
+            say!("{} is now trusted.", resources.cwd.display());
+        }
+        Some("no" | "n" | "untrust") => {
+            saved(TrustDecision::Untrusted)?;
+            say!("{} is now not trusted.", resources.cwd.display());
+        }
+        Some("forget" | "reset") => say!("{}", store.forget(&resources.cwd).map_err(|error| error.0)?),
+        Some(other) => return Err(format!("unknown decision: {other}. Use yes, no or forget")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The settings files of the Python version of Tau. This version reads none of them: its
+/// settings are in `config.toml`.
+const PYTHON_SETTINGS: [&str; 4] = ["providers.json", "catalog.toml", "settings.json", "tui.json"];
+
+fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
+    let mut problems = 0;
+    say!("tau {}", env!("CARGO_PKG_VERSION"));
+    say!("Home: {}{}", paths.home.display(), if paths.home.is_dir() { "" } else { " (not created yet)" });
+
+    let config_file = paths.config_file();
+    let catalog = match Config::load(&config_file) {
+        Ok((config, diagnostics)) => {
+            let state = if config_file.is_file() { "ok" } else { "none, using defaults" };
+            say!("Config: {} ({state})", config_file.display());
+            for diagnostic in &diagnostics {
+                say!("  {}", diagnostic.format());
+            }
+            problems += diagnostics.len();
+            Catalog::builtin()
+                .and_then(|catalog| catalog.with_user_tables(config.providers))
+                .map(|catalog| with_cached_models(catalog, paths))
+                .map_err(|error| error.0)
+        }
+        Err(error) => Err(error.0),
+    };
+    let catalog = match catalog {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            say!("Config: {} (INVALID)\n  {error}", config_file.display());
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+
+    let left_over: Vec<&str> = PYTHON_SETTINGS.into_iter().filter(|name| paths.home.join(name).is_file()).collect();
+    if !left_over.is_empty() {
+        say!(
+            "Settings of the Python version, which this version does not read: {}. What you still want goes into {}.",
+            left_over.join(", "),
+            config_file.display()
+        );
+    }
+
+    let credentials = CredentialStore::new(paths.credentials_file());
+    let ready: Vec<String> = catalog
+        .providers
+        .iter()
+        .map(|entry| (entry, auth_status(entry, &credentials)))
+        .filter(|(_, status)| status.is_usable())
+        .map(|(entry, status)| format!("{} ({})", entry.name, status.describe()))
+        .collect();
+    if ready.is_empty() {
+        problems += 1;
+        say!("Providers ready: none. Run `tau login`, or set an API key such as ANTHROPIC_API_KEY.");
+    } else {
+        say!("Providers ready: {}", ready.join(", "));
+    }
+    match State::load(&paths.state_file()) {
+        Ok(state) => match state.last_model {
+            Some(model) => say!("Model used last: {}", model.key()),
+            None => say!("Model used last: none yet"),
+        },
+        Err(error) => {
+            problems += 1;
+            say!("State: {error}");
+        }
+    }
+
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    say!("Sessions: {} in this directory, {} in all ({})", manager.list(&cwd).len(), manager.list_all().len(), paths.sessions_dir().display());
+    let resources = detect_protected_resources(paths, &cwd);
+    match TrustStore::new(paths.trust_file()).nearest(&resources.cwd) {
+        Ok(Some((_, TrustDecision::Trusted))) => say!("This project: trusted ({})", resources.describe()),
+        Ok(Some((_, TrustDecision::Untrusted))) => say!("This project: not trusted ({})", resources.describe()),
+        Ok(None) if resources.is_empty() => say!("This project: nothing in it needs trust"),
+        Ok(None) => say!("This project: not decided ({})", resources.describe()),
+        Err(error) => {
+            problems += 1;
+            say!("Trust: {}", error.0);
+        }
+    }
+    let names: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
+    say!("Extensions in this build: {}", if names.is_empty() { "none".to_owned() } else { names.join(", ") });
+    say!("{}", if problems == 0 { "Everything looks fine.".to_owned() } else { format!("{problems} thing(s) need attention.") });
+    Ok(if problems == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+async fn update(paths: &TauPaths, models: bool, offline: bool) -> Result<ExitCode, String> {
+    if !models {
+        return Err("This build has no self-update source. Use `tau update --models` to refresh model lists.".to_owned());
+    }
+    let (config, _) = Config::load(&paths.config_file()).map_err(|error| error.0)?;
+    let signal = tau_ai::CancellationToken::new();
+    let refresh = refresh_public_models(paths, offline || config.model_discovery_offline(), true, &signal);
+    tokio::pin!(refresh);
+    let report = tokio::select! {
+        result = &mut refresh => result,
+        interrupted = tokio::signal::ctrl_c() => {
+            if interrupted.is_err() {
+                refresh.await
+            } else {
+                signal.cancel();
+                let _ = refresh.await;
+                return Ok(ExitCode::from(130));
+            }
+        }
+    }
+    .map_err(|error| error.to_string())?;
+    match report {
+        RefreshReport::Replaced { models_dev, nvidia } => {
+            for (name, changes) in [("models.dev", models_dev), ("NVIDIA", nvidia)] {
+                let Changes { added, changed, removed, not_modified } = changes;
+                if not_modified {
+                    say!("{name}: not modified");
+                } else {
+                    say!("{name}: {added} added, {changed} changed, {removed} removed");
+                }
+            }
+        }
+        RefreshReport::ConcurrentUpdate => say!("Another Tau already refreshed the model cache."),
+        RefreshReport::Fresh => say!("The model cache is up to date."),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn local(paths: &TauPaths, action: Option<String>, target: Vec<String>, yes: bool, offline: bool) -> Result<ExitCode, String> {
+    use std::io::IsTerminal;
+    use tau_coding::local::{self, LocalCommand};
+
+    let (mut config, _) = Config::load(&paths.config_file()).map_err(|error| error.0)?;
+    if offline {
+        config.offline = Some(true);
+    }
+    let line = action.into_iter().chain(target).collect::<Vec<_>>().join(" ");
+    let command = LocalCommand::parse(&line).map_err(|error| error.to_string())?;
+    if command.needs_network() && config.model_discovery_offline() {
+        return Err("Local model discovery and management are disabled in offline mode.".to_owned());
+    }
+    if matches!(&command, LocalCommand::Refresh | LocalCommand::Mutate(..)) && config.providers.iter().any(|table| table.name.trim() == local::PROVIDER) {
+        return Err("Remove or rename the manually configured llama.cpp provider before using local management.".to_owned());
+    }
+    let confirmed = command.mutation(&config).map_err(|error| error.to_string())?;
+    if let Some(mutation) = confirmed.as_ref().filter(|_| !yes) {
+        let description = mutation.summary();
+        if !std::io::stdin().is_terminal() {
+            return Err(format!("This operation needs confirmation: {description}. Use --yes to confirm it."));
+        }
+        let response = login::read_line(format!("Confirm: {description}? Type yes to continue: ")).await?;
+        if response != "yes" {
+            return Err("Local model operation cancelled.".to_owned());
+        }
+    }
+    let signal = tau_ai::CancellationToken::new();
+    let run = async {
+        match confirmed {
+            Some(mutation) => local::apply(paths, &config, mutation, &signal).await,
+            None => local::inspect(paths, &config, command, &signal).await,
+        }
+    };
+    tokio::pin!(run);
+    let result = tokio::select! {
+        result = &mut run => result,
+        interrupted = tokio::signal::ctrl_c() => {
+            if interrupted.is_err() {
+                run.await
+            } else {
+                signal.cancel();
+                let message = run.await.map_or_else(|error| error.to_string(), |result| result.text);
+                crate::output::say_aside!("{message}");
+                return Ok(ExitCode::from(130));
+            }
+        }
+    }
+    .map_err(|error| error.to_string())?;
+    say!("{}", result.text);
+    Ok(ExitCode::SUCCESS)
+}
+
+pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
+    match command {
+        Command::Sessions { all, archived, json } => sessions(paths, all, archived, json),
+        Command::Archive { session } => archive(paths, &session, true),
+        Command::Unarchive { session } => archive(paths, &session, false),
+        Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,
+        Command::Models { provider, all, json } => models(paths, provider, all, json),
+        Command::Update { models, offline } => update(paths, models, offline).await,
+        Command::Local { action, target, yes, offline } => local(paths, action, target, yes, offline).await,
+        Command::Providers { json } => providers(paths, json),
+        Command::Login { provider, api_key, url, models } => {
+            let (_, catalog) = load_catalog(paths)?;
+            login::run(paths, &catalog, provider, api_key, url, models).await
+        }
+        Command::Logout { provider } => logout(paths, &provider),
+        Command::Trust { decision, cwd } => trust(paths, decision, cwd),
+        Command::Doctor => doctor(paths, extensions),
+        Command::Install { source, force } => install::install(paths, source.as_deref(), force),
+        Command::Uninstall { name } => install::uninstall(paths, &name),
+        Command::Extensions { json } => install::list(paths, extensions, json),
+    }
+}

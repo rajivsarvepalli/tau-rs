@@ -1,0 +1,50 @@
+[package]
+name = "tau-coding"
+description = "Tau's coding-agent environment: tools, providers and models, project instructions, skills, sessions on disk."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tau-agent.workspace = true
+tau-ai.workspace = true
+async-stream.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-core.workspace = true
+futures-util.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+reqwest.workspace = true
+same-file = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar = "2"
+tempfile = { version = "3", optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
+toml = "0.9"
+uuid.workspace = true
+
+[features]
+# Helpers for testing extensions and frontends with a scripted model.
+testing = ["dep:tempfile"]
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", default-features = false, features = ["signal"] }
+
+[dev-dependencies]
+# The crate's own tests use the scripted-session helpers.
+tau-coding = { path = ".", features = ["testing"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[example]]
+name = "session"
+required-features = ["testing"]
+
+[lints]
+workspace = true

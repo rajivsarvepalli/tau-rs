@@ -1,0 +1,19 @@
+[package]
+name = "tau-ext-ask-user-question"
+description = "Example Tau extension: a tool that asks the user a multiple-choice question."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+serde = { workspace = true }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

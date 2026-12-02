@@ -1,0 +1,18 @@
+[package]
+name = "tau-ext-permission-gate"
+description = "Example Tau extension: holds back shell commands that are hard to undo."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

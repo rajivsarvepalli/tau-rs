@@ -1,0 +1,77 @@
+# Slash commands
+
+A line that starts with `/` is a command. Commands work in the interface, in print mode
+(`tau -p "/session"`) and over [RPC](rpc.md) (`run_command`). Commands that open a list to
+choose from need the interface.
+
+`/help` prints this list.
+
+## Sessions
+
+| Command | Does |
+|---|---|
+| `/new` | Start a new session, with the same model. |
+| `/resume [session-id]` | Resume a session by id or unique id prefix, or browse, archive and restore sessions across projects. |
+| `/tree` | Go back to an earlier point of this session. Nothing is deleted; the next message starts a new branch. |
+| `/fork` | Copy this conversation into a new session and continue there. |
+| `/label [text]` | Bookmark this point of the conversation; without text, remove the bookmark. |
+| `/name <new name>` | Rename the current session. |
+| `/export [--format html\|jsonl\|md] [--include-jsonl] [--include-system] [destination]` | Export the current session. |
+| `/session` | Show the model, the context, token and cost totals, and the session's file. Also `/status`. |
+| `/quit` | Exit Tau. Also `/exit`. |
+
+## Context
+
+| Command | Does |
+|---|---|
+| `/compact [instructions]` | Summarize older conversation to free room. The instructions tell the summarizer what to pay attention to. |
+| `/system` | Show the active system prompt and where each part comes from. |
+| `/context [browse]` | Show the project instruction files in use. With `browse`, open their contents in the interface. |
+| `/resources` | Show how many skills, prompt templates and instruction files are loaded, and what was wrong with any that are not. |
+| `/reload` | Read skills, prompt templates, instruction files and extensions again. |
+| `/trust [yes\|no\|forget]` | Show or change whether this project's own files are loaded. |
+
+## Models
+
+| Command | Does |
+|---|---|
+| `/model [provider/model]` | Switch model, directly or from a list. |
+| `/local [action]` | Show [local models](../guides/local-models.md), or run `status`, `refresh`, `search QUERY`, `use MODEL`, `load MODEL`, `unload MODEL`, `download OWNER/REPO[:QUANT]`, or `cancel-download MODEL`. Router changes require confirmation. |
+| `/favorites` | Choose the models that Ctrl+P steps through. Also `/scoped-models`. |
+| `/thinking [level]` | Show or set the thinking level. Also `/think`. |
+| `/login [provider]` | Connect a provider with an account login or an API key. |
+| `/logout [provider]` | Remove the saved credentials of a provider. |
+
+## Tools, skills and prompts
+
+| Command | Does |
+|---|---|
+| `/tools` | Browse the tools the agent can use, and where each comes from. |
+| `/skills` | Browse the skills and put one into the prompt. |
+| `/skill:<name> [request]` | Send a skill's text, with your request, as a message. |
+| `/prompts` | Browse the prompt templates. |
+| `/<template> [arguments]` | Send a [prompt template](../guides/skills-and-prompts.md). |
+
+## The interface
+
+| Command | Does |
+|---|---|
+| `/help` | List the commands. Also `/?`. |
+| `/hotkeys` | Show the keys. |
+| `/theme [name]` | Switch theme, directly or from a list. |
+| `/sidebar` | Show or hide the sidebar. |
+| `/copy` | Copy the last answer to the clipboard, in terminals that let programs set it. |
+
+## Shell commands
+
+Not slash commands, but typed in the same place:
+
+| Input | Does |
+|---|---|
+| `!command` | Run a shell command. The command and its output become part of the conversation, so the model sees them on its next turn. |
+| `!!command` | Run a shell command and keep it out of the model's context. It is still saved in the session. |
+
+## From extensions
+
+Extensions can add commands. `/help` lists them under "From extensions", and they complete
+like the built-in ones. A command of an extension cannot take the name of a built-in command.

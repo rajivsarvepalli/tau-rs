@@ -1,0 +1,110 @@
+//! The built-in coding tools: `read`, `write`, `edit` and `bash`.
+//!
+//! Each tool is an ordinary [`AgentTool`]: a JSON Schema and an async function over a
+//! [`ToolEnv`]. They are the only part of Tau that touches the user's files and shell.
+
+pub mod bash;
+pub mod edit;
+pub mod image;
+pub mod read;
+pub mod truncate;
+pub mod write;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use tau_agent::AgentTool;
+
+use crate::paths::expand_user;
+
+/// Whether the active model can see images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageSupport {
+    Unknown,
+    Supported,
+    Unsupported,
+}
+
+/// What the tools work against. Shared by the tools of one session and updated by it, so a
+/// model switch changes how `read` treats images without rebuilding the tools.
+#[derive(Debug, Clone)]
+pub struct ToolEnv {
+    /// Relative paths are resolved against this directory; `bash` runs in it.
+    pub cwd: PathBuf,
+    /// Shell text run before every command, for example to load aliases.
+    pub shell_command_prefix: Option<String>,
+    image_support: Arc<AtomicU8>,
+}
+
+impl ToolEnv {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self { cwd: cwd.into(), shell_command_prefix: None, image_support: Arc::new(AtomicU8::new(0)) }
+    }
+
+    pub fn with_shell_command_prefix(mut self, prefix: Option<String>) -> Self {
+        self.shell_command_prefix = prefix.map(|prefix| prefix.trim().to_owned()).filter(|prefix| !prefix.is_empty());
+        self
+    }
+
+    pub fn image_support(&self) -> ImageSupport {
+        match self.image_support.load(Ordering::SeqCst) {
+            1 => ImageSupport::Supported,
+            2 => ImageSupport::Unsupported,
+            _ => ImageSupport::Unknown,
+        }
+    }
+
+    pub fn set_image_support(&self, support: ImageSupport) {
+        let value = match support {
+            ImageSupport::Unknown => 0,
+            ImageSupport::Supported => 1,
+            ImageSupport::Unsupported => 2,
+        };
+        self.image_support.store(value, Ordering::SeqCst);
+    }
+
+    /// Resolve a path argument: `~` is expanded and relative paths are joined to `cwd`.
+    pub fn resolve(&self, path: &str) -> PathBuf {
+        // Models sometimes copy the `@` of a file reference into the path.
+        let path = path.strip_prefix('@').unwrap_or(path);
+        let expanded = expand_user(path);
+        if expanded.is_absolute() { expanded } else { self.cwd.join(expanded) }
+    }
+}
+
+/// The default tools, in the order `read`, `write`, `edit`, `bash`.
+pub fn coding_tools(env: &ToolEnv) -> Vec<AgentTool> {
+    vec![read::read_tool(env.clone()), write::write_tool(env.clone()), edit::edit_tool(env.clone()), bash::bash_tool(env.clone())]
+}
+
+type FileLocks = Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
+
+static FILE_LOCKS: OnceLock<FileLocks> = OnceLock::new();
+
+/// The lock that serializes `write` and `edit` calls on one file within this process.
+pub(crate) fn file_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let locks = FILE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(locks.entry(key).or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_resolve_against_the_working_directory() {
+        let env = ToolEnv::new("/work/project");
+        assert_eq!(env.resolve("src/main.rs"), PathBuf::from("/work/project/src/main.rs"));
+        assert_eq!(env.resolve("/etc/hosts"), PathBuf::from("/etc/hosts"));
+        assert_eq!(env.resolve("@README.md"), PathBuf::from("/work/project/README.md"));
+        assert_eq!(env.image_support(), ImageSupport::Unknown);
+        env.clone().set_image_support(ImageSupport::Unsupported);
+        assert_eq!(env.image_support(), ImageSupport::Unsupported, "clones share the setting");
+        let names: Vec<String> = coding_tools(&env).into_iter().map(|tool| tool.name).collect();
+        assert_eq!(names, ["read", "write", "edit", "bash"]);
+    }
+}

@@ -1,0 +1,263 @@
+//! The command line.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// How a run talks to the outside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Mode {
+    /// Print only the final answer.
+    Text,
+    /// Print every session event as one JSON line.
+    Json,
+    /// Print the answer as it streams; tool calls go to standard error.
+    Transcript,
+    /// Take commands as JSON lines on standard input and write events to standard output.
+    Rpc,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "tau",
+    version,
+    disable_version_flag = true,
+    about = "A small, readable terminal coding agent.",
+    long_about = "Tau is a terminal coding agent. Run it with no arguments for the interactive interface, \
+                  or with -p and a prompt to get an answer and exit.",
+    args_conflicts_with_subcommands = true,
+    after_help = "Examples:\n  tau                              start the interactive interface\n  tau \"fix the failing test\"        start it with a first prompt\n  tau -p \"what does this repo do\"   answer once and exit\n  git diff | tau -p \"review this\"   read more input from a pipe\n  tau -c                           continue the last session of this directory\n  tau sessions                     list sessions"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    #[command(flatten)]
+    pub run: RunArgs,
+    /// Print the version.
+    #[arg(short = 'v', visible_short_alias = 'V', long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct RunArgs {
+    /// The prompt. Without one, the interactive interface starts empty.
+    pub prompt: Vec<String>,
+
+    /// Answer the prompt and exit instead of opening the interactive interface.
+    #[arg(short, long)]
+    pub print: bool,
+
+    /// Run without the interface, with this output format.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub mode: Option<Mode>,
+
+    /// Continue the most recent session of this directory.
+    #[arg(short = 'c', long = "continue")]
+    pub continue_session: bool,
+
+    /// Resume a session by id, unique id prefix, or path to its file.
+    #[arg(short = 'r', long = "resume", visible_alias = "session", value_name = "SESSION")]
+    pub resume: Option<String>,
+
+    /// Do not save this session.
+    #[arg(long)]
+    pub no_session: bool,
+
+    /// Start a new session. That is what happens anyway; the option is for scripts that say so.
+    #[arg(long, conflicts_with_all = ["continue_session", "resume"])]
+    pub new_session: bool,
+
+    /// The id for the new session, for a script that needs to know it. It is an error if a
+    /// session with this id exists.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["continue_session", "resume", "no_session"])]
+    pub session_id: Option<String>,
+
+    /// Export a session and exit: the same as `tau export`. A path after it is where to write.
+    #[arg(long, value_name = "SESSION", conflicts_with_all = ["continue_session", "resume", "print", "mode"])]
+    pub export: Option<String>,
+
+    /// The provider to use.
+    #[arg(long, value_name = "NAME")]
+    pub provider: Option<String>,
+
+    /// The model to use: a model id, or provider/model.
+    #[arg(short, long, value_name = "MODEL")]
+    pub model: Option<String>,
+
+    /// The thinking level for this run: off, minimal, low, medium, high, xhigh or max.
+    #[arg(short, long, value_name = "LEVEL")]
+    pub thinking: Option<String>,
+
+    /// The working directory for the session and its tools.
+    #[arg(long, value_name = "DIR")]
+    pub cwd: Option<PathBuf>,
+
+    /// Replace the system prompt with this text, or with the contents of this file.
+    #[arg(long, value_name = "TEXT_OR_PATH")]
+    pub system_prompt: Option<String>,
+
+    /// Add this text, or the contents of this file, to the system prompt. Repeatable.
+    #[arg(long, value_name = "TEXT_OR_PATH")]
+    pub append_system_prompt: Vec<String>,
+
+    /// Only allow these tools (comma separated), for example read,bash.
+    #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+    pub tools: Option<Vec<String>>,
+
+    /// Give the agent no tools.
+    #[arg(long, conflicts_with = "tools")]
+    pub no_tools: bool,
+
+    /// Do not load skills.
+    #[arg(long)]
+    pub no_skills: bool,
+
+    /// Do not read AGENTS.md instruction files.
+    #[arg(long)]
+    pub no_context_files: bool,
+
+    /// Run without extensions.
+    #[arg(long)]
+    pub no_extensions: bool,
+
+    /// Trust this project's own instructions, skills and prompts for this run.
+    #[arg(short = 'a', long, conflicts_with = "no_approve")]
+    pub approve: bool,
+
+    /// Do not load this project's own instructions, skills and prompts for this run.
+    #[arg(long)]
+    pub no_approve: bool,
+
+    /// Stop the agent after this many model requests in one run.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_turns: Option<u32>,
+
+    /// Summarize older conversation once the context is above this many tokens, for this run.
+    #[arg(long, value_name = "TOKENS")]
+    pub auto_compact_threshold: Option<u64>,
+
+    /// Use the network for model requests only: providers are not asked about their models.
+    #[arg(long)]
+    pub offline: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// List saved sessions.
+    Sessions {
+        /// Every project, not just this directory.
+        #[arg(long)]
+        all: bool,
+        /// Archived sessions of this directory.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hide a session of this directory from the lists without deleting it.
+    Archive {
+        /// A session id or unique id prefix.
+        session: String,
+    },
+    /// Bring an archived session of this directory back.
+    Unarchive {
+        /// A session id or unique id prefix.
+        session: String,
+    },
+    /// Export a session to HTML, Markdown or JSONL.
+    Export {
+        /// A session id, unique id prefix, or path to a session file.
+        session: String,
+        /// Where to write the export. Defaults to a file in the current directory.
+        destination: Option<PathBuf>,
+        /// html, md or jsonl. Guessed from the output path when not given.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Where to write the export: the same as the second argument.
+        #[arg(short, long, value_name = "PATH", conflicts_with = "destination")]
+        output: Option<PathBuf>,
+        /// Embed the complete JSONL in HTML. Off by default, unlike upstream's HTML export.
+        #[arg(long)]
+        include_jsonl: bool,
+    },
+    /// List models.
+    Models {
+        /// Only this provider.
+        #[arg(long, value_name = "NAME")]
+        provider: Option<String>,
+        /// Include providers that have no credentials.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Refresh model lists without changing the installed program.
+    Update {
+        /// Refresh the cached public model lists.
+        #[arg(long)]
+        models: bool,
+        /// Disable the network: a refresh is refused.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Discover and manage models on an independently run llama.cpp server.
+    Local {
+        /// status, refresh, search, load, unload, download, or cancel-download.
+        action: Option<String>,
+        /// An exact model ID, Hugging Face repository reference, or search query.
+        target: Vec<String>,
+        /// Confirm this exact router operation without a prompt.
+        #[arg(short, long)]
+        yes: bool,
+        /// Read only cached information.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// List providers and whether they are ready to use.
+    Providers {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Connect a provider with an account login or an API key, or add a local server.
+    Login {
+        /// The provider. Without it, Tau lists the choices.
+        provider: Option<String>,
+        /// Save an API key even when the provider also has an account login.
+        #[arg(long)]
+        api_key: bool,
+        /// Add a new OpenAI-compatible provider served at this URL (with a name as the argument).
+        #[arg(long, value_name = "URL", requires = "provider")]
+        url: Option<String>,
+        /// A model to list under a newly added provider. Repeat for more than one.
+        #[arg(long = "model", value_name = "ID")]
+        models: Vec<String>,
+    },
+    /// Remove the saved credentials of a provider.
+    Logout { provider: String },
+    /// Show or change whether a project's own files are loaded.
+    Trust {
+        /// yes, no or forget. Without it, the current decision is shown.
+        decision: Option<String>,
+        /// The project directory. Defaults to the current directory.
+        #[arg(long, value_name = "DIR")]
+        cwd: Option<PathBuf>,
+    },
+    /// Check the installation: paths, configuration, credentials.
+    Doctor,
+    /// Build a tau that includes an extension crate. Without a source, rebuild.
+    Install {
+        /// A directory with an extension crate, or a Git repository: its address,
+        /// git:host/owner/repo or github.com/owner/repo, with @tag, @branch or @commit to pin it.
+        source: Option<String>,
+        /// Replace an extension that is already installed under the same name.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove an installed extension and rebuild.
+    Uninstall { name: String },
+    /// List installed extensions.
+    Extensions {
+        #[arg(long)]
+        json: bool,
+    },
+}

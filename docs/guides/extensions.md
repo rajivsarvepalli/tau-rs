@@ -1,0 +1,313 @@
+# Extensions
+
+An extension adds to Tau without changing Tau: a tool, a slash command, standing instructions,
+a provider, or code that watches what happens and steps in.
+
+Extensions are Rust crates, compiled into the `tau` binary. Nothing is loaded at run time, so
+opening a project never runs code from it, and an extension has the same types and the same
+compiler checks as Tau itself.
+
+## Installing one
+
+```bash
+tau install path/to/extension           # a directory with an extension crate
+tau install https://example.com/some/extension.git
+tau install git:github.com/someone/extension@v1.2   # short form, pinned to a tag
+tau extensions                          # what is installed, and what this tau has
+tau uninstall tau-ext-hello-tool        # by package name, as `tau extensions` shows it
+tau install                             # rebuild, for example after updating Tau
+```
+
+`tau install` builds a `tau` that has every installed extension in it and puts it at
+`~/.tau/bin/tau`. The `tau` you already have starts that one from then on, so nothing about
+how you run Tau changes. It needs the Rust toolchain and the Tau source tree (the one your
+`tau` was built from, or the directory named by `TAU_SOURCE`). The build starts from that
+tree's `Cargo.lock`, so Tau's own dependencies are the versions Tau was tested with; cargo
+adds what your extension needs on top.
+
+`tau install` and `tau uninstall` are done by the `tau` you typed: they are never handed
+over to the build they are about to replace. `tau --no-extensions` runs without the
+extensions for once. After you update Tau, it tells you that the installed extensions were
+built for another version and runs without them until you run `tau install`.
+
+A source pinned with `@` has a clone of its own. Installing it again follows a branch to
+where the repository has it now; a tag or a commit stays where it was, also when the
+repository has moved the tag since.
+
+Six small extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+status line, a tool that asks the user a question, a tool that ends a run with a structured
+answer, and a gate that holds back shell commands that are hard to undo. Each is one short
+file with its tests.
+
+## Writing one
+
+An extension is a library crate with one public function, `extension()`, that returns
+something implementing `Extension`. This is the whole of
+[`extensions/hello-tool`](../../extensions/hello-tool/src/lib.rs):
+
+```toml
+# Cargo.toml
+[package]
+name = "tau-ext-hello-tool"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tau-coding = { path = "/path/to/tau/crates/tau-coding" }
+```
+
+```rust
+// src/lib.rs
+use tau_coding::extensions::prelude::*;
+
+struct HelloTool;
+
+impl Extension for HelloTool {
+    fn name(&self) -> &str {
+        "hello-tool"
+    }
+
+    fn register(&self, api: &mut ExtensionApi<'_>) {
+        let parameters = json!({
+            "type": "object",
+            "properties": {"who": {"type": "string", "description": "Who to greet"}},
+        });
+        let tool = AgentTool::new("hello", "Greet someone by name.", parameters, |arguments: JsonObject, _context: ToolContext| async move {
+            let who = arguments.get("who").and_then(Value::as_str).unwrap_or("world");
+            Ok(AgentToolResult::text(format!("Hello, {who}!")))
+        });
+        api.register_tool(tool.with_prompt_snippet("Greet someone by name."));
+    }
+}
+
+/// The entry point `tau install` looks for.
+pub fn extension() -> Arc<dyn Extension> {
+    Arc::new(HelloTool)
+}
+```
+
+`tau install` on that directory, and the model has a `hello` tool.
+
+A tool is a name, a description, the JSON schema of its arguments, and an async function.
+Tau checks the model's arguments against the schema before the function runs.
+`AgentTool::typed` hands the function a struct of your own instead of a JSON object; the
+other examples use it.
+
+## What an extension can do
+
+### Register things
+
+`register` is called when a session opens and again on `/reload`.
+
+| Call | Adds |
+|---|---|
+| `api.register_tool(tool)` | A tool. One with the name of a built-in tool replaces it. |
+| `api.register_command(name, description, handler)` | A slash command. The handler gets the text after the command and returns text to show. |
+| `api.register_command_with_details(name, description, usage, aliases, handler)` | The same, with a usage line for `/help` and alternate names. A name or alias already used by a built-in or another extension rejects the whole registration. Prompt templates cannot shadow an accepted command. |
+| `api.add_prompt_guideline(text)` | One line in the guidelines of the system prompt. |
+| `api.add_prompt_section(title, body)` | A section of the system prompt. `/system` shows where it comes from. |
+| `api.register_provider(table)` | A provider, or changes to a built-in one: the same table as in `config.toml`. |
+| `api.register_provider_factory(name, factory)` | Your own `ModelProvider` for a provider's models, for a local runtime for example. |
+| `api.register_message_renderer(custom_type, renderer)` | How messages of one custom type are shown. |
+
+A command:
+
+```rust
+api.register_command("standup", "Summarize today's work.", |args: String, context: ExtensionContext| async move {
+    let turns = context.session.stats().turn_count;
+    Ok(Some(format!("{turns} turns so far. {args}")))
+});
+```
+
+### Watch and step in
+
+Every method has a default that does nothing; implement the ones you need.
+
+| Method | When | It can |
+|---|---|---|
+| `on_event` | Every [session event](../reference/events.md) except notices and statuses. | React: count, log, show a status. |
+| `on_input` | Before a prompt is sent. | Leave it, rewrite it, or handle it so that nothing is sent. |
+| `before_tool_call` | Before a tool runs, with its checked arguments. | Block it, with a reason the model sees. |
+| `after_tool_call` | After a tool finished. | Change the result the model sees. |
+| `transform_context` | Before every model request: the agent's, and the ones Tau makes itself for a summary or a session name. | Change the messages of that request. Nothing is saved. |
+
+Tau normally waits for each hook, so long work belongs on a task of its own. Events from
+separate actions, such as typing a follow-up or switching models during a run, can overlap.
+After Tau saves an automatic title, it calls each extension in installation order, dividing
+what remains of three seconds among the remaining handlers. A slow callback may finish
+later. It cannot keep the run from settling or the next extension from hearing the title.
+
+After a run, an extension hears `agent_settled` before anything the session does next:
+another run, a compaction, `session_shutdown`.
+
+- A settled handler may start a run or compact. Before that work starts, the extensions
+  after it get their settled event. The new run does not wait for the handler that started
+  it to finish. Use an extension subscription to follow that run; the wait returns
+  `SessionError::Closed` if closing starts.
+- An extension has three seconds for `agent_settled`. If it is still busy with it when
+  something next needs every extension to have heard (another run starting, a compaction, a
+  close, the user interrupting), Tau says so in a notice, tells the extensions after it, and
+  goes on without waiting for that one: one extension cannot hold the session. An extension
+  that starts the next thing from inside its own `agent_settled` handler gives the ones after
+  it this same three seconds on every step, since nothing else is in a position to wait for
+  it there. Nothing times a slow extension out on its own if nothing asks to go on meanwhile.
+- An extension that wants to close its session calls `context.session.request_close()` and
+  returns. It must not wait for the final shutdown event from inside a callback or from a
+  task the callback waits on. Only the session owner awaits `CodingSession::close()`. Dropping
+  that wait leaves shutdown running. If an owner handle is used from a Tau callback, it
+  requests shutdown but returns `CloseError::Reentrant` instead of waiting.
+- Closing refuses new prompts, messages, compactions and shell commands, then waits for a
+  run to settle and flushes the session. Ordinary callbacks are no longer admitted once
+  shutdown delivery starts. If an earlier callback is still active after its grace, Tau skips
+  that extension's shutdown callback to avoid calling it out of order. The remaining shutdown
+  callbacks run concurrently under one three-second deadline. `CloseReport` distinguishes
+  skipped callbacks from shutdown callbacks that did not finish. An admitted native callback
+  may run late, but cannot start new session work or overtake shutdown on the same extension.
+  `session_shutdown` is the last event on the owner's stream.
+
+Blocking a tool call:
+
+```rust
+fn before_tool_call<'a>(&'a self, call: &'a ToolCall, _context: &'a ExtensionContext) -> BoxFuture<'a, ToolGate> {
+    Box::pin(async move {
+        let path = call.arguments.get("path").and_then(|path| path.as_str()).unwrap_or_default();
+        if path.starts_with("secrets/") { ToolGate::Block("secrets/ is off limits.".to_owned()) } else { ToolGate::Allow }
+    })
+}
+```
+
+Ordinary hooks are called in the order the extensions were installed. If one panics, Tau reports
+it, and what the hook was handling does not pass, because a hook that can change something
+may be there to hold it back:
+
+| The hook that failed | What happens |
+|---|---|
+| `on_event` | Nothing more. The event still reaches everyone else. |
+| `on_input` | The input is not sent. You are told, and can send it again. |
+| `before_tool_call` | The call is blocked: a gate that failed has not said yes. |
+| `after_tool_call` | The model gets an error instead of the result, which says that the call may have run. |
+| `transform_context` | The request is not sent. The agent's turn ends with an error, and so does a summary. If only the naming request fails and the run succeeds, Tau uses the first words of your prompt. |
+
+Only the first three failures of an extension are shown; one that fails on every event would
+otherwise bury the conversation. [permission-gate](../../extensions/permission-gate/src/lib.rs)
+is a whole extension built on `before_tool_call`.
+
+`before_tool_call` and `after_tool_call` both get the arguments the tool runs with: checked
+against the tool's schema, with the small repairs that check makes (a number where a string
+was asked for). The `bash` tool runs your [`shell_command_prefix`](../reference/configuration.md)
+before the command; a gate sees the command, not the prefix, which is your own setting.
+
+Tau reads extension names once when the session opens. Of two with the same name, only
+the first is used. An extension whose name panics is skipped. `/resources` reports both problems.
+
+A hook can block a call but not change its arguments. A changed call would run something the
+session file does not show. Block it and say what to call instead; the model makes the
+corrected call itself, on the record.
+
+### Reach the session
+
+Hooks and command handlers get an `ExtensionContext`. Its `ExtensionSession` exposes the
+conversation, model, and statistics, and lets extensions send messages or request close.
+
+| Call | Effect |
+|---|---|
+| `context.notify(text, level)` | Tell the user something. Not part of the conversation. |
+| `context.set_status(key, text)` | A status line for frontends that have a place for one. |
+| `context.ui()` | Ask the user: `select`, `confirm`, `input`. Check `is_interactive()` first; print mode has nobody to ask. |
+| `context.session.send_user_message(text, behavior)` | Send a prompt, or queue it if the agent is running. |
+| `context.session.send_custom_message(...)` | Add a message of your own type to the conversation. |
+| `context.session.append_custom_entry(type, data)` | Store data in the session file. The model never sees it. |
+| `context.session.subscribe()` | Listen for run events. Starting or waiting on the subscription returns `Closed` when closing starts. |
+| `context.session.request_close()` | Stop admitting work and start shutdown without waiting. |
+
+A question waits until it is answered. To give it a time limit, put one around the call,
+for example `tokio::time::timeout(limit, ui.select(title, &options))`: when you stop waiting,
+the question leaves the screen. Questions from several extensions are shown one after the
+other, in the order they were asked.
+
+Tools are registered before the session exists, so a tool that needs the session keeps the
+handle from `api.session()` and calls `.get()` on it when it runs. The
+[ask-user-question](../../extensions/ask-user-question/src/lib.rs) example does this.
+
+Extensions do not draw. They publish notices, statuses and messages, and each frontend shows
+them its own way: the interface, print mode and RPC clients all get the same events. A custom message with
+`display: false` is context for the model; it can still be stored, made available to API
+clients, or quoted by the model. Do not put secrets in it.
+
+### Open a session of its own
+
+A tool that hands part of the work to a second agent opens a `CodingSession` for it. Two
+options matter for such a child:
+
+```rust
+use tau_coding::session::{CodingSession, ExtensionSession, SessionError, SessionOptions, SessionTarget};
+
+/// A session for a part of the work: the parent's project and model, a conversation
+/// of its own that is not saved, and no tool but `read`.
+pub async fn child_of(parent: &ExtensionSession) -> Result<CodingSession, SessionError> {
+    let mut options = SessionOptions::new(parent.paths().clone(), parent.cwd(), parent.config().clone(), parent.catalog());
+    options.target = SessionTarget::Ephemeral;
+    let model = parent.model();
+    (options.provider, options.model) = (Some(model.provider), Some(model.model));
+    // The project's own files, only if the user let the parent load them.
+    options.trust_override = Some(parent.project_trust().1.trusted);
+    options.allowed_tools = Some(vec!["read".to_owned()]);
+    CodingSession::open(options).await
+}
+```
+
+- **Trust.** A session that has nobody to ask does not trust a project nobody has decided
+  about, so a child would lose the project's instructions and skills even when the user let
+  the parent load them. Hand the parent's decision on, as above. Do not set it to `true`
+  outright: a project the user declined would then be loaded into every child.
+- **Tools.** `allowed_tools` names the tools the child may have. It applies to the whole
+  list, the tools of extensions included, and again after every reload.
+
+## Testing one
+
+`tau-coding` has a `testing` feature with a session whose model is a script you write.
+Everything else is real: tools run, events are emitted, the session file is written.
+
+```toml
+[dev-dependencies]
+tau-coding = { path = "/path/to/tau/crates/tau-coding", features = ["testing"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tau_coding::testing::ScriptedSession;
+    use tau_coding::testing::fake::FakeTurn;
+
+    #[tokio::test]
+    async fn the_model_can_call_the_tool() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("hello", json!({"who": "Ada"})), FakeTurn::text("Done.")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        assert!(scripted.session.system_prompt().text.contains("hello: Greet someone by name."));
+        scripted.ask("greet Ada").await?;
+        assert_eq!(scripted.tool_results(), [("Hello, Ada!".to_owned(), false)]);
+        Ok(())
+    }
+}
+```
+
+The script is the model's side of the conversation: here it calls the tool, then answers.
+`scripted.provider.requests()` shows what the session sent to the model, if you want to
+check that too.
+
+## Adding extensions without `tau install`
+
+`tau install` only writes a five-line `main` and builds it. You can write that yourself and
+build Tau your own way:
+
+```rust
+fn main() -> std::process::ExitCode {
+    let mut extensions = tau_cli::builtin_extensions();
+    extensions.push(tau_ext_hello_tool::extension());
+    tau_cli::main_with(extensions)
+}
+```
+
+Applications that embed `tau-coding` pass extensions in `SessionOptions::extensions`.

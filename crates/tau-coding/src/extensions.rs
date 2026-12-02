@@ -1,0 +1,447 @@
+//! Extensions: Rust code compiled into the binary that adds to a coding session.
+//!
+//! An extension is a type that implements [`Extension`]. It can register tools, slash
+//! commands, system prompt text and providers, watch every session event, and step in before
+//! input is sent or a tool runs. Extensions are ordinary crates: the built-in ones live in this
+//! workspace, and `tau install` builds a binary that links others in. Nothing is loaded from a
+//! project at run time, so opening a repository never runs its code.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+
+use tau_agent::message::CustomMessage;
+use tau_agent::{AgentTool, ToolGate, ToolOutcome};
+use tau_ai::{BoxFuture, Message, ModelProvider, ToolCall};
+
+use crate::catalog::{ProviderEntry, ProviderTable};
+use crate::events::{NoticeLevel, SessionEvent};
+use crate::paths::TauPaths;
+use crate::session::{CodingSession, ExtensionSession, SessionHandle};
+use crate::system_prompt::PromptSection;
+
+/// Who submitted a piece of input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InputSource {
+    /// A person, in a frontend.
+    #[default]
+    Interactive,
+    /// A program driving Tau over RPC or as a library.
+    Api,
+    /// An extension.
+    Extension,
+}
+
+/// Input on its way to the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputEvent {
+    pub text: String,
+    pub source: InputSource,
+    /// Whether the agent is running, so the input would be queued.
+    pub while_running: bool,
+}
+
+/// What an extension does with input.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum InputAction {
+    /// Leave it alone.
+    #[default]
+    Continue,
+    /// Send this text instead.
+    Transform(String),
+    /// The extension dealt with it; nothing is sent. The text, if any, is shown to the user.
+    Handled(Option<String>),
+}
+
+/// The handler of a slash command an extension registers. It returns text to show, or an
+/// error to show.
+pub trait CommandHandler: Send + Sync {
+    fn run<'a>(&'a self, args: &'a str, context: &'a ExtensionContext) -> BoxFuture<'a, Result<Option<String>, String>>;
+}
+
+impl<F, Fut> CommandHandler for F
+where
+    F: Fn(String, ExtensionContext) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Option<String>, String>> + Send + 'static,
+{
+    fn run<'a>(&'a self, args: &'a str, context: &'a ExtensionContext) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(self(args.to_owned(), context.clone()))
+    }
+}
+
+/// A slash command provided by an extension.
+#[derive(Clone)]
+pub struct ExtensionCommand {
+    /// Without the leading slash.
+    pub name: String,
+    pub description: String,
+    pub usage: String,
+    pub aliases: Vec<String>,
+    /// The extension that registered it.
+    pub source: String,
+    pub handler: Arc<dyn CommandHandler>,
+}
+
+impl ExtensionCommand {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
+
+    pub(crate) fn answers_to(&self, name: &str) -> bool {
+        self.names().any(|candidate| candidate == name)
+    }
+}
+
+impl std::fmt::Debug for ExtensionCommand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ExtensionCommand").field("name", &self.name).field("source", &self.source).finish_non_exhaustive()
+    }
+}
+
+/// Turns a custom message into text for display. Frontends style the result as Markdown.
+pub trait MessageRenderer: Send + Sync {
+    fn render(&self, message: &CustomMessage, expanded: bool) -> Option<String>;
+}
+
+impl<F: Fn(&CustomMessage, bool) -> Option<String> + Send + Sync> MessageRenderer for F {
+    fn render(&self, message: &CustomMessage, expanded: bool) -> Option<String> {
+        self(message, expanded)
+    }
+}
+
+/// Builds the provider for a model an extension serves itself, such as a local runtime.
+pub trait ProviderFactory: Send + Sync {
+    fn build(&self, entry: &ProviderEntry, model: &str) -> Result<Arc<dyn ModelProvider>, String>;
+}
+
+impl<F: Fn(&ProviderEntry, &str) -> Result<Arc<dyn ModelProvider>, String> + Send + Sync> ProviderFactory for F {
+    fn build(&self, entry: &ProviderEntry, model: &str) -> Result<Arc<dyn ModelProvider>, String> {
+        self(entry, model)
+    }
+}
+
+/// A tool and the extension it came from.
+#[derive(Debug, Clone)]
+pub struct SourcedTool {
+    pub source: String,
+    pub tool: AgentTool,
+}
+
+/// Everything the extensions of a session registered.
+#[derive(Default, Clone)]
+pub struct Registrations {
+    pub tools: Vec<SourcedTool>,
+    pub commands: Vec<ExtensionCommand>,
+    pub guidelines: Vec<String>,
+    pub sections: Vec<PromptSection>,
+    pub providers: Vec<ProviderTable>,
+    pub provider_factories: BTreeMap<String, Arc<dyn ProviderFactory>>,
+    pub renderers: BTreeMap<String, Arc<dyn MessageRenderer>>,
+    /// Problems found while registering, such as two extensions claiming one command.
+    pub problems: Vec<String>,
+    /// Filled in with the session once it is open.
+    pub session: SessionHandle,
+}
+
+impl std::fmt::Debug for Registrations {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Registrations")
+            .field("tools", &self.tools.iter().map(|tool| tool.tool.name.as_str()).collect::<Vec<_>>())
+            .field("commands", &self.commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>())
+            .field("providers", &self.providers.iter().map(|provider| provider.name.as_str()).collect::<Vec<_>>())
+            .field("problems", &self.problems)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What an extension registers through, in [`Extension::register`].
+#[derive(Debug)]
+pub struct ExtensionApi<'a> {
+    extension: &'a str,
+    cwd: &'a Path,
+    paths: &'a TauPaths,
+    registrations: &'a mut Registrations,
+}
+
+impl<'a> ExtensionApi<'a> {
+    pub(crate) fn new(extension: &'a str, cwd: &'a Path, paths: &'a TauPaths, registrations: &'a mut Registrations) -> Self {
+        Self { extension, cwd, paths, registrations }
+    }
+
+    /// The working directory of the session being set up.
+    pub fn cwd(&self) -> &Path {
+        self.cwd
+    }
+
+    pub fn paths(&self) -> &TauPaths {
+        self.paths
+    }
+
+    /// A handle a tool can keep to reach the session later: to ask the user something, to
+    /// read the conversation, to queue a message. The session does not exist yet while
+    /// extensions register, so the handle is empty until it does.
+    pub fn session(&self) -> SessionHandle {
+        self.registrations.session.clone()
+    }
+
+    /// Add a tool. A tool with the name of a built-in one replaces it.
+    pub fn register_tool(&mut self, tool: AgentTool) {
+        self.registrations.tools.retain(|existing| existing.tool.name != tool.name);
+        self.registrations.tools.push(SourcedTool { source: self.extension.to_owned(), tool });
+    }
+
+    /// Add a slash command. Built-in commands and commands registered earlier keep their names.
+    pub fn register_command(&mut self, name: &str, description: &str, handler: impl CommandHandler + 'static) {
+        self.register_command_with_details(name, description, "", &[], handler);
+    }
+
+    /// Register a command, one usage line for help, and alternate names for the same handler.
+    /// If any name is unavailable, nothing is registered.
+    pub fn register_command_with_details(&mut self, name: &str, description: &str, usage: &str, aliases: &[&str], handler: impl CommandHandler + 'static) {
+        let normalize = |value: &str| value.trim().trim_start_matches('/').to_lowercase();
+        let name = normalize(name);
+        let aliases: Vec<String> = aliases.iter().map(|alias| normalize(alias)).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for candidate in std::iter::once(&name).chain(&aliases) {
+            let invalid =
+                candidate.is_empty() || candidate.starts_with("skill:") || candidate.contains(|ch: char| ch.is_whitespace() || ch.is_control() || ch == '/');
+            let taken = !seen.insert(candidate)
+                || crate::commands::find_builtin(candidate).is_some()
+                || self.registrations.commands.iter().any(|command| command.answers_to(candidate));
+            if invalid || taken {
+                self.registrations
+                    .problems
+                    .push(format!("extension {} could not register the command /{candidate}: the name is taken or invalid", self.extension));
+                return;
+            }
+        }
+        let usage = usage.lines().next().unwrap_or_default().trim();
+        self.registrations.commands.push(ExtensionCommand {
+            usage: if usage.is_empty() { format!("/{name}") } else { usage.to_owned() },
+            name,
+            aliases,
+            description: description.to_owned(),
+            source: self.extension.to_owned(),
+            handler: Arc::new(handler),
+        });
+    }
+
+    /// Add one line to the guidelines of the system prompt.
+    pub fn add_prompt_guideline(&mut self, guideline: &str) {
+        let guideline = guideline.trim();
+        if !guideline.is_empty() {
+            self.registrations.guidelines.push(guideline.to_owned());
+        }
+    }
+
+    /// Add a section to the system prompt.
+    pub fn add_prompt_section(&mut self, title: Option<&str>, body: &str) {
+        if body.trim().is_empty() {
+            return;
+        }
+        let section = PromptSection { title: title.map(str::to_owned), body: body.trim().to_owned(), source: format!("extension {}", self.extension) };
+        self.registrations.sections.push(section);
+    }
+
+    /// Add a provider, or change a built-in one, with the same table a user writes in
+    /// `config.toml`.
+    pub fn register_provider(&mut self, table: ProviderTable) {
+        self.registrations.providers.push(table);
+    }
+
+    /// Serve the models of provider `name` with the extension's own [`ModelProvider`].
+    pub fn register_provider_factory(&mut self, name: &str, factory: impl ProviderFactory + 'static) {
+        self.registrations.provider_factories.insert(name.to_owned(), Arc::new(factory));
+    }
+
+    /// Decide how custom messages of one type are displayed.
+    pub fn register_message_renderer(&mut self, custom_type: &str, renderer: impl MessageRenderer + 'static) {
+        self.registrations.renderers.insert(custom_type.to_owned(), Arc::new(renderer));
+    }
+}
+
+/// What an extension is handed when it is called: the session, and a way to talk to the user.
+#[derive(Clone)]
+pub struct ExtensionContext {
+    /// The session the extension is part of. Request shutdown here; the owner waits for it.
+    pub session: ExtensionSession,
+    extension: Arc<str>,
+}
+
+impl std::fmt::Debug for ExtensionContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ExtensionContext").field("extension", &self.extension).finish_non_exhaustive()
+    }
+}
+
+impl ExtensionContext {
+    pub(crate) fn new(session: CodingSession, extension: &str) -> Self {
+        Self { session: ExtensionSession::new(session), extension: Arc::from(extension) }
+    }
+
+    pub fn extension_name(&self) -> &str {
+        &self.extension
+    }
+
+    /// Show a message to the user. It is not part of the conversation.
+    pub fn notify(&self, message: impl Into<String>, level: NoticeLevel) {
+        self.session.inner.publish(SessionEvent::Notice { level, message: message.into(), source: Some(self.extension.to_string()) });
+    }
+
+    /// Set a line of status for frontends to show, or remove it with `None`.
+    pub fn set_status(&self, key: &str, text: Option<&str>) {
+        let event = SessionEvent::Status { source: self.extension.to_string(), key: key.to_owned(), text: text.map(str::to_owned) };
+        self.session.inner.publish(event);
+    }
+
+    /// Ask the user something. Check [`UiBridge::is_interactive`] first when the answer matters.
+    pub fn ui(&self) -> Arc<dyn UiBridge> {
+        self.session.ui()
+    }
+}
+
+/// A frontend that can ask the user questions on behalf of extensions.
+///
+/// Every method returns `None` when nobody answered: there is no person, or they dismissed
+/// the question.
+pub trait UiBridge: Send + Sync {
+    fn is_interactive(&self) -> bool {
+        false
+    }
+
+    /// Pick one of `options`. Returns its index.
+    fn select<'a>(&'a self, title: &'a str, options: &'a [String]) -> BoxFuture<'a, Option<usize>> {
+        let _ = (title, options);
+        Box::pin(async { None })
+    }
+
+    fn confirm<'a>(&'a self, title: &'a str, message: &'a str) -> BoxFuture<'a, Option<bool>> {
+        let _ = (title, message);
+        Box::pin(async { None })
+    }
+
+    fn input<'a>(&'a self, title: &'a str, placeholder: Option<&'a str>) -> BoxFuture<'a, Option<String>> {
+        let _ = (title, placeholder);
+        Box::pin(async { None })
+    }
+}
+
+/// The bridge of a frontend without a person: every question goes unanswered.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoUi;
+
+impl UiBridge for NoUi {}
+
+/// Code that takes part in a coding session.
+///
+/// Every method but `name` has a default that does nothing. A dispatch normally calls hooks
+/// in installation order and awaits each one. Settled and automatic-title callbacks can time
+/// out, and shutdown runs concurrently. Already-admitted native callbacks cannot be preempted.
+pub trait Extension: Send + Sync {
+    /// A short, unique name, used in diagnostics and as the source of what it registers.
+    fn name(&self) -> &str;
+
+    /// Register tools, commands, prompt text and providers. Called when a session is opened
+    /// and again on `/reload`.
+    fn register(&self, api: &mut ExtensionApi<'_>) {
+        let _ = api;
+    }
+
+    /// Session events, other than notices and statuses. Dispatches from separate operations can overlap.
+    fn on_event<'a>(&'a self, event: &'a SessionEvent, context: &'a ExtensionContext) -> BoxFuture<'a, ()> {
+        let _ = (event, context);
+        Box::pin(async {})
+    }
+
+    /// Input before it is expanded and sent.
+    fn on_input<'a>(&'a self, input: &'a InputEvent, context: &'a ExtensionContext) -> BoxFuture<'a, InputAction> {
+        let _ = (input, context);
+        Box::pin(async { InputAction::Continue })
+    }
+
+    /// Before a tool runs, with its checked arguments. The first extension to block wins.
+    fn before_tool_call<'a>(&'a self, call: &'a ToolCall, context: &'a ExtensionContext) -> BoxFuture<'a, ToolGate> {
+        let _ = (call, context);
+        Box::pin(async { ToolGate::Allow })
+    }
+
+    /// After a tool finished. Return the outcome the model should see.
+    fn after_tool_call<'a>(&'a self, call: &'a ToolCall, outcome: ToolOutcome, context: &'a ExtensionContext) -> BoxFuture<'a, ToolOutcome> {
+        let _ = (call, context);
+        Box::pin(async move { outcome })
+    }
+
+    /// Edit the messages of one model request. Nothing here is saved.
+    fn transform_context<'a>(&'a self, messages: Vec<Message>, context: &'a ExtensionContext) -> BoxFuture<'a, Vec<Message>> {
+        let _ = context;
+        Box::pin(async move { messages })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct NamedExtension {
+    pub name: String,
+    pub extension: Arc<dyn Extension>,
+}
+
+/// Resolve names once and in installation order. No hooks need to ask for a name later.
+pub(crate) fn name_extensions(extensions: &[Arc<dyn Extension>]) -> (Vec<NamedExtension>, Vec<String>) {
+    let mut named = Vec::<NamedExtension>::new();
+    let mut problems = Vec::new();
+    for (index, extension) in extensions.iter().enumerate() {
+        let name = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extension.name().to_owned())) {
+            Ok(name) => name,
+            Err(panic) => {
+                tau_agent::discard_panic(panic);
+                problems.push(format!("extension {} panicked while supplying its name and was skipped", index + 1));
+                continue;
+            }
+        };
+        if named.iter().any(|existing| existing.name == name) {
+            problems.push(format!("two extensions are named {name}; only the first is used"));
+        } else {
+            named.push(NamedExtension { name, extension: Arc::clone(extension) });
+        }
+    }
+    (named, problems)
+}
+
+/// Collect what every extension registers for a session in `cwd`.
+pub fn collect_registrations(extensions: &[Arc<dyn Extension>], cwd: &Path, paths: &TauPaths) -> Registrations {
+    let (extensions, problems) = name_extensions(extensions);
+    let mut registrations = register_extensions(&extensions, cwd, paths);
+    registrations.problems.splice(0..0, problems);
+    registrations
+}
+
+pub(crate) fn register_extensions(extensions: &[NamedExtension], cwd: &Path, paths: &TauPaths) -> Registrations {
+    let mut registrations = Registrations::default();
+    for NamedExtension { name, extension } in extensions {
+        // What an extension registered before it panicked stays; the session still opens.
+        let registered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            extension.register(&mut ExtensionApi::new(name, cwd, paths, &mut registrations));
+        }));
+        if let Err(panic) = registered {
+            tau_agent::discard_panic(panic);
+            registrations.problems.push(format!("extension {name} panicked while registering; it may be only partly set up"));
+        }
+    }
+    registrations
+}
+
+/// Everything an extension crate usually needs, in one import:
+/// `use tau_coding::extensions::prelude::*;`
+pub mod prelude {
+    pub use std::sync::Arc;
+
+    pub use serde_json::{Value, json};
+    pub use tau_agent::message::CustomMessage;
+    pub use tau_agent::{AgentEvent, AgentMessage, AgentTool, AgentToolResult, ToolContext, ToolError, ToolGate, ToolOutcome, ToolResult};
+    pub use tau_ai::{BoxFuture, JsonObject, Message, ToolCall};
+
+    pub use super::{Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, UiBridge};
+    pub use crate::events::{NoticeLevel, SessionEvent};
+    pub use crate::session::{CodingSession, ExtensionSession, SessionHandle, StreamingBehavior};
+}

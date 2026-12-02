@@ -1,0 +1,687 @@
+//! The transcript: the conversation as it appears on screen.
+//!
+//! It is built only from session events and from the messages of a session, the same data
+//! every other frontend gets. An assistant message that is still streaming is rebuilt from
+//! its latest snapshot on every update, so what is shown can never drift from what was said.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use tau_agent::{AgentEvent, AgentMessage, CustomMessage};
+use tau_ai::{AssistantContent, AssistantMessage, StopReason, ToolResultMessage};
+use tau_coding::compaction::CompactionReason;
+use tau_coding::events::{NoticeLevel, SessionEvent};
+use tau_coding::render::tool_call_title;
+use tau_coding::stats::format_tokens;
+
+use crate::markdown::render_markdown;
+use crate::theme::Theme;
+use crate::wrap::{wrap_exact, wrap_spans};
+
+/// Lines of tool output shown before it is expanded.
+const COLLAPSED_OUTPUT_LINES: usize = 6;
+/// Lines of tool output shown at most, expanded.
+const EXPANDED_OUTPUT_LINES: usize = 400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolState {
+    /// Called by the model, not started yet.
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+/// One thing in the transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    User {
+        text: String,
+        images: usize,
+    },
+    Thinking {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    /// The response ended in an error, or was stopped.
+    Failure {
+        text: String,
+        aborted: bool,
+    },
+    Tool {
+        id: String,
+        name: String,
+        title: String,
+        state: ToolState,
+        output: String,
+    },
+    /// A shell command the user ran.
+    Shell {
+        command: String,
+        output: String,
+        exit_code: Option<i32>,
+        cancelled: bool,
+        private: bool,
+    },
+    Note {
+        level: NoticeLevel,
+        text: String,
+    },
+    /// A compaction or branch summary: a title, and the summary behind it.
+    Summary {
+        title: String,
+        text: String,
+    },
+    Custom {
+        label: String,
+        text: String,
+    },
+}
+
+/// What rendering depends on besides the items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderContext<'a> {
+    pub width: usize,
+    pub theme: &'a Theme,
+    pub show_thinking: bool,
+    /// Show tool output and summaries in full.
+    pub expanded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct CacheKey {
+    width: usize,
+    theme: String,
+    show_thinking: bool,
+    expanded: bool,
+}
+
+/// How a custom message wants to be shown, if an extension said.
+pub type CustomRenderer<'a> = &'a dyn Fn(&CustomMessage) -> Option<String>;
+
+#[derive(Debug, Default)]
+pub struct Transcript {
+    items: Vec<Item>,
+    /// The rendered lines of each item, for the current key.
+    cache: Vec<Option<Vec<Line<'static>>>>,
+    key: CacheKey,
+    /// The line each item starts at, and the total, once rendered.
+    offsets: Vec<usize>,
+    total: usize,
+    /// Where the items of the response being streamed begin.
+    streaming_from: Option<usize>,
+    cwd: PathBuf,
+}
+
+fn output_lines(text: &str, style: Style, ctx: &RenderContext<'_>, hint: &str) -> Vec<Line<'static>> {
+    let text = text.trim_end();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let gutter = [Span::styled("  │ ".to_owned(), Style::new().fg(ctx.theme.border))];
+    let all: Vec<&str> = text.lines().collect();
+    let limit = if ctx.expanded { EXPANDED_OUTPUT_LINES } else { COLLAPSED_OUTPUT_LINES };
+    let shown = all.len().min(limit);
+    let mut lines = wrap_exact(&all[..shown].join("\n"), style, ctx.width, &gutter);
+    if all.len() > shown {
+        let note = if ctx.expanded { format!("… {} more lines", all.len() - shown) } else { format!("… {} more lines ({hint})", all.len() - shown) };
+        lines.push(Line::from(vec![gutter[0].clone(), Span::styled(note, Style::new().fg(ctx.theme.muted).add_modifier(Modifier::ITALIC))]));
+    }
+    lines
+}
+
+fn prefixed(text: &str, marker: &str, marker_style: Style, style: Style, width: usize) -> Vec<Line<'static>> {
+    let first = [Span::styled(marker.to_owned(), marker_style)];
+    let rest = [Span::raw(" ".repeat(crate::wrap::width_of(marker)))];
+    let mut lines = Vec::new();
+    for (index, paragraph) in text.split('\n').enumerate() {
+        let prefix: &[Span<'static>] = if index == 0 { &first } else { &rest };
+        lines.extend(wrap_spans(&[Span::styled(paragraph.to_owned(), style)], width, prefix, &rest));
+    }
+    lines
+}
+
+impl Item {
+    fn render(&self, ctx: &RenderContext<'_>) -> Vec<Line<'static>> {
+        let theme = ctx.theme;
+        let muted = Style::new().fg(theme.muted);
+        match self {
+            Self::User { text, images } => {
+                let style = Style::new().fg(theme.user).add_modifier(Modifier::BOLD);
+                let mut lines = prefixed(text, "› ", style, Style::new().fg(theme.user), ctx.width);
+                if *images > 0 {
+                    lines.push(Line::from(Span::styled(format!("  [{images} image(s) attached]"), muted)));
+                }
+                lines
+            }
+            Self::Thinking { text } if ctx.show_thinking => {
+                let style = Style::new().fg(theme.thinking).add_modifier(Modifier::ITALIC);
+                prefixed(text.trim(), "∴ ", style, style, ctx.width)
+            }
+            Self::Thinking { text } => {
+                let count = text.trim().lines().count().max(1);
+                vec![Line::from(Span::styled(format!("∴ thinking ({count} lines hidden, Ctrl+T shows them)"), Style::new().fg(theme.thinking)))]
+            }
+            Self::Assistant { text } => render_markdown(text, ctx.width, theme),
+            Self::Failure { aborted: true, .. } => vec![Line::from(Span::styled("■ Stopped".to_owned(), muted))],
+            Self::Failure { text, .. } => prefixed(text, "✗ ", Style::new().fg(theme.error), Style::new().fg(theme.error), ctx.width),
+            Self::Tool { title, state, output, .. } => {
+                let (mark, color) = match state {
+                    ToolState::Pending => ("○ ", theme.muted),
+                    ToolState::Running => ("● ", theme.accent),
+                    ToolState::Done => ("✓ ", theme.success),
+                    ToolState::Failed => ("✗ ", theme.error),
+                };
+                let mut lines = prefixed(title, mark, Style::new().fg(color), Style::new().fg(theme.tool), ctx.width);
+                let style = if *state == ToolState::Failed { Style::new().fg(theme.error) } else { muted };
+                lines.extend(output_lines(output, style, ctx, "Ctrl+O shows all"));
+                lines
+            }
+            Self::Shell { command, output, exit_code, cancelled, private } => {
+                let mut lines = prefixed(command, "$ ", Style::new().fg(theme.accent), Style::new().fg(theme.text), ctx.width);
+                lines.extend(output_lines(output, muted, ctx, "Ctrl+O shows all"));
+                let mut notes = Vec::new();
+                if *cancelled {
+                    notes.push("cancelled".to_owned());
+                } else if let Some(code) = exit_code.filter(|code| *code != 0) {
+                    notes.push(format!("exit code {code}"));
+                }
+                if *private {
+                    notes.push("not shown to the model".to_owned());
+                }
+                if !notes.is_empty() {
+                    lines.push(Line::from(Span::styled(format!("  ({})", notes.join(", ")), muted)));
+                }
+                lines
+            }
+            Self::Note { level, text } => {
+                let color = match level {
+                    NoticeLevel::Info => theme.muted,
+                    NoticeLevel::Warning => theme.warning,
+                    NoticeLevel::Error => theme.error,
+                };
+                prefixed(text, "· ", Style::new().fg(color), Style::new().fg(color), ctx.width)
+            }
+            Self::Summary { title, text } => {
+                let mut lines = prefixed(title, "≡ ", Style::new().fg(theme.accent), muted, ctx.width);
+                if ctx.expanded {
+                    let inner = render_markdown(text, ctx.width.saturating_sub(2), theme);
+                    lines.extend(inner.into_iter().map(|mut line| {
+                        if !line.spans.is_empty() {
+                            line.spans.insert(0, Span::raw("  ".to_owned()));
+                        }
+                        line
+                    }));
+                } else {
+                    lines.push(Line::from(Span::styled("  (Ctrl+O shows the summary)".to_owned(), muted.add_modifier(Modifier::ITALIC))));
+                }
+                lines
+            }
+            Self::Custom { label, text } => {
+                let mut lines = vec![Line::from(Span::styled(label.clone(), Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)))];
+                lines.extend(render_markdown(text, ctx.width, theme));
+                lines
+            }
+        }
+    }
+
+    /// Whether an empty line separates this item from the one before it. Tool calls of one
+    /// turn stay together.
+    fn gap_after(&self, next: &Item) -> bool {
+        !(matches!(self, Self::Tool { .. }) && matches!(next, Self::Tool { .. }))
+    }
+}
+
+impl Transcript {
+    pub fn new(cwd: &Path) -> Self {
+        Self { cwd: cwd.to_path_buf(), ..Self::default() }
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn push(&mut self, item: Item) {
+        self.items.push(item);
+        self.cache.push(None);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.items.truncate(len);
+        self.cache.truncate(len);
+    }
+
+    fn touch(&mut self, index: usize) {
+        if let Some(slot) = self.cache.get_mut(index) {
+            *slot = None;
+        }
+    }
+
+    /// Something to tell the user that is not part of the conversation.
+    pub fn note(&mut self, level: NoticeLevel, text: impl Into<String>) {
+        self.push(Item::Note { level, text: text.into() });
+    }
+
+    fn assistant_items(&self, message: &AssistantMessage) -> Vec<Item> {
+        let mut items = Vec::new();
+        for block in &message.content {
+            match block {
+                AssistantContent::Text(text) if !text.text.trim().is_empty() => items.push(Item::Assistant { text: text.text.clone() }),
+                AssistantContent::Thinking(thinking) if !thinking.thinking.trim().is_empty() => items.push(Item::Thinking { text: thinking.thinking.clone() }),
+                AssistantContent::ToolCall(call) => items.push(Item::Tool {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    title: tool_call_title(&call.name, &call.arguments, Some(&self.cwd)),
+                    state: ToolState::Pending,
+                    output: String::new(),
+                }),
+                _ => {}
+            }
+        }
+        match (message.stop_reason, &message.error_message) {
+            (StopReason::Aborted, _) => items.push(Item::Failure { text: String::new(), aborted: true }),
+            (StopReason::Error, error) => items.push(Item::Failure { text: error.clone().unwrap_or_else(|| "The request failed.".to_owned()), aborted: false }),
+            _ => {}
+        }
+        items
+    }
+
+    /// Replace what is shown of the response being streamed with its latest snapshot.
+    fn show_response(&mut self, message: &AssistantMessage) {
+        let from = self.streaming_from.unwrap_or(self.items.len());
+        self.truncate(from);
+        for item in self.assistant_items(message) {
+            self.push(item);
+        }
+    }
+
+    /// The newest tool call with this id.
+    fn tool_mut(&mut self, id: &str) -> Option<(usize, &mut Item)> {
+        self.items.iter_mut().enumerate().rev().find(|(_, item)| matches!(item, Item::Tool { id: found, .. } if found == id))
+    }
+
+    fn finish_tool(&mut self, id: &str, name: &str, text: String, failed: bool) {
+        let state = if failed { ToolState::Failed } else { ToolState::Done };
+        match self.tool_mut(id) {
+            Some((index, Item::Tool { state: current, output, .. })) => {
+                *current = state;
+                *output = text;
+                self.touch(index);
+            }
+            // A result whose call is not on screen still has to be seen.
+            _ => self.push(Item::Tool { id: id.to_owned(), name: name.to_owned(), title: name.to_owned(), state, output: text }),
+        }
+    }
+
+    fn tool_result(&mut self, result: &ToolResultMessage) {
+        // The execution events already showed a live result; history only has this message.
+        let already = matches!(self.tool_mut(&result.tool_call_id), Some((_, Item::Tool { state: ToolState::Done | ToolState::Failed, .. })));
+        if !already {
+            self.finish_tool(&result.tool_call_id, &result.tool_name, result.text(), result.is_error);
+        }
+    }
+
+    fn message(&mut self, message: &AgentMessage, custom: CustomRenderer<'_>) {
+        match message {
+            AgentMessage::User(user) => self.push(Item::User { text: user.text(), images: user.content.images().len() }),
+            AgentMessage::Assistant(assistant) => {
+                self.show_response(assistant);
+                self.streaming_from = None;
+            }
+            AgentMessage::ToolResult(result) => self.tool_result(result),
+            AgentMessage::BashExecution(bash) => self.push(Item::Shell {
+                command: bash.command.clone(),
+                output: bash.output.clone(),
+                exit_code: bash.exit_code,
+                cancelled: bash.cancelled,
+                private: bash.exclude_from_context,
+            }),
+            AgentMessage::Custom(message) if message.display => {
+                let text = custom(message).unwrap_or_else(|| message.content.text());
+                self.push(Item::Custom { label: message.custom_type.clone(), text });
+            }
+            AgentMessage::Custom(_) => {}
+            AgentMessage::BranchSummary(summary) => {
+                self.push(Item::Summary { title: "Summary of a branch you came back from".to_owned(), text: summary.summary.clone() })
+            }
+            AgentMessage::CompactionSummary(summary) => {
+                let title = format!("Earlier conversation, compacted (was about {} tokens)", format_tokens(summary.tokens_before));
+                self.push(Item::Summary { title, text: summary.summary.clone() });
+            }
+        }
+    }
+
+    /// Show the messages of a session: after opening, resuming or going back in it.
+    pub fn load(&mut self, messages: &[Arc<AgentMessage>], custom: CustomRenderer<'_>) {
+        self.truncate(0);
+        self.streaming_from = None;
+        for message in messages {
+            self.message(message, custom);
+        }
+    }
+
+    /// Update the transcript from one session event.
+    pub fn apply(&mut self, event: &SessionEvent, custom: CustomRenderer<'_>) {
+        match event {
+            SessionEvent::Agent(event) => match event {
+                AgentEvent::MessageStart { message } if message.as_assistant().is_some() => self.streaming_from = Some(self.items.len()),
+                AgentEvent::MessageUpdate { message, .. } => self.show_response(message),
+                AgentEvent::MessageEnd { message } => self.message(message, custom),
+                AgentEvent::ToolExecutionStart { tool_call_id, .. } => {
+                    if let Some((index, Item::Tool { state, .. })) = self.tool_mut(tool_call_id) {
+                        *state = ToolState::Running;
+                        self.touch(index);
+                    }
+                }
+                AgentEvent::ToolExecutionUpdate { tool_call_id, partial_result, .. } => {
+                    if let Some((index, Item::Tool { output, .. })) = self.tool_mut(tool_call_id) {
+                        *output = partial_result.text_content();
+                        self.touch(index);
+                    }
+                }
+                AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, result, is_error } => {
+                    self.finish_tool(tool_call_id, tool_name, result.text_content(), *is_error);
+                }
+                // The message says it all: which attempt, after what, and in how long.
+                AgentEvent::ProviderRetry { message, .. } => self.note(NoticeLevel::Warning, message.clone()),
+                _ => {}
+            },
+            SessionEvent::CompactionStart { reason } => {
+                let why = match reason {
+                    CompactionReason::Manual => "Compacting the conversation…",
+                    CompactionReason::Threshold => "The context is nearly full: compacting the conversation…",
+                    CompactionReason::Overflow => "The request did not fit the model's context: compacting the conversation…",
+                };
+                self.note(NoticeLevel::Info, why);
+            }
+            SessionEvent::CompactionEnd { result: Some(result), .. } => {
+                let title = format!(
+                    "Compacted {} entries: about {} tokens before, {} after",
+                    result.replaced_entry_count,
+                    format_tokens(result.tokens_before),
+                    format_tokens(result.estimated_tokens_after)
+                );
+                self.push(Item::Summary { title, text: result.summary.clone() });
+            }
+            SessionEvent::CompactionEnd { error_message: Some(error), .. } => self.note(NoticeLevel::Error, format!("Compaction failed: {error}")),
+            SessionEvent::AutoRetryStart { .. } => self.note(NoticeLevel::Info, "Trying the request again…"),
+            SessionEvent::Notice { level, message, source } => {
+                let text = match source {
+                    Some(source) => format!("{source}: {message}"),
+                    None => message.clone(),
+                };
+                self.note(*level, text);
+            }
+            _ => {}
+        }
+    }
+
+    /// Render what changed and return the height of the whole transcript in lines.
+    pub fn layout(&mut self, ctx: &RenderContext<'_>) -> usize {
+        let key = CacheKey { width: ctx.width, theme: ctx.theme.name.clone(), show_thinking: ctx.show_thinking, expanded: ctx.expanded };
+        if key != self.key {
+            self.cache.iter_mut().for_each(|slot| *slot = None);
+            self.key = key;
+        }
+        self.offsets.clear();
+        let mut line = 0;
+        for index in 0..self.items.len() {
+            if index > 0 && self.items[index - 1].gap_after(&self.items[index]) {
+                line += 1;
+            }
+            self.offsets.push(line);
+            let lines = self.cache[index].get_or_insert_with(|| self.items[index].render(ctx));
+            line += lines.len();
+        }
+        self.total = line;
+        line
+    }
+
+    /// The lines from `start`, at most `count` of them. Call [`layout`](Self::layout) first.
+    pub fn window(&self, start: usize, count: usize) -> Vec<Line<'static>> {
+        let end = (start + count).min(self.total);
+        let mut lines = Vec::with_capacity(count);
+        let first = self.offsets.partition_point(|offset| *offset <= start).saturating_sub(1);
+        let mut line = start;
+        for index in first..self.items.len() {
+            if line >= end {
+                break;
+            }
+            let item_start = self.offsets[index];
+            // The empty line between two items.
+            while line < item_start && line < end {
+                lines.push(Line::default());
+                line += 1;
+            }
+            let Some(rendered) = &self.cache[index] else { continue };
+            let skip = line.saturating_sub(item_start);
+            for rendered_line in rendered.iter().skip(skip) {
+                if line >= end {
+                    break;
+                }
+                lines.push(rendered_line.clone());
+                line += 1;
+            }
+        }
+        lines
+    }
+
+    /// The text of the transcript as rendered, for tests.
+    pub fn text(&mut self, ctx: &RenderContext<'_>) -> Vec<String> {
+        let total = self.layout(ctx);
+        self.window(0, total).iter().map(crate::wrap::plain).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tau_agent::AgentToolResult;
+    use tau_ai::{ContentBlock, TextContent, ThinkingContent, ToolCall};
+
+    fn no_custom(_message: &CustomMessage) -> Option<String> {
+        None
+    }
+
+    fn ctx(theme: &Theme, width: usize) -> RenderContext<'_> {
+        RenderContext { width, theme, show_thinking: false, expanded: false }
+    }
+
+    fn response(text: &str, calls: &[(&str, &str, serde_json::Value)]) -> AssistantMessage {
+        let mut message = AssistantMessage::from_text("");
+        message.content = vec![AssistantContent::Thinking(ThinkingContent::new("first\nsecond")), AssistantContent::Text(TextContent::new(text))];
+        for (id, name, arguments) in calls {
+            message.content.push(AssistantContent::ToolCall(ToolCall::new(*id, *name, arguments.as_object().cloned().unwrap())));
+        }
+        message
+    }
+
+    fn end(message: AgentMessage) -> SessionEvent {
+        SessionEvent::Agent(AgentEvent::MessageEnd { message: Arc::new(message) })
+    }
+
+    #[test]
+    fn a_run_appears_as_it_happens() {
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/work"));
+        transcript.apply(&end(AgentMessage::user("list the files")), &no_custom);
+
+        // The response streams: each update replaces what is shown of it.
+        let first = Arc::new(response("Look", &[]));
+        let start = SessionEvent::Agent(AgentEvent::MessageStart { message: Arc::new(AgentMessage::Assistant((*first).clone())) });
+        transcript.apply(&start, &no_custom);
+        let update = |message: &Arc<AssistantMessage>| {
+            let delta = tau_ai::AssistantMessageEvent::TextDelta { content_index: 1, delta: String::new(), partial: Arc::clone(message) };
+            SessionEvent::Agent(AgentEvent::MessageUpdate { message: Arc::clone(message), assistant_message_event: delta })
+        };
+        transcript.apply(&update(&first), &no_custom);
+        transcript.apply(&update(&Arc::new(response("Looking **now**.", &[]))), &no_custom);
+        assert_eq!(transcript.text(&ctx(&theme, 60)), ["› list the files", "", "∴ thinking (2 lines hidden, Ctrl+T shows them)", "", "Looking now."]);
+
+        let done =
+            response("Looking **now**.", &[("c1", "bash", serde_json::json!({"command": "ls"})), ("c2", "read", serde_json::json!({"path": "/work/a.rs"}))]);
+        transcript.apply(&end(AgentMessage::Assistant(done)), &no_custom);
+        let event = |event: AgentEvent| SessionEvent::Agent(event);
+        transcript.apply(&event(AgentEvent::ToolExecutionStart { tool_call_id: "c1".into(), tool_name: "bash".into(), args: Default::default() }), &no_custom);
+        assert!(matches!(&transcript.items()[3], Item::Tool { state: ToolState::Running, .. }));
+        let output = (1..=9).map(|line| format!("file{line}")).collect::<Vec<_>>().join("\n");
+        transcript.apply(
+            &event(AgentEvent::ToolExecutionEnd {
+                tool_call_id: "c1".into(),
+                tool_name: "bash".into(),
+                result: AgentToolResult::text(output),
+                is_error: false,
+            }),
+            &no_custom,
+        );
+        // The saved result message arrives after the live one and changes nothing.
+        transcript.apply(&end(AgentMessage::ToolResult(ToolResultMessage::new("c1", "bash", vec![ContentBlock::text("ignored")], false))), &no_custom);
+        transcript.apply(&end(AgentMessage::ToolResult(ToolResultMessage::new("c2", "read", vec![ContentBlock::text("no such file")], true))), &no_custom);
+
+        let text = transcript.text(&ctx(&theme, 60));
+        assert_eq!(
+            text[4..],
+            [
+                "Looking now.",
+                "",
+                "✓ $ ls",
+                "  │ file1",
+                "  │ file2",
+                "  │ file3",
+                "  │ file4",
+                "  │ file5",
+                "  │ file6",
+                "  │ … 3 more lines (Ctrl+O shows all)",
+                "✗ read a.rs",
+                "  │ no such file",
+            ]
+        );
+        let expanded = RenderContext { expanded: true, show_thinking: true, ..ctx(&theme, 60) };
+        let text = transcript.text(&expanded);
+        assert!(text.contains(&"  │ file9".to_owned()));
+        assert_eq!(text[2..4], ["∴ first", "  second"]);
+    }
+
+    #[test]
+    fn history_loads_the_same_way_events_arrive() {
+        let theme = Theme::ansi();
+        let mut failed = AssistantMessage::failure("m", StopReason::Error, "rate limited");
+        failed.content.clear();
+        let messages: Vec<Arc<AgentMessage>> = vec![
+            Arc::new(AgentMessage::user("hi")),
+            Arc::new(AgentMessage::Assistant(response("Running it.", &[("c1", "bash", serde_json::json!({"command": "true"}))]))),
+            Arc::new(AgentMessage::ToolResult(ToolResultMessage::new("c1", "bash", vec![ContentBlock::text("(no output)")], false))),
+            Arc::new(AgentMessage::BashExecution(tau_agent::BashExecutionMessage {
+                command: "git status".into(),
+                output: "clean".into(),
+                exit_code: Some(1),
+                cancelled: false,
+                truncated: false,
+                full_output_path: None,
+                timestamp: 0,
+                exclude_from_context: true,
+            })),
+            Arc::new(AgentMessage::Assistant(failed)),
+            Arc::new(AgentMessage::Assistant(AssistantMessage::failure("m", StopReason::Aborted, "Operation aborted"))),
+        ];
+        let mut transcript = Transcript::new(Path::new("/work"));
+        transcript.load(&messages, &no_custom);
+        let text = transcript.text(&ctx(&theme, 60));
+        assert_eq!(
+            text,
+            [
+                "› hi",
+                "",
+                "∴ thinking (2 lines hidden, Ctrl+T shows them)",
+                "",
+                "Running it.",
+                "",
+                "✓ $ true",
+                "  │ (no output)",
+                "",
+                "$ git status",
+                "  │ clean",
+                "  (exit code 1, not shown to the model)",
+                "",
+                "✗ rate limited",
+                "",
+                "■ Stopped",
+            ]
+        );
+        // Loading again replaces, it does not append.
+        transcript.load(&messages[..1], &no_custom);
+        assert_eq!(transcript.items().len(), 1);
+    }
+
+    #[test]
+    fn a_window_is_any_slice_of_the_rendered_lines() {
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/"));
+        for index in 0..5 {
+            transcript.apply(&end(AgentMessage::user(format!("message {index}"))), &no_custom);
+        }
+        let context = ctx(&theme, 40);
+        let total = transcript.layout(&context);
+        assert_eq!(total, 9);
+        let all: Vec<String> = transcript.window(0, total).iter().map(crate::wrap::plain).collect();
+        for start in 0..total {
+            for count in 0..=total {
+                let window: Vec<String> = transcript.window(start, count).iter().map(crate::wrap::plain).collect();
+                let end = (start + count).min(total);
+                assert_eq!(window, all[start..end], "start {start} count {count}");
+            }
+        }
+        // A narrower screen is laid out again.
+        assert!(transcript.layout(&ctx(&theme, 6)) > total);
+    }
+
+    #[test]
+    fn notices_compactions_and_retries_are_part_of_the_picture() {
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/"));
+        transcript.apply(&SessionEvent::CompactionStart { reason: CompactionReason::Threshold }, &no_custom);
+        let result = tau_coding::events::CompactionResult {
+            summary: "## Goal\nship it".into(),
+            first_kept_entry_id: None,
+            tokens_before: 91_000,
+            estimated_tokens_after: 12_300,
+            replaced_entry_count: 40,
+        };
+        transcript.apply(
+            &SessionEvent::CompactionEnd { reason: CompactionReason::Threshold, result: Some(result), aborted: false, will_retry: false, error_message: None },
+            &no_custom,
+        );
+        transcript.apply(&SessionEvent::Notice { level: NoticeLevel::Warning, message: "careful".into(), source: Some("guard".into()) }, &no_custom);
+        // A retry as the provider layer words it.
+        let tau_ai::AssistantMessageEvent::Retry { attempt, max_attempts, delay_ms, message } =
+            tau_ai::RetryPolicy::default().event(0, std::time::Duration::from_millis(1500), "HTTP 529")
+        else {
+            panic!("not a retry")
+        };
+        transcript.apply(&SessionEvent::Agent(AgentEvent::ProviderRetry { attempt, max_attempts, delay_ms, message }), &no_custom);
+        let text = transcript.text(&RenderContext { expanded: true, ..ctx(&theme, 70) });
+        assert_eq!(
+            text,
+            [
+                "· The context is nearly full: compacting the conversation…",
+                "",
+                "≡ Compacted 40 entries: about 91.0k tokens before, 12.3k after",
+                "  Goal",
+                "",
+                "  ship it",
+                "",
+                "· guard: careful",
+                "",
+                "· Retrying provider request 2/3 after HTTP 529 in 1.5s.",
+            ]
+        );
+    }
+}

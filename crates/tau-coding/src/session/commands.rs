@@ -1,0 +1,341 @@
+//! Running slash commands.
+
+use super::{CodingSession, SessionError, SessionTarget};
+use crate::commands::{CommandOutcome, FrontendAction, Picker, find_builtin, help_text, parse_command, parse_export_args};
+use crate::extensions::ExtensionContext;
+use crate::login::{login_aliases, resolve_login_name};
+use crate::prompt_templates::expand_prompt_template;
+use crate::stats::{SessionStats, calculate_session_stats, format_cost, format_tokens};
+use crate::thinking::ThinkingLevel;
+use crate::trust::{TrustDecision, TrustSource};
+
+fn message(text: impl Into<String>) -> CommandOutcome {
+    CommandOutcome::Done(Some(text.into()))
+}
+
+impl CodingSession {
+    /// Totals for the active branch, priced with the catalog.
+    pub fn stats(&self) -> SessionStats {
+        let core = self.core();
+        let pricing = |provider: &str, model: &str, prompt_tokens: u64| core.catalog.provider(provider).and_then(|entry| entry.cost_for(model, prompt_tokens));
+        calculate_session_stats(&core.state.path, &pricing)
+    }
+
+    /// The text of `/session`.
+    pub fn status_text(&self) -> String {
+        let model = self.model();
+        let usage = self.context_usage();
+        let (window, window_source) = self.context_window();
+        let budget = self.compaction_budget();
+        let stats = self.stats();
+        let mut lines =
+            vec![format!("Model: {}", model.key()), format!("Working directory: {}", self.cwd().display()), format!("Session: {}", self.session_id())];
+        if let Some(name) = self.session_name() {
+            lines.push(format!("Session name: {name}"));
+        }
+        match self.session_file() {
+            Some(path) => lines.push(format!("Session file: {}", path.display())),
+            None => lines.push("Session file: not written yet".to_owned()),
+        }
+        match self.thinking_level() {
+            Some(level) => lines.push(format!("Thinking: {level}")),
+            None => lines.push("Thinking: not available for this model".to_owned()),
+        }
+        let percent = usage.fraction_of(window) * 100.0;
+        lines.push(format!(
+            "Context: about {} of {} tokens ({percent:.0}%), window from the {window_source}",
+            format_tokens(usage.total_tokens),
+            format_tokens(window)
+        ));
+        if usage.uses_provider_usage() {
+            lines.push(format!(
+                "  measured by the provider: {}, estimated since: {}",
+                format_tokens(usage.provider_tokens),
+                format_tokens(usage.trailing_tokens)
+            ));
+        } else {
+            let parts = (format_tokens(usage.system_tokens), format_tokens(usage.message_tokens), format_tokens(usage.tool_tokens));
+            lines.push(format!("  estimated: system {}, messages {}, tools {}", parts.0, parts.1, parts.2));
+        }
+        if let Some(error) = self.model_limits_error() {
+            lines.push(format!("  the provider's own limits are unavailable: {error}"));
+        }
+        if self.auto_compaction_enabled() {
+            lines.push(format!("Automatic compaction: above {} tokens", format_tokens(budget.threshold)));
+        } else {
+            lines.push("Automatic compaction: off".to_owned());
+        }
+        lines.push(format!("Turns: {}, tool calls: {}", stats.turn_count, stats.tool_call_count));
+        let mut tokens = format!("Tokens: {} in, {} out", format_tokens(stats.input_tokens), format_tokens(stats.output_tokens));
+        if let Some(rate) = stats.cache_hit_rate() {
+            tokens.push_str(&format!(", {:.0}% of input from cache", rate * 100.0));
+        }
+        lines.push(tokens);
+        if let Some(cost) = stats.estimated_cost {
+            lines.push(format!("Estimated cost: {}", format_cost(cost)));
+        }
+        if let Some(speed) = stats.output_tokens_per_second() {
+            lines.push(format!("Output speed: {speed:.0} tokens/s"));
+        }
+        let resources = self.resources();
+        lines.push(format!(
+            "Tools: {}, skills: {}, prompt templates: {}, instruction files: {}",
+            self.tools().len(),
+            resources.skills.len(),
+            resources.prompt_templates.len(),
+            resources.context_files.len()
+        ));
+        let extensions = self.extension_names();
+        if !extensions.is_empty() {
+            lines.push(format!("Extensions: {}", extensions.join(", ")));
+        }
+        lines.push(format!("Diagnostics: {}", self.diagnostics().len()));
+        lines.join("\n")
+    }
+
+    fn diagnostics_text(&self, kind: Option<&str>) -> Vec<String> {
+        let diagnostics: Vec<String> = self
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| kind.is_none_or(|kind| diagnostic.kind == kind))
+            .map(|diagnostic| format!("- {}", diagnostic.format()))
+            .collect();
+        if diagnostics.is_empty() {
+            return vec!["Diagnostics: none".to_owned()];
+        }
+        std::iter::once("Diagnostics:".to_owned()).chain(diagnostics).collect()
+    }
+
+    fn thinking_command(&self, args: &str) -> Result<Option<ThinkingLevel>, String> {
+        let available = self.available_thinking_levels();
+        let model = self.model().key();
+        if available.is_empty() {
+            return Err(format!("Thinking levels are not available for {model}."));
+        }
+        let names: Vec<&str> = available.iter().map(|level| level.as_str()).collect();
+        if args.is_empty() {
+            let current = self.thinking_level().map_or("none".to_owned(), |level| level.to_string());
+            return Err(format!("Thinking level: {current}\nAvailable levels: {}", names.join(", ")));
+        }
+        let level: ThinkingLevel = args.parse().map_err(|error: crate::thinking::UnknownThinkingLevel| error.to_string())?;
+        Ok(Some(level))
+    }
+
+    async fn trust_command(&self, args: &str) -> Result<String, SessionError> {
+        let (resources, resolution) = self.project_trust();
+        let store = &self.shared.trust_store;
+        // A decision is saved and applied in one go. While Tau works the project's files
+        // cannot be loaded again, so nothing is saved then either.
+        if !args.is_empty() {
+            self.require_idle("changing what is trusted")?;
+        }
+        let saved = match args.to_lowercase().as_str() {
+            "" => {
+                let state = if resolution.trusted { "trusted" } else { "not trusted" };
+                let source = match resolution.source {
+                    TrustSource::Empty => "it has nothing that needs trust".to_owned(),
+                    TrustSource::Override => "decided for this run only".to_owned(),
+                    source => format!("decided by: {}", source.as_str()),
+                };
+                return Ok(format!(
+                    "This project is {state} ({source}).\nProject files that need trust: {}\nUse /trust yes, /trust no or /trust forget to change the saved decision.",
+                    resources.describe()
+                ));
+            }
+            "yes" | "y" | "trust" => store.set(&resources.cwd, TrustDecision::Trusted).map(|()| "This project is now trusted.".to_owned()),
+            "no" | "n" | "untrust" => store.set(&resources.cwd, TrustDecision::Untrusted).map(|()| "This project is now not trusted.".to_owned()),
+            "forget" | "reset" => store.forget(&resources.cwd),
+            _ => return Ok("Usage: /trust [yes|no|forget]".to_owned()),
+        };
+        let saved = saved.map_err(|error| SessionError::Setup(error.0))?;
+        // What the user says now replaces what was decided for this run only, by a flag or
+        // by an earlier answer.
+        self.core().run_trust = None;
+        let summary = self.reload().await?;
+        let now = if self.project_trust().1.trusted { "Its files are loaded." } else { "Its files are not loaded." };
+        Ok(format!("{saved} {now}\n{}", summary.format()))
+    }
+
+    /// Whether `text` names a slash command, built in or from an extension: something
+    /// [`run_command`](Self::run_command) would run, not send on.
+    pub fn is_command(&self, text: &str) -> bool {
+        let Some(parsed) = parse_command(text) else { return false };
+        if parsed.name.starts_with("skill:") || expand_prompt_template(text, &self.prompt_templates()).is_some() {
+            return false;
+        }
+        find_builtin(&parsed.name).is_some() || self.extension_commands().iter().any(|command| command.answers_to(&parsed.name))
+    }
+
+    /// Run `text` if it is a slash command.
+    ///
+    /// Commands that only need the session run here and return their output. Commands that
+    /// need a screen come back as a [`FrontendAction`]. Prompt templates and `/skill:` are
+    /// not commands: they expand into a prompt, so they return `NotACommand`.
+    pub async fn run_command(&self, text: &str) -> Result<CommandOutcome, SessionError> {
+        if self.is_closed() {
+            return Err(SessionError::Closed);
+        }
+        let Some(parsed) = parse_command(text) else { return Ok(CommandOutcome::NotACommand) };
+        if parsed.name.starts_with("skill:") || expand_prompt_template(text, &self.prompt_templates()).is_some() {
+            return Ok(CommandOutcome::NotACommand);
+        }
+        let Some(spec) = find_builtin(&parsed.name) else {
+            let command = self.extension_commands().into_iter().find(|command| command.answers_to(&parsed.name));
+            let Some(command) = command else { return Ok(CommandOutcome::NotACommand) };
+            let context = ExtensionContext::new(self.clone(), &command.source);
+            let outcome = self.guarded(&command.source, "a command", || command.handler.run(&parsed.args, &context)).await;
+            if self.is_closed() && outcome.is_none() {
+                return Err(SessionError::Closed);
+            }
+            return Ok(match outcome {
+                Some(Ok(output)) => CommandOutcome::Done(output),
+                Some(Err(error)) => message(format!("/{} failed: {error}", command.name)),
+                None => message(format!("/{} failed: the extension {} panicked.", command.name, command.source)),
+            });
+        };
+        match self.run_builtin(spec.name, &parsed.args).await {
+            // A command that cannot do what was asked says so; it is not a failure of Tau.
+            Err(SessionError::Invalid(error) | SessionError::Busy(error)) => Ok(message(error)),
+            Err(SessionError::Find(error)) => Ok(message(error.to_string())),
+            other => other,
+        }
+    }
+
+    async fn run_builtin(&self, name: &str, args: &str) -> Result<CommandOutcome, SessionError> {
+        let open = |picker: Picker| CommandOutcome::Frontend(FrontendAction::Open(picker));
+        Ok(match name {
+            "help" => {
+                let commands: Vec<(String, String)> = self
+                    .extension_commands()
+                    .into_iter()
+                    .map(|command| {
+                        let usage = if command.aliases.is_empty() {
+                            command.usage
+                        } else {
+                            let aliases = command.aliases.iter().map(|alias| format!("/{alias}")).collect::<Vec<_>>().join(", ");
+                            format!("{} ({aliases})", command.usage)
+                        };
+                        (usage, command.description)
+                    })
+                    .collect();
+                message(help_text(&commands))
+            }
+            "quit" => CommandOutcome::Frontend(FrontendAction::Quit),
+            "new" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.switch_to(SessionTarget::New).await?)),
+            "resume" if args.is_empty() => open(Picker::Sessions),
+            "resume" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.switch_to(SessionTarget::Resume(args.to_owned())).await?)),
+            "tree" => open(Picker::Tree),
+            "fork" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.fork(None).await?)),
+            "label" => {
+                let Some(point) = self.tree().into_iter().find(|row| row.active) else { return Ok(message("There is nothing to bookmark yet.")) };
+                self.set_label(&point.entry_id, Some(args)).await?;
+                match args.is_empty() {
+                    true => message("Removed the bookmark from this point."),
+                    false => message(format!("Bookmarked this point as: {args}. /tree shows bookmarks.")),
+                }
+            }
+            "name" if args.is_empty() => {
+                let name = self.session_name().unwrap_or_else(|| "Untitled session".to_owned());
+                message(format!("Current session name: {name}\nUsage: /name <new name>"))
+            }
+            "name" => message(format!("Session renamed: {}", self.set_session_name(args).await?)),
+            "compact" => {
+                let result = self.compact(Some(args).filter(|args| !args.is_empty())).await?;
+                message(format!(
+                    "Compacted {} context entries: about {} tokens before, {} after.",
+                    result.replaced_entry_count,
+                    format_tokens(result.tokens_before),
+                    format_tokens(result.estimated_tokens_after)
+                ))
+            }
+            "export" => {
+                let request = parse_export_args(args).map_err(SessionError::Invalid)?;
+                let report = self.export_report(request.format.unwrap_or_default(), request.destination.as_deref(), request.html)?;
+                if let Some(warning) = report.warning {
+                    self.notice(crate::events::NoticeLevel::Warning, warning);
+                }
+                message(format!("Exported the session to {}", report.path.display()))
+            }
+            "session" => message(self.status_text()),
+            "system" => message(self.system_prompt().format_sources()),
+            "context" if args == "browse" => open(Picker::Instructions),
+            "context" => {
+                let files = self.context_files();
+                let mut lines = match files.is_empty() {
+                    true => vec!["No project instruction files are loaded.".to_owned()],
+                    false => std::iter::once("Project instruction files, broadest first:".to_owned())
+                        .chain(files.iter().map(|file| format!("- {}", file.path.display())))
+                        .collect(),
+                };
+                lines.push(String::new());
+                lines.extend(self.diagnostics_text(Some("context")));
+                message(lines.join("\n"))
+            }
+            "resources" => {
+                let resources = self.resources();
+                let mut lines = vec![
+                    format!("Skills: {}", resources.skills.len()),
+                    format!("Prompt templates: {}", resources.prompt_templates.len()),
+                    format!("Instruction files: {}", resources.context_files.len()),
+                    String::new(),
+                ];
+                lines.extend(self.diagnostics_text(None));
+                message(lines.join("\n"))
+            }
+            "reload" => message(self.reload().await?.format()),
+            "model" if args.is_empty() => open(Picker::Models),
+            "model" => message(format!("Model: {}", self.set_model_spec(args).await?.key())),
+            "local" if args.is_empty() && self.ui().is_interactive() => open(Picker::Local),
+            "local" => {
+                let command = crate::local::LocalCommand::parse(args).map_err(|error| SessionError::Invalid(error.to_string()))?;
+                if command.needs_network() && !self.config().model_discovery_offline() && self.ui().is_interactive() {
+                    CommandOutcome::Frontend(FrontendAction::Local(command))
+                } else if command.needs_network() && !self.config().model_discovery_offline() {
+                    message("Use `tau local` to contact the server explicitly from a terminal.")
+                } else {
+                    message(self.run_local(command, &tau_ai::CancellationToken::new()).await?)
+                }
+            }
+            "favorites" => open(Picker::Favorites),
+            "thinking" => match self.thinking_command(args) {
+                Ok(Some(level)) => message(format!("Thinking level: {}", self.set_thinking_level(level).await?)),
+                Ok(None) => CommandOutcome::Done(None),
+                Err(text) => message(text),
+            },
+            "tools" => open(Picker::Tools),
+            "skills" => open(Picker::Skills),
+            "skill" => message("Use /skill:<name> [request] to expand a loaded skill into your prompt."),
+            "prompts" => open(Picker::Prompts),
+            "theme" if args.is_empty() => open(Picker::Themes),
+            "theme" => CommandOutcome::Frontend(FrontendAction::SetTheme(args.to_owned())),
+            "sidebar" => CommandOutcome::Frontend(FrontendAction::ToggleSidebar),
+            "hotkeys" => CommandOutcome::Frontend(FrontendAction::ShowHotkeys),
+            "copy" => {
+                let last = self
+                    .messages()
+                    .iter()
+                    .rev()
+                    .filter_map(|message| message.as_assistant().map(|assistant| assistant.text()))
+                    .find(|text| !text.trim().is_empty());
+                match last {
+                    Some(text) => CommandOutcome::Frontend(FrontendAction::Copy(text)),
+                    None => message("There is no answer to copy yet."),
+                }
+            }
+            "trust" => message(self.trust_command(args).await?),
+            "login" if args.is_empty() => open(Picker::Login),
+            "login" => {
+                let (provider, method) = resolve_login_name(args);
+                let catalog = self.catalog();
+                if catalog.provider(&provider).is_none() {
+                    let names: Vec<&str> = catalog.providers.iter().map(|entry| entry.name.as_str()).chain(login_aliases()).collect();
+                    return Ok(message(format!("Unknown login provider: {provider}\nAvailable providers: {}", names.join(", "))));
+                }
+                CommandOutcome::Frontend(FrontendAction::Login { provider, method: method.map(|method| method.wire_name().to_owned()) })
+            }
+            "logout" if args.is_empty() => open(Picker::Logout),
+            "logout" => message(self.logout(args)?),
+            _ => CommandOutcome::NotACommand,
+        })
+    }
+}

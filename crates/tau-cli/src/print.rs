@@ -1,0 +1,374 @@
+//! Print mode: run one prompt, write the answer, exit.
+
+use std::io::{IsTerminal, Write};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use tau_coding::commands::{CommandOutcome, FrontendAction, parse_terminal_command};
+use tau_coding::events::{SessionEvent, SessionStartReason};
+use tau_coding::render::{OutputMode, PrintRenderer};
+use tau_coding::resources::Severity;
+use tau_coding::session::{CodingSession, PromptOptions, PromptOutcome, SessionOptions, Submission};
+use tokio::sync::mpsc;
+
+use crate::output::{say, say_aside};
+
+/// What an interactive-only command says when it is used here.
+fn needs_interface(action: &FrontendAction) -> String {
+    let what = match action {
+        FrontendAction::Quit => return String::new(),
+        FrontendAction::Local(_) => "Local model management is done with `tau local`",
+        FrontendAction::Open(_) => "This command opens a list to choose from",
+        FrontendAction::Login { .. } => "Logging in is done with `tau login`",
+        FrontendAction::SetTheme(_) | FrontendAction::ToggleSidebar | FrontendAction::ShowHotkeys => "This command changes the interactive interface",
+        FrontendAction::Copy(text) => return text.clone(),
+        FrontendAction::SwitchSession(session) => return format!("Started session {}.", session.session_id()),
+    };
+    format!("{what}, which print mode does not have. Run `tau` without -p to use it.")
+}
+
+/// How long a session may take to close before Tau exits without it.
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
+
+/// Hand the input to the session.
+///
+/// A command is something the user typed: the prompt on the command line, when it begins
+/// with `/` or `!`. What is piped in is text for the model and nothing else, whatever it
+/// begins with. A file whose first character is `!` must not run as a shell command.
+async fn submit(session: &CodingSession, prompt: &str, piped: Option<&str>) -> Result<Submission, String> {
+    let prompt = prompt.trim();
+    let Some(piped) = piped else {
+        return session.submit(prompt, PromptOptions::default()).await.map_err(|error| error.to_string());
+    };
+    if parse_terminal_command(prompt).is_some() || session.is_command(prompt) {
+        return Err("piped input cannot go with a command. Give the command alone, or pipe into a prompt".to_owned());
+    }
+    // The prompt can still name a prompt template or a skill. Piped input comes first, the
+    // instruction after it, and none of it is looked at again.
+    let instruction = session.expand_prompt_text(prompt).map_err(|error| error.to_string())?;
+    let text = if instruction.is_empty() { piped.to_owned() } else { format!("{}\n\n{instruction}", piped.trim_end()) };
+    let options = PromptOptions { raw: true, ..PromptOptions::default() };
+    session.prompt(&text, options).await.map(Submission::Prompt).map_err(|error| error.to_string())
+}
+
+/// Why a stop was asked for.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// Ctrl+C: a key the user pressed.
+    Interrupt,
+    /// The process was asked to end, or its controlling terminal went away: a shell command
+    /// the session is running is in its own process group (`tau_coding::tools::bash`), which
+    /// the default action of either signal would leave running, orphaned. The number is the
+    /// signal, for the status a shell gives a program a signal ended.
+    Ending(i32),
+}
+
+/// Every stop asked for from now on, one message each: a `tokio::signal` listener delivers
+/// every signal that comes while nobody is `recv`-ing, so that none is missed between two
+/// looks. Before this is called, every one of these signals ends the program as usual
+/// (interrupted, or by the default action of the other two).
+fn interrupts() -> mpsc::UnboundedReceiver<Stop> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let listen = |kind: SignalKind, make: fn(i32) -> Stop, sender: mpsc::UnboundedSender<Stop>| {
+            let Ok(mut heard) = signal(kind) else { return };
+            let raw = kind.as_raw_value();
+            tokio::spawn(async move { while heard.recv().await.is_some() && sender.send(make(raw)).is_ok() {} });
+        };
+        listen(SignalKind::interrupt(), |_| Stop::Interrupt, sender.clone());
+        listen(SignalKind::terminate(), Stop::Ending, sender.clone());
+        listen(SignalKind::hangup(), Stop::Ending, sender);
+    }
+    #[cfg(not(unix))]
+    tokio::spawn(async move { while tokio::signal::ctrl_c().await.is_ok() && sender.send(Stop::Interrupt).is_ok() {} });
+    receiver
+}
+
+/// The status a shell gives a program a signal ended, or 130 for a plain interrupt.
+fn stop_status(stop: Stop) -> ExitCode {
+    match stop {
+        Stop::Interrupt => ExitCode::from(130),
+        Stop::Ending(signal) => ExitCode::from(u8::try_from(128 + signal).unwrap_or(1)),
+    }
+}
+
+pub async fn run(options: SessionOptions, prompt: &str, piped: Option<&str>, mode: OutputMode) -> Result<ExitCode, String> {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let color = err.is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    run_with(options, prompt, piped, Output { mode, out: &mut out, err: &mut err, color }, interrupts).await
+}
+
+/// Where a run is written, and how.
+struct Output<'a> {
+    mode: OutputMode,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+    color: bool,
+}
+
+/// [`run`], with the output and the source of interrupts given by the caller. `listen` is
+/// called when the session is open. From then on an interrupt stops what the session is
+/// doing (the agent, a `!` command, a slash command) and Tau ends with its work saved; one
+/// more ends Tau at once.
+async fn run_with(
+    options: SessionOptions,
+    prompt: &str,
+    piped: Option<&str>,
+    output: Output<'_>,
+    listen: impl FnOnce() -> mpsc::UnboundedReceiver<Stop>,
+) -> Result<ExitCode, String> {
+    let session = CodingSession::open(options).await.map_err(|error| error.to_string())?;
+    // Anything that changes what the agent sees is worth a line, even in a pipe.
+    for diagnostic in session.diagnostics().iter().filter(|diagnostic| diagnostic.severity != Severity::Info) {
+        say_aside!("{}", diagnostic.format());
+    }
+    let mut events = session.subscribe();
+    let mut interrupts = listen();
+    let mut interrupted = false;
+    let mut last_stop = None;
+    // A command runs to its end inside this call, so stops are heard beside it. A signal
+    // that asks the process to end is treated the same as an interrupt from here on: it
+    // cancels what is running (killing a shell command's process group with it, which the
+    // signal's own default action would not do) and the usual closing follows.
+    let submission = {
+        let submitting = submit(&session, prompt, piped);
+        tokio::pin!(submitting);
+        loop {
+            tokio::select! {
+                submission = &mut submitting => break Some(submission),
+                Some(stop) = interrupts.recv() => {
+                    last_stop = Some(stop);
+                    if interrupted {
+                        break None;
+                    }
+                    interrupted = true;
+                    session.cancel();
+                }
+            }
+        }
+    };
+    // The second stop: now. A shell command that was running ends with the call.
+    let Some(submission) = submission else { return Ok(last_stop.map_or(ExitCode::from(130), stop_status)) };
+    let mut stopped = false;
+    let mut code = match submission {
+        Err(error) => {
+            say_aside!("tau: {error}");
+            ExitCode::FAILURE
+        }
+        Ok(Submission::Terminal(result)) => {
+            let context = if result.added_to_context { "added to context" } else { "not added to context" };
+            say!("$ {}\n[{context}]\n{}", result.command, result.output.trim_end());
+            if result.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Ok(Submission::Command(outcome)) => {
+            let Output { err, .. } = output;
+            while let Some(event) = events.try_recv() {
+                if let SessionEvent::Notice { level: tau_coding::events::NoticeLevel::Warning | tau_coding::events::NoticeLevel::Error, message, .. } = event {
+                    let _ = writeln!(err, "{message}");
+                }
+            }
+            let text = match outcome {
+                CommandOutcome::Done(text) => text.unwrap_or_default(),
+                CommandOutcome::Frontend(action) => needs_interface(&action),
+                CommandOutcome::NotACommand => String::new(),
+            };
+            if !text.is_empty() {
+                say!("{text}");
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(Submission::Prompt(PromptOutcome::Handled(message))) => {
+            if let Some(message) = message {
+                say!("{message}");
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(Submission::Prompt(PromptOutcome::Started | PromptOutcome::Queued)) => {
+            if interrupted {
+                // The stop came before the run had begun: it is for this run.
+                session.cancel();
+            }
+            let (code, second_stop) = follow(&session, &mut events, output, &mut interrupts, &mut interrupted, &mut last_stop).await;
+            stopped = second_stop;
+            code
+        }
+    };
+    if interrupted {
+        code = last_stop.map_or(ExitCode::from(130), stop_status);
+    }
+    // What was asked for is over, and only the session's closing is left. An interrupt
+    // now means now: Tau does not wait for a run that did not stop at the first one, nor
+    // for a session that is slow to close.
+    if !stopped {
+        tokio::select! {
+            closed = tokio::time::timeout(CLOSE_GRACE, session.close()) => {
+                match closed {
+                    Ok(Ok(report)) => {
+                        if let Some(warning) = report.warning() {
+                            say_aside!("tau: {warning}");
+                        }
+                    }
+                    Ok(Err(error)) => { say_aside!("tau: {error}"); }
+                    Err(_) => { say_aside!("tau: the session did not come to rest in {} seconds; exiting without it", CLOSE_GRACE.as_secs()); }
+                }
+            }
+            Some(stop) = interrupts.recv() => code = stop_status(stop),
+        }
+    }
+    match session.unsaved_entries() {
+        0 => {}
+        count => say_aside!("tau: {count} entries of this session could not be saved"),
+    }
+    Ok(code)
+}
+
+/// Render the run until it settles. Ctrl+C, or a signal asking Tau to end, stops the agent;
+/// a second one stops Tau, which the second value says. `interrupted` says whether the
+/// first one has come; `last_stop` is the most recent one, for its exit status.
+async fn follow(
+    session: &CodingSession,
+    events: &mut tau_coding::session::SessionEvents,
+    output: Output<'_>,
+    interrupts: &mut mpsc::UnboundedReceiver<Stop>,
+    interrupted: &mut bool,
+    last_stop: &mut Option<Stop>,
+) -> (ExitCode, bool) {
+    let Output { mode, out, err, color } = output;
+    let cwd = session.cwd().to_path_buf();
+    let mut renderer = PrintRenderer::new(mode, &mut *out, err, color, Some(&cwd));
+    // The session opened before anyone could listen. Say which one it is, so that a program
+    // reading the events knows the session's id.
+    renderer.render(&SessionEvent::SessionStart { reason: SessionStartReason::Startup, session_id: Some(session.session_id()) });
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Some(SessionEvent::AgentSettled) => {
+                    renderer.render(&SessionEvent::AgentSettled);
+                    break;
+                }
+                Some(event) => renderer.render(&event),
+                None => break,
+            },
+            Some(stop) = interrupts.recv() => {
+                *last_stop = Some(stop);
+                if *interrupted {
+                    return (stop_status(stop), true);
+                }
+                *interrupted = true;
+                session.cancel();
+            }
+        }
+    }
+    let succeeded = renderer.finish();
+    let _ = out.flush();
+    (if succeeded { ExitCode::SUCCESS } else { ExitCode::FAILURE }, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use tau_ai::BoxFuture;
+    use tau_ai::providers::fake::{FakeProvider, FakeTurn};
+    use tau_coding::catalog::Catalog;
+    use tau_coding::config::Config;
+    use tau_coding::extensions::{Extension, ExtensionContext};
+    use tau_coding::paths::TauPaths;
+
+    use super::*;
+
+    const PROVIDERS: &str = r#"
+[[providers]]
+name = "fake"
+kind = "openai-compatible"
+base_url = "http://localhost:1"
+models = ["fake-model"]
+default_model = "fake-model"
+"#;
+
+    /// Never comes back from one kind of event.
+    struct StuckOn(&'static str);
+
+    impl Extension for StuckOn {
+        fn name(&self) -> &str {
+            "stuck"
+        }
+
+        fn on_event<'a>(&'a self, event: &'a SessionEvent, _context: &'a ExtensionContext) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.kind() == self.0 {
+                    std::future::pending::<()>().await;
+                }
+            })
+        }
+    }
+
+    /// Run a prompt with an extension that gets stuck, and interrupt it `times` times.
+    async fn interrupted(stuck_on: &'static str, times: usize) -> (ExitCode, String, Duration) {
+        run_interrupted("hi", stuck_on, times).await
+    }
+
+    async fn run_interrupted(prompt: &str, stuck_on: &'static str, times: usize) -> (ExitCode, String, Duration) {
+        let root = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
+        let base = root.path().canonicalize().unwrap_or_else(|error| panic!("{error}"));
+        std::fs::create_dir_all(base.join("project")).unwrap_or_else(|error| panic!("{error}"));
+        let (parsed, _) = Config::parse(PROVIDERS, "test").unwrap_or_else(|error| panic!("{error}"));
+        let catalog = Catalog::builtin().and_then(|catalog| catalog.with_user_tables(parsed.providers)).unwrap_or_else(|error| panic!("{error}"));
+        let config = Config { session_naming: Some(false), offline: Some(true), ..Config::default() };
+        let mut options = SessionOptions::new(TauPaths::new(base.join(".tau"), base.join(".agents")), base.join("project"), config, catalog);
+        options.provider = Some("fake".to_owned());
+        options.provider_override = Some(Arc::new(FakeProvider::new([FakeTurn::text("an answer")])));
+        options.extensions = vec![Arc::new(StuckOn(stuck_on))];
+
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let presses = tokio::spawn(async move {
+            for _ in 0..times {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let _ = sender.send(Stop::Interrupt);
+            }
+            // Keep the sending side open: an end of it is not an interrupt.
+            std::future::pending::<()>().await;
+        });
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let started = Instant::now();
+        let output = Output { mode: OutputMode::Text, out: &mut out, err: &mut err, color: false };
+        let code = run_with(options, prompt, None, output, || receiver).await.unwrap_or_else(|error| panic!("{error}"));
+        presses.abort();
+        (code, String::from_utf8_lossy(&out).into_owned(), started.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_second_interrupt_ends_a_run_that_did_not_stop_at_the_first() {
+        // The run cannot end: an extension never comes back from the answer's last event.
+        let (code, _, took) = interrupted("agent_end", 2).await;
+        assert_eq!(code, ExitCode::from(130));
+        assert!(took < Duration::from_secs(5), "left at once, not after the time a session is given to close: {took:?}");
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_stops_a_command_and_a_second_one_ends_tau_at_once() {
+        // A shell command given as the prompt: stopped by the first interrupt, and Tau ends
+        // with the status of a run that was interrupted.
+        let (code, _, took) = run_interrupted("!sleep 30", "nothing", 1).await;
+        assert_eq!(code, ExitCode::from(130));
+        assert!(took < Duration::from_secs(10), "the command was stopped: {took:?}");
+        // A slash command that cannot end: an extension never comes back from the event it
+        // makes. The second interrupt does not wait for it.
+        let (code, _, took) = run_interrupted("/name stuck", "session_info_changed", 2).await;
+        assert_eq!(code, ExitCode::from(130));
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close() {
+        // The run ends and is answered. Then the session does not close: an extension never
+        // comes back from being told that it does.
+        let (code, out, took) = interrupted("session_shutdown", 1).await;
+        assert_eq!(out, "an answer\n");
+        assert_eq!(code, ExitCode::from(130));
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+}

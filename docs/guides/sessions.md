@@ -1,0 +1,151 @@
+# Sessions
+
+Every conversation is saved as it happens, in one file you can read.
+
+## Where they are
+
+```text
+~/.tau/sessions/
+  home-me-code-myproject-3fa9c1/                    one directory per project
+    0b6d4c1e-7c0e-4b63-9f0c-1f2d3a4b5c6d.jsonl      one file per session
+```
+
+The file appears with the first message; opening Tau and leaving again leaves nothing behind.
+Each line is one entry: a message, a model change, a summary, a name, a bookmark. Entries are
+only ever added. The [files reference](../reference/files.md) describes the format.
+
+There is no separate index. Listing sessions reads the files (and remembers what it found in
+a cache file, `.cache.json`, that is safe to delete), so the list cannot disagree with what
+is on disk. Beside each session there is also an empty lock file, `.<session id>.jsonl.lock`,
+which lets two Tau processes use one session without writing over each other.
+
+## Coming back
+
+```bash
+tau -c                 # continue the most recent session of this directory
+tau -r 0b6d            # resume by id; a unique prefix is enough
+tau -r path/to/session.jsonl
+tau sessions           # list the sessions of this directory
+tau sessions --all     # every project
+```
+
+In the interface, `/resume` (or Ctrl+R) opens the current project's sessions. **Tab** toggles
+all projects; type to filter by name, model or directory. **F2** toggles active and archived
+sessions. **Enter** resumes an active session, or offers to restore an archived one.
+**Delete** offers to archive or restore the selected file. Tau asks for confirmation and
+will not archive the open session or move a session written by the Python version.
+`/resume <id>` goes straight to a session; `/new` starts a fresh one with the same model.
+
+When you leave the interface, Tau prints the command that brings you back:
+
+```text
+To resume this session: tau --resume 0b6d4c1e-7c0e-4b63-9f0c-1f2d3a4b5c6d
+```
+
+A session resumed from another project works in the directory it was started in, if that
+directory still exists. Tau tells you when it does that.
+
+A session restarts with the model it last used. If that model's provider has no credentials
+any more, Tau says so and uses your default model instead.
+
+`--session-id ID` starts a new session under an id you choose, so that a script knows it
+beforehand. The id must be free: Tau refuses one that any project already has, archived or
+not. That includes the ids the Python version of Tau holds in the same `~/.tau`: every
+session on its lists, written yet or not, and the name it keeps for a project's default
+session.
+
+## Names
+
+After your first message Tau asks the model for a short title alongside the answer. It saves
+and announces the title before a successful run settles. If the naming request fails, or the
+title is not there 20 seconds after the answer, Tau uses the first words of your message. A
+cancelled or failed run discards its candidate. `/name <new name>` takes precedence over
+an automatic title. Set `session_naming = false` in `config.toml` to turn it off.
+
+## Going back: the session is a tree
+
+`/tree` shows the conversation as a tree and lets you go back to any earlier point.
+**Ctrl+F** shows only bookmarks, **Ctrl+T** toggles tool-call rows, and **Ctrl+L** toggles
+bookmark times. These controls keep your typed search.
+
+- Nothing is deleted. Your next message starts a new branch from that point, and the old
+  branch stays in the file and in the tree.
+- Going back to one of *your* messages goes back to just before it and puts its text into
+  the prompt, so you can edit it and send it again.
+- You can keep a summary of the branch you are leaving. The model writes it (what was tried,
+  which files were read and changed) and it becomes part of the new branch's context. You can
+  also say what the summary should pay attention to.
+
+`/fork` copies the conversation as it is into a new session and continues there, leaving the
+original untouched.
+
+`/label <text>` bookmarks the point the conversation is at, and `/tree` shows the bookmark
+next to the entry, so you can find your way back to it: type part of the bookmark to filter
+the tree down to it. `/label` with no text removes it. To bookmark an earlier point, choose it
+in `/tree` and take "Bookmark this point".
+
+## Exporting
+
+```bash
+tau export 0b6d                         # HTML, into the current directory
+tau export 0b6d --format md -o notes.md
+tau export 0b6d --format jsonl
+```
+
+Use `/export` to export the open session. The HTML is a single offline file with an active
+transcript, the visible branches under **Tree**, and token and cache figures under **Usage**.
+It has text and event filters, light and dark themes, and controls to expand or collapse
+folded output. It does not load images or scripts from the network.
+
+Before sharing, check the **Tree** tab too. It includes visible entries from branches you
+left. Hidden extension entries are not rendered directly. Visible messages and summaries can
+still quote anything the model saw, so review the content before sharing. Tau reminds you
+when it omits context-only entries, includes a summary, or adds a private attachment. `--include-jsonl`
+adds a download of the parsed session, including its header and hidden entries. Inside a
+session, `/export --include-system` also includes the
+current system prompt. It may contain private instructions or differ from an earlier request's
+prompt. Both attachments are off by default, and the HTML footer says which are present.
+
+## Archiving and deleting
+
+```bash
+tau archive 0b6d       # hide a session from the lists
+tau sessions --archived
+tau unarchive 0b6d
+```
+
+Archiving moves the file into an `archive` directory next to the others. To delete a session,
+delete its file. Both commands take a session of the current directory by its id or by the
+beginning of one; an id that is some session's whole id is never taken for the beginning of
+another.
+
+## Sessions of the Python version
+
+If the Python version of Tau has used the same `~/.tau`, its sessions are in the lists too,
+with the names it gave them, and those it archived count as archived. The session it calls a
+project's default, in a file named `default.jsonl`, is listed under the id that version gives
+it. Tau reads them and never writes to them or moves them:
+
+- Continuing one continues in a copy, in this version's format, and Tau says so. The copy
+  keeps the session's name and the directory it was started in. The original stays as it is.
+- `tau archive` and `tau unarchive` refuse one and tell you to use the Python version, which
+  finds its sessions by where they are.
+
+The [files reference](../reference/files.md#a-home-shared-with-the-python-version) has the
+rest of what the two versions share.
+
+## When saving fails
+
+If the session file cannot be written (a full disk, a lost network mount), Tau tells you once
+and keeps working. What it could not save is written, in order, with the next entry that can
+be written, and tried once more when the session closes. If that fails as well, those entries
+are lost, and Tau says how many.
+
+The same goes for a file that is moved or deleted while the session is open, for example by
+`tau archive` in another terminal. Tau does not start a second file with only the end of the
+conversation in it. Bring the file back (`tau unarchive`) while the session is still open, and
+it writes what it owes.
+
+## Not saving
+
+`tau --no-session` keeps the session in memory only.

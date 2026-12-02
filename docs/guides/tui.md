@@ -1,0 +1,180 @@
+# The interface
+
+`tau` with no flags opens the interactive interface.
+
+```text
+┌──────────────────────────────────────────────┬──────────────┐
+│ the conversation                             │ sidebar      │
+│                                              │ (optional)   │
+├──────────────────────────────────────────────┤              │
+│ status: what Tau is doing                    │              │
+│ ──────────────────────────────────────────── │              │
+│ › your prompt                                │              │
+│ model · thinking · context · cost   where    │              │
+└──────────────────────────────────────────────┴──────────────┘
+```
+
+The last line shows the model, the thinking level, how full the context is and what the
+session has cost so far. At its right end are the session's name, the working directory and,
+inside a Git repository, the branch that is checked out.
+
+## Writing a prompt
+
+- **Enter** sends. **Shift+Enter** starts a new line; so does **Ctrl+J**, which works in every
+  terminal (Shift+Enter needs a terminal that supports the kitty keyboard protocol; without it
+  the terminal sends the same code for Enter and Shift+Enter).
+- **Up** and **Down** move through the lines of the prompt and, at its first and last line,
+  through your earlier prompts.
+- **Ctrl+A / Ctrl+E** go to the start and end of the line, **Alt+B / Alt+F** (or Alt+Left /
+  Alt+Right) move by word, **Ctrl+W** deletes a word, **Ctrl+U** deletes to the start of the
+  line.
+- Pasting works, including several lines at once. A file dragged into the terminal arrives
+  as a paste of its path: Tau puts the path into the prompt, in quotes when it has a space in
+  it, however your terminal wrote it (escaped, quoted, or as a `file://` address).
+- **Ctrl+C** clears the prompt. On an empty prompt it interrupts Tau if it is working, or
+  cancels a login that is in progress; otherwise pressing it twice quits. The second press
+  counts for two seconds, and only if no other key, and no pasted text, came in between.
+  **Ctrl+D** quits when the prompt is empty. While a list or a question is open, both keys go
+  to it: Ctrl+C closes it, Ctrl+D does nothing.
+- What you enter while Tau starts, before the session is open, is kept and sent in order
+  once it is. The status line says how many messages wait.
+
+### Completions
+
+- Type `/` for the commands, prompt templates and skills. Keep typing to narrow the list;
+  **Tab** or **Enter** takes the highlighted one. A command you have typed in full is the
+  highlighted one, and Enter sends it as it is. Enter also sends a command typed under
+  another of its names (`/exit` for `/quit`) or in capitals.
+- A prompt you bring back with Up gets no list until you change its text, so Up and Down
+  keep going through the earlier prompts, and moving the cursor with Left, Right, Home, End
+  or the like does not bring the list back on its own.
+- Type `@` for files and directories of the project. The list follows `.gitignore`, and it is
+  built in the background, so typing never waits for it. Hidden files such as `.env.example`
+  and `.github/` are in it; `.git`, `node_modules` and other folders that tools fill are not.
+  Taking a suggestion puts the path into your prompt.
+
+### Shell commands
+
+`!command` runs a shell command and adds the command and its output to the conversation, so
+the model sees them on its next turn. `!!command` runs it and keeps it out of the model's
+context; it is still saved in the session and shown in the transcript.
+
+As soon as the prompt starts with `!`, its marker turns from `›` into `$` and the line changes
+color, so you can see that Enter will run a command instead of sending a message.
+
+### Images
+
+Mention the path of an image file (png, jpg, gif or webp, up to 5 MB) in your prompt and it is
+attached, when the model accepts images. A path with a space in it goes in quotes. Dragging a
+file into the terminal writes its path for you.
+
+Use **Shift+arrow** to select and replace prompt text. Pastes over 2,000 characters show as
+a short label. The full text is sent; deleting the label drops that paste. If a folded
+paste belongs to a command, Enter first expands it for review.
+
+## While Tau is working
+
+- **Esc** interrupts. Tool calls that were running get a result that says they were
+  interrupted, so the conversation stays valid.
+- **Enter** sends your message as *steering*: the agent reads it after its current step.
+- **Alt+Enter** queues a *follow-up*: it runs when the agent would otherwise stop.
+- **Up** on an empty prompt takes back a queued message, to change it or drop it: the
+  follow-up you queued last, or the steering message you queued last when no follow-up waits.
+- Interrupting gives queued messages back to you: they return to the prompt.
+- A message that comes back is never dropped. If you have typed something by the time it
+  arrives, it is put in front of that.
+
+## Reading the conversation
+
+- **PageUp / PageDown** scroll, **Ctrl+Home / Ctrl+End** jump to the start and the end, and
+  the mouse wheel scrolls. While you are scrolled up, new output does not move what you are
+  reading.
+- Tool output is cut to six lines. **Ctrl+O** shows it in full, and opens summaries.
+- Thinking is hidden behind a one-line marker. **Ctrl+T** shows it.
+- Tau takes the mouse for the wheel, so to select text hold your terminal's modifier while
+  dragging (Shift in many terminals, Option in others). `/copy` puts the last answer on the
+  clipboard, in terminals that let programs set it (the OSC 52 sequence).
+
+## Lists
+
+`/model`, `/favorites`, `/resume` (or **Ctrl+R**), `/tree`, `/skills`, `/prompts`, `/tools`,
+`/theme`, `/login` and `/logout` open a list. Type to filter it, **Enter** chooses, **Esc**
+closes.
+
+- In `/model`, **Tab** switches between all models and favorites. **Space** marks or unmarks
+  a favorite when the search is empty; **Ctrl+Space** does it with a search. `/favorites`
+  also lets you edit the list. **Ctrl+P** and **Alt+P** cycle through favorites in the prompt.
+- **Shift+Tab** steps through the thinking levels of the model.
+
+## When Tau asks you something
+
+Tau asks before it loads a project's own instructions (see [project trust](project-trust.md)),
+and an extension can ask a question of its own. A question appears over the conversation.
+
+- It takes no keys until the keyboard has been still for a moment, and shows `one moment…`
+  until then. What you were typing when it appeared never answers it: the text goes on into
+  the prompt, and Enter, Esc and the other keys do nothing until the question takes keys.
+- Questions wait their turn: the next one appears when the one on screen is answered. A list
+  you open yourself goes in front, and the question comes back when you close the list.
+- **Esc** closes a question without an answer; whoever asked is told that nobody answered.
+  For the question about trusting a project that is the same as *Not now*: Tau starts
+  without the project's instructions and asks again next time.
+- **Enter** does nothing while no row matches what you typed.
+- A question whose asker has stopped waiting, for example an extension that gave it a time
+  limit, leaves the screen by itself.
+- A list that Tau opens by itself, the list of providers when no session could be opened,
+  waits for a still keyboard in the same way.
+
+## Leaving
+
+When you quit, the terminal is given back at once and the session is closed after that.
+Closing stops a run in flight and tells extensions. It waits at most five seconds for a run or
+an extension that does not stop; then Tau leaves and says so. If the session was saved, Tau
+prints the command that resumes it.
+
+Tau leaves the same way when the terminal is closed or the process is asked to end (the
+signals `SIGHUP` and `SIGTERM`, and `SIGINT` when another program sends it): the terminal is
+given back and the session is closed. The exit status is then 129, 143 or 130, as a shell
+reports a program that a signal ended. A terminal that is gone counts as `SIGHUP` also when
+no signal says so. A signal that comes while the session closes ends the wait for it.
+
+## When a part of Tau fails
+
+A failure in a part the rest can go on without (an extension, a background task) is shown as
+an error in the conversation, with the place it happened. It is not printed across the screen.
+The first three are shown. Later ones are printed when you leave, after the terminal is back
+to normal: up to 50 of them, and a count of the rest. So is a failure that ends the
+interface, so that you can read it.
+
+## The sidebar
+
+`/sidebar` shows or hides a panel with the session's name, the model, how full the context is,
+token and cost totals, queued messages, and status lines from extensions. It needs a terminal
+at least 96 columns wide. Set `sidebar_position = "left"` or `"right"` under `[tui]` in
+`config.toml` to start with it on that side. Use `"off"` to start hidden (or `sidebar = false`
+to start hidden while keeping your preferred side).
+
+Click **Tools**, **Skills**, **Prompt templates** or **Instruction files** in the sidebar.
+The keyboard alternatives are `/tools`, `/skills`, `/prompts` and `/context browse`. Enter
+reads a tool's description and argument schema or opens an instruction file. In the skills
+and prompts lists, Right previews the selected file and Enter inserts its command. These are
+read-only views of what the session already loaded. Edit the file in your editor, then run
+`/reload` to see the change in Tau.
+
+## Settings
+
+Under `[tui]` in `~/.tau/config.toml`:
+
+```toml
+[tui]
+theme = "dark"               # ansi (default), dark, light, high-contrast, or your own
+sidebar_position = "left"
+show_thinking = true
+turn_notification = "bell"   # or "desktop"; after runs longer than ten seconds
+
+[tui.keybindings]
+toggle_thinking = "f2"
+```
+
+See [keys](../reference/keybindings.md) for every action that can be rebound and
+[themes](themes.md) for writing a theme.
