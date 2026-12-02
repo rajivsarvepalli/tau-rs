@@ -1,0 +1,23 @@
+[package]
+name = "tau-ext-budget"
+description = "Tau extension: a spending limit for a session, said out loud when it is reached."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+# Only to script what a provider reports about a response; the extension itself reads the
+# statistics Tau has already worked out, not the usage of one request.
+tau-ai = { path = "../../crates/tau-ai" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

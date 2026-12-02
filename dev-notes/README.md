@@ -701,6 +701,43 @@ The two ways of completing a path behave identically on accept — space to go o
 a name containing one — because `@src/` and `@../src/` finishing in different places would be felt
 as a bug even though both are defensible in isolation.
 
+### 21. A limit that fires: the budget extension, and what a gate is for
+
+Tau already counted tokens and estimated cost. What it did not do was *act* on the number, which
+is the use of having one: "stop when this has cost two fifty, and tell me you did."
+
+The extension is three surfaces Tau already had — a command, `before_tool_call`, and
+`transform_context`-free conversation writing through `send_custom_message` — and one design
+decision worth keeping: **what is held back, and what is not.** `write`, `edit`, `bash` and
+`bg_start` stop. `read` and the search tools do not, because a model asked to describe what it has
+done frequently needs to look at it one more time, and a wrap-up that cannot read produces a
+summary of what the model remembers, which is the thing a person already has.
+
+A gate that blocks without saying what to do instead gets the same call again, from another tool if
+nothing else comes to mind. So the limit is announced *in the conversation*, where the model reads
+it on its next request — "say what is done, what is not, and what you would do next" — and the
+blocked call's reason repeats it in shorter form.
+
+Two things that looked like the same question and are not:
+
+- **A spent limit and an unmeasurable one.** A model with no price in the catalogue and no cost in
+  its own responses has `estimated_cost: None`, which is not zero. Treating it as zero makes a cost
+  limit that never fires and never explains itself, which is worse than no feature; so a cost limit
+  on an unpriceable model says so when you set it, and points at the token limit, which always
+  means something. `/budget 2m` is the local-model half of the feature and the reason there are two
+  units rather than one.
+- **"Is it passed" and "did it just get passed".** The first is the gate; the second is the
+  announcement, and it fires once. They were the same call in the first version, which meant the
+  limit blocked exactly one tool call — announced itself, shut, and then stood open for everything
+  after. `one_crossing_is_said_once_however_many_calls_it_holds_back` asks for three calls and
+  expects all three held back *and* one announcement, so the two cannot be merged back together
+  again without a test failing.
+
+`/budget` with no argument answers a question rather than refusing, because that is what typing
+`/budget` and hitting Enter means. A word that is neither a limit nor `off` is refused with the two
+spellings that are accepted — `$` for money, `k`/`m` for tokens — and nothing is changed by a
+refusal.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

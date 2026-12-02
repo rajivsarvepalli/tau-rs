@@ -80,4 +80,6 @@ which looks for plain text in the project and answers without a request to the m
 [checkpoints](../guides/extensions.md) example adds `/undo [--force] [count]` and
 `/checkpoints`, which put back what `write` and `edit` changed. The
 [plan-mode](../guides/extensions.md) example adds `/plan [on|off]`, which holds `write` and `edit`
-back while the model works out what it would do.
+back while the model works out what it would do. The
+[budget](../guides/extensions.md) example adds `/budget [$2.50 | 2m | off]`, which limits what a
+session may spend and holds the doing tools back when it is spent.

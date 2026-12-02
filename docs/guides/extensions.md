@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Fourteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Fifteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -51,6 +51,8 @@ are for:
   said in it, from inside the one you are in.
 - [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
   can see, and reads it back from the conversation so a resume does not lose it.
+- [budget](../../extensions/budget/src/lib.rs) holds the doing tools back once a session has spent
+  what you said it may.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -219,6 +221,13 @@ A gate holds tools back by name and argument. So a tool of yours that runs a com
 `bash` gate will not see: [permission-gate](../../extensions/permission-gate/src/lib.rs) guards
 the tool named `bash`, and [background](../../extensions/background/src/lib.rs) starts commands
 under `bg_start`. Guard both names, or do not guard commands.
+
+A gate can act on a number as well as on a pattern: [budget](../../extensions/budget/src/lib.rs)
+holds `write`, `edit`, `bash` and `bg_start` back once the session's own estimate has passed the
+limit you set, and says so in the conversation so the model finishes instead of trying the next
+tool. Reading is never held back, because a wrap-up often has to look something up to describe it.
+A tool gate that blocks without an alternative gets the same call again, from a different tool if
+nothing else comes to mind.
 
 Tau reads extension names once when the session opens. Of two with the same name, only
 the first is used. An extension whose name panics is skipped. `/resources` reports both problems.
