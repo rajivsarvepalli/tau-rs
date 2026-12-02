@@ -96,7 +96,7 @@ qwen3-coder = 64000
 | `max_retry_delay_seconds` | The longest wait between repeats. Default: 1. A `Retry-After` from the server is followed instead when there is one. |
 | `context_windows` | A table of model id to context window, in tokens. |
 | `model_metadata` | A table of model id to what Tau should know about the model. See [models](#models). |
-| `thinking_levels` | The thinking levels the provider's models have. |
+| `thinking_levels` | The thinking levels the provider's models have. A provider added with `tau login` gets them from the server's own model list; a table written here is what you declare. |
 | `thinking_models` | The models that have them. When absent, all do. |
 | `thinking_default` | The level a model starts with when it does not have the level you asked for (`default_thinking`, or `medium`). |
 | `thinking_parameter` | How the level is sent, for example `reasoning.effort`. |

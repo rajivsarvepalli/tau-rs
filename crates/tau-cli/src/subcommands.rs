@@ -13,7 +13,8 @@ use tau_coding::config::Config;
 use tau_coding::credentials::CredentialStore;
 use tau_coding::export::export_session_file_report;
 use tau_coding::paths::TauPaths;
-use tau_coding::provider_runtime::auth_status;
+use tau_coding::provider_probe::{self, ModelFacts};
+use tau_coding::provider_runtime::{AuthStatus, auth_status};
 use tau_coding::session_manager::{SessionInfo, SessionManager, format_time};
 use tau_coding::state::State;
 use tau_coding::stats::format_tokens;
@@ -157,13 +158,17 @@ pub(crate) async fn export(paths: &TauPaths, session: &str, format: Option<Strin
     Ok(ExitCode::SUCCESS)
 }
 
-fn models(paths: &TauPaths, provider: Option<String>, all: bool, as_json: bool) -> Result<ExitCode, String> {
+async fn models(paths: &TauPaths, provider: Option<String>, all: bool, as_json: bool, probe: bool) -> Result<ExitCode, String> {
     let (_, catalog) = load_catalog(paths)?;
     let credentials = CredentialStore::new(paths.credentials_file());
     if let Some(name) = &provider
         && catalog.provider(name).is_none()
     {
         return Err(format!("unknown provider: {name}. `tau providers` lists them"));
+    }
+    if probe {
+        let name = provider.as_deref().ok_or_else(|| "`--probe` needs the provider to ask: tau models --provider NAME --probe".to_owned())?;
+        return probe_models(paths, &catalog, &credentials, name, as_json).await;
     }
     let selected: Vec<&ProviderEntry> = catalog
         .providers
@@ -205,6 +210,63 @@ fn models(paths: &TauPaths, provider: Option<String>, all: bool, as_json: bool) 
     }
     print_table(&rows);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Ask one provider's own server what its models can do, and say what to write down. Nothing is
+/// written here: a table in `config.toml` belongs to the user, and a provider Tau owns is re-added
+/// with `tau login`, which saves the answer as it goes.
+async fn probe_models(paths: &TauPaths, catalog: &Catalog, credentials: &CredentialStore, provider: &str, as_json: bool) -> Result<ExitCode, String> {
+    let entry = catalog.provider(provider).ok_or_else(|| format!("unknown provider: {provider}. `tau providers` lists them"))?;
+    let key = match auth_status(entry, credentials) {
+        AuthStatus::SavedKey => credentials.api_key(entry.credential_key()),
+        AuthStatus::Environment(name) => std::env::var(name).ok().filter(|value| !value.trim().is_empty()),
+        _ => None,
+    };
+    let signal = tau_ai::CancellationToken::new();
+    let facts = provider_probe::probe_entry(entry, key.as_deref(), &signal).await.map_err(|error| error.to_string())?;
+    if facts.is_empty() {
+        say!("{} listed no model Tau could read.", entry.base_url);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if as_json {
+        let models: Vec<serde_json::Value> = facts
+            .iter()
+            .map(|model| {
+                json!({
+                    "id": model.id,
+                    "configured": entry.has_model(&model.id),
+                    "contextWindow": model.context_window,
+                    "supportsImages": model.images,
+                    "thinkingLevels": model.levels.iter().map(|level| level.as_str()).collect::<Vec<_>>(),
+                    "thinkingLevelWords": model.level_words,
+                    "defaultThinkingLevel": model.default_level.map(|level| level.as_str()),
+                })
+            })
+            .collect();
+        print_json(&json!({ "provider": provider, "models": models }));
+        return Ok(ExitCode::SUCCESS);
+    }
+    say!("{} answers for {} {}:", entry.display_name, facts.len(), if facts.len() == 1 { "model" } else { "models" });
+    for model in &facts {
+        let unlisted = if entry.has_model(&model.id) { "" } else { "   (not configured)" };
+        say!("  {model}{unlisted}");
+    }
+    let configured: Vec<ModelFacts> = facts.iter().filter(|model| entry.has_model(&model.id)).cloned().collect();
+    let chosen = if configured.is_empty() { facts.clone() } else { configured };
+    if chosen.iter().any(|model| !entry.thinking_levels(&model.id).is_empty()) {
+        say!("This provider already declares thinking levels, so Tau sends what is declared rather than what is above.");
+    } else if !entry.builtin && saved_provider(paths, provider) {
+        say!("Re-add it to save what the server says: tau login {provider} --url {}", entry.base_url);
+    } else {
+        say!("\nWhat the server offers, as lines for its table in {}:", paths.config_file().display());
+        say!("{}", provider_probe::config_snippet(&chosen));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Whether a provider comes from `providers.json`, the file Tau owns.
+fn saved_provider(paths: &TauPaths, name: &str) -> bool {
+    tau_coding::managed_providers::ManagedProviders::load(paths).into_iter().any(|saved| saved.name == name)
 }
 
 fn providers(paths: &TauPaths, as_json: bool) -> Result<ExitCode, String> {
@@ -487,7 +549,7 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
         Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,
-        Command::Models { provider, all, json } => models(paths, provider, all, json),
+        Command::Models { provider, all, probe, json } => models(paths, provider, all, json, probe).await,
         Command::Update { models, offline } => update(paths, models, offline).await,
         Command::Local { action, target, yes, offline } => local(paths, action, target, yes, offline).await,
         Command::Providers { json } => providers(paths, json),
