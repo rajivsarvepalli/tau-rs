@@ -238,7 +238,6 @@ fixed route settings.
   interface library to mouse positions in cells and to the system's resize signal. It is
   not needed here: this interface never asks the terminal for mouse positions in pixels or
   for resize reports in its input.
-- Tool calls of one answer grouped under one headline. Each call has its own row here.
 - Mouse selection of transcript text is handled by the terminal (hold its modifier).
   Sidebar resource links respond to a click.
 
