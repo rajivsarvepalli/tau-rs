@@ -221,9 +221,11 @@ fn arguments(text: &str) -> (Question, Vec<String>) {
 /// that is the half a commit would take.
 ///
 /// This is the one answer of this extension that contains file *contents*, and it goes to the
-/// person's screen and nowhere near a model. The cap is not politeness: a diff of a lock file or a
-/// generated bundle is megabytes, and a wall of it tells nobody anything. Git is asked for the whole
-/// thing, then cut, and what is missing is said.
+/// person's screen and nowhere near a model: the contents of an unfinished change can hold a key, a
+/// password someone was testing, or a file the person has not decided to show anybody. The cap is
+/// not politeness either. A diff of a lock file is megabytes, and a wall of it tells nobody
+/// anything, while its first hundred lines usually say which file went wrong. Git is asked for the
+/// whole thing, then the answer is cut, and what is missing is said.
 fn diff(cwd: &Path, paths: &[String]) -> String {
     let git = Git::default();
     // One `--` for the paths, and none when there are none: `git diff --` with nothing after it is
