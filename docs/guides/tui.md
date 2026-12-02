@@ -52,6 +52,14 @@ inside a Git repository, the branch that is checked out.
   built in the background, so typing never waits for it. Hidden files such as `.env.example`
   and `.github/` are in it; `.git`, `node_modules` and other folders that tools fill are not.
   Taking a suggestion puts the path into your prompt.
+- A reference that leaves the project is completed too: `@../sibling/`, `@~/notes/` and an
+  absolute `@/etc/hosts` each list the directory they name, and the path stays written the way
+  you typed it. The index stops at the project's edge on purpose — a huge folder is not walked
+  because someone opened Tau in the middle of it — so those three are answered by reading the one
+  directory, not by indexing the world.
+- After `!`, a word that can only be a path is completed: `!cat src/mai` offers `src/main.rs`,
+  and `!git ch` offers nothing, because a subcommand and a flag are not files and a list of files
+  in front of them is noise.
 
 ### Shell commands
 

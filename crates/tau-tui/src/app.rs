@@ -39,7 +39,7 @@ use tau_coding::trust::TrustChoice;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::bridge::{AppMessage, Bridge, Question};
-use crate::completion::{Candidate, Completion, FileIndex, command_candidates, file_reference, filter_commands};
+use crate::completion::{Candidate, Completion, FileIndex, command_candidates, file_reference, filter_commands, leaves_project, outside, shell_path};
 use crate::drop::{dropped_paths, shell_words};
 use crate::editor::Editor;
 use crate::keys::{Action, Keymap};
@@ -1379,6 +1379,23 @@ impl App {
     }
 
     /// Work out what could complete the text before the cursor.
+    /// The suggestions for a path being typed: the project's index for a path inside it, and the
+    /// directory named for one that leaves it.
+    ///
+    /// The index is what makes typing instant, and it stops at the project's edge on purpose — a
+    /// folder of a hundred thousand files is not walked because someone opened Tau in its middle.
+    /// So `@../sibling/` and `~/notes/` are not missing from the index; they were never in it, and
+    /// they are answered by reading the one directory the path names. Which is a filesystem call in
+    /// the keystroke path, kept to exactly one directory, and only for a path that could not be
+    /// answered another way.
+    fn files_for(&self, query: &str, files: &FileIndex) -> Vec<Candidate> {
+        if leaves_project(query) {
+            let root = self.session.as_ref().map(CodingSession::cwd).unwrap_or(&self.options.cwd);
+            return outside(root, query, tau_coding::paths::user_home().as_deref());
+        }
+        files.search(query)
+    }
+
     pub(crate) fn refresh_completion(&mut self) {
         if self.editor.has_selection() {
             self.completion = None;
@@ -1391,8 +1408,11 @@ impl App {
             Some((0, filter_commands(&self.commands, &before[1..])))
         } else {
             match (file_reference(&before), &self.files) {
-                (Some((start, query)), Some(files)) => Some((start, files.search(query))),
-                _ => None,
+                (Some((start, query)), Some(files)) => Some((start, self.files_for(query, files))),
+                _ => match (first_line.then(|| shell_path(&before)).flatten(), &self.files) {
+                    (Some((start, word)), Some(files)) => Some((start, self.files_for(word, files))),
+                    _ => None,
+                },
             }
         };
         // Other text, other suggestions: the highlight starts on the best one again. For the

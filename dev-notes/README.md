@@ -661,6 +661,46 @@ is what a model meets (`items: must have at most 12` is the message that came ba
 is a good message); the code is what a caller meets that assembled arguments some other way — an RPC
 client, a future `tau` that replays them. The two are not allowed to disagree, and the test says so.
 
+### 20. The `@` that leaves the project, and the `!` that takes a file
+
+Two lines on the missing list said the same thing about completion: a reference could not go
+outside the project, and a shell command could not name a file. Both were true, and both were
+true *because of a decision that was right*: the index that answers `@` walks the project in the
+background and stops at its edge. A folder with a hundred thousand files in it must not be walked
+because someone opened Tau in the middle of one. The mistake was treating "not in the index" as
+"not completable".
+
+So there are now two ways to answer a path, and they are honest about being different. Inside the
+project: the index, fuzzy, instant. Outside it — `../`, an absolute path, `~/` — one `read_dir` of
+the directory the path names, prefix-filtered, directories first. A keystroke pays for one
+directory, never a tree walk, and a reference cannot turn into a search of someone's home. The
+suggestion is written back as it was typed (`../sibling/`, not `/Users/you/work/sibling/`), because
+someone who chose to write it relatively is going to keep reading it that way.
+
+After `!` the rule is narrower on purpose. A word there is an argument to some program, and most
+arguments are not paths: `!git ch` is a subcommand, `!ls -l` is a flag. A list of files at that
+moment is not a helpful guess, it is noise in front of something being typed. So the list opens for
+a word that could not be anything else — one with a slash in it, or starting at `.`, `~` or `/` —
+and a quoted word is left alone entirely, because `"my report` may be half a file name or the start
+of a sentence handed to another program.
+
+Two things the tests were worth, both on the first run:
+
+- The first version resolved every reference that did not start `~` as an absolute path, so
+  `@../si` listed the parent of wherever the test process happened to be, not the project's. The
+  test asked for the project's sibling and got nothing, which is the right way to find that out.
+  A path with no leading `/` is now taken from the project, and `written_path` has one branch per
+  spelling rather than a fallback that guesses.
+- The tests were written against `replacement` before they were written against `label`, and the
+  two differ on purpose: the label is what the list shows, the replacement is what lands in the
+  prompt, with the trailing space and the quotes a path with a space needs. Making the outside
+  listings behave like the index's on accept is what surfaced that — three expectations had to be
+  re-read, and the tests say something sharper for it.
+
+The two ways of completing a path behave identically on accept — space to go on with, quotes around
+a name containing one — because `@src/` and `@../src/` finishing in different places would be felt
+as a bug even though both are defensible in isolation.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

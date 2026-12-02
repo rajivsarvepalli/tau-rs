@@ -100,6 +100,92 @@ pub fn filter_commands(all: &[(Candidate, Vec<String>)], typed: &str) -> Vec<Can
     matches.into_iter().cloned().collect()
 }
 
+/// Whether a reference could be answered from the project's index at all.
+///
+/// The index holds the project's files. It is built once, in the background, and it stops at the
+/// project's edge on purpose — a folder of a hundred thousand files must not be walked because
+/// someone opened Tau in its middle. A reference that walks out (`../sibling/src/`), or that names
+/// an absolute path or the home directory, is therefore not missing from the index: it was never
+/// in it. Those are answered by reading the one directory the reference names.
+pub fn leaves_project(query: &str) -> bool {
+    query.starts_with("..") || query.starts_with('/') || query.starts_with('~')
+}
+
+/// What is in the directory a leaving reference names, as suggestions.
+///
+/// `root` is the project and `home` the person's home directory, for a reference that starts `~`.
+/// One `read_dir` is done, of the directory the reference is part-way through — this is in the
+/// keystroke path, and it stays about as cheap as typing one more character. Nothing is walked
+/// deeper and no link is followed, so a reference cannot turn into a search of someone's home.
+///
+/// Suggestions are written back the way the reference was being written: `@../sib` completes to
+/// `../sibling/`, not to an absolute path. A person who typed it relatively wants to keep reading it
+/// relatively, and the prompt stays short.
+///
+/// Everything in the directory is offered, including the names the index holds back (`.git`,
+/// `node_modules`). Those are hidden from an index because a fuzzy search of a whole project is
+/// buried in them; here the question is "what is in this directory", and answering it with a
+/// secret about the directory is how you end up unable to complete the one thing you wanted.
+pub fn outside(root: &Path, query: &str, home: Option<&Path>) -> Vec<Candidate> {
+    if !leaves_project(query) {
+        return Vec::new();
+    }
+    // The reference splits where the person has typed to: everything up to and including the last
+    // slash is the directory to read, the rest is what the names in it have to start with. `..` and
+    // `~` with nothing after them mean the directory they name, not a name being typed in the
+    // project, so they are read as if a slash had been typed.
+    let query = match query {
+        ".." | "~" => format!("{query}/"),
+        _ => query.to_owned(),
+    };
+    let split = query.rfind('/').map_or(0, |at| at + 1);
+    let (directory, typed) = query.split_at(split);
+    let Some(base) = written_path(root, directory, home) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(base) else { return Vec::new() };
+    let wanted = typed.to_lowercase();
+    let mut names: Vec<(bool, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if !name.to_lowercase().starts_with(&wanted) {
+            continue;
+        }
+        let is_dir = entry.path().is_dir();
+        names.push((!is_dir, format!("{directory}{name}{}", if is_dir { "/" } else { "" })));
+    }
+    // Directories first, then files, each alphabetically: what a person is reaching for is usually
+    // a directory to go into, and the order must not depend on the disk's.
+    names.sort();
+    names
+        .into_iter()
+        .take(MAX_RESULTS)
+        // Taken the way the index takes a suggestion: a space to go on with, and quotes around a
+        // name that has one. The two ways of completing a path must not behave differently, or
+        // `@src/` and `@../src/` end a line in different places.
+        .map(|(_, written)| {
+            let replacement = if written.contains(' ') { format!("\"{written}\" ") } else { format!("{written} ") };
+            Candidate { label: written, detail: String::new(), replacement }
+        })
+        .collect()
+}
+
+/// Where a written directory is, with `~` meaning the home directory and anything relative taken
+/// from the project. The text always ends in a slash, or is empty for the project itself.
+fn written_path(root: &Path, written: &str, home: Option<&Path>) -> Option<PathBuf> {
+    if written.is_empty() {
+        return Some(root.to_path_buf());
+    }
+    if let Some(rest) = written.strip_prefix("~/") {
+        return Some(home?.join(rest));
+    }
+    // An absolute reference is itself; anything else (`../`, and the `../../` that follows it) is
+    // taken from the project. Read the two apart and `@../si` would list the Tau source tree's
+    // parent instead of the project's, which is what the test below caught.
+    if written.starts_with('/') {
+        return Some(PathBuf::from(written));
+    }
+    Some(root.join(written))
+}
+
 /// The `@` reference being typed at the end of `before_cursor`: its start column and the text
 /// after the `@`.
 pub fn file_reference(before_cursor: &str) -> Option<(usize, &str)> {
@@ -107,6 +193,35 @@ pub fn file_reference(before_cursor: &str) -> Option<(usize, &str)> {
     let query = &before_cursor[at + 1..];
     let starts_a_word = before_cursor[..at].chars().next_back().is_none_or(char::is_whitespace);
     (starts_a_word && !query.contains(char::is_whitespace)).then(|| (before_cursor[..at].chars().count(), query))
+}
+
+/// The path being typed as an argument of a shell command — `!cat src/ma` — with the column its
+/// word starts at and the word itself.
+///
+/// Only a word that could not be anything else is completed. After `!` a word is an argument to
+/// some program, and most arguments are not paths: `!git ch` is a subcommand, `!ls -l` is a flag,
+/// and a list of files offered at that moment is noise in front of someone typing something else.
+/// A word with a slash in it, or one that starts at `.`, `~` or `/`, is a path in every shell, so
+/// those are the words that get a list.
+///
+/// A quoted word is left alone. `"my report` may be half of a file name or the start of a sentence
+/// passed to another program, and there is no way to tell from the text — which is the test for
+/// offering anything at all.
+pub fn shell_path(before_cursor: &str) -> Option<(usize, &str)> {
+    // A shell command is one line. With a newline in the way, what is being typed is prose with a
+    // `!` somewhere above it.
+    if before_cursor.contains('\n') || !before_cursor.starts_with('!') {
+        return None;
+    }
+    let (start, word) = before_cursor
+        .char_indices()
+        .rev()
+        // Walk back to the space that starts this word.
+        .find(|(_, ch)| ch.is_whitespace())
+        .map(|(at, _)| (at + 1, &before_cursor[at + 1..]))
+        .unwrap_or((0, before_cursor));
+    let looks_like_a_path = word.contains('/') || word.starts_with('.') || word.starts_with('~') || word.starts_with('/');
+    (!word.is_empty() && looks_like_a_path && !word.contains(['\'', '"'])).then_some((start, word))
 }
 
 /// The files and directories of a project, relative to its root. Directories end with `/`.
@@ -219,6 +334,69 @@ fn score(path: &str, query: &str) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    /// A project with a sibling beside it, which is what a `../` reference is for.
+    fn pair() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let sibling = root.path().join("sibling");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::create_dir_all(sibling.join("nested")).unwrap();
+        std::fs::write(sibling.join("shared.rs"), "").unwrap();
+        std::fs::write(project.join("main.rs"), "").unwrap();
+        (root, project, sibling)
+    }
+
+    #[test]
+    fn a_reference_outside_the_project_lists_the_directory_it_names() {
+        let (_root, project, sibling) = pair();
+        let names = |query: &str| outside(&project, query, None).into_iter().map(|candidate| candidate.label).collect::<Vec<_>>();
+
+        assert_eq!(names("../si"), ["../sibling/"], "a directory the index cannot know, offered as it was typed");
+        assert_eq!(names(".."), ["../project/", "../sibling/"], "`..` alone means the parent's contents");
+        assert_eq!(names("../sibling/"), ["../sibling/nested/", "../sibling/shared.rs"], "directories first, then files");
+        assert_eq!(names("../sibling/sh"), ["../sibling/shared.rs"]);
+        assert!(names("../nowhere").is_empty(), "a directory that is not there offers nothing");
+        assert!(names("src").is_empty(), "a path inside the project is the index's job, not this one");
+
+        // What goes into the prompt, as it does for the index: a space to go on with, quotes when
+        // the name needs them.
+        let taken = |query: &str| outside(&project, query, None).into_iter().map(|candidate| candidate.replacement).collect::<Vec<_>>();
+        assert_eq!(taken("../sibling/sh"), ["../sibling/shared.rs "]);
+        std::fs::write(sibling.join("a report.md"), "").unwrap();
+        assert_eq!(taken("../sibling/a "), ["\"../sibling/a report.md\" "], "a name with a space is quoted, as a dropped file's is");
+    }
+
+    #[test]
+    fn a_home_reference_is_answered_only_when_there_is_a_home() {
+        let (_root, project, _sibling) = pair();
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        std::fs::write(home.join("notes.md"), "").unwrap();
+        assert_eq!(outside(&project, "~/no", Some(home)).into_iter().map(|c| c.label).collect::<Vec<_>>(), ["~/notes.md"]);
+        assert!(outside(&project, "~/no", None).is_empty(), "no home directory means nothing to read");
+    }
+
+    #[test]
+    fn only_a_word_that_could_be_a_path_is_completed_in_a_shell_command() {
+        assert_eq!(shell_path("!cat src/ma"), Some((5, "src/ma")), "the column is where the word starts, past the space");
+        assert_eq!(shell_path("!ls -l ./todo"), Some((7, "./todo")));
+        assert_eq!(shell_path("!git ch"), None, "a subcommand is not a file");
+        assert_eq!(shell_path("!ls -l"), None, "a flag is not a file");
+        assert_eq!(shell_path("!cat \'my rep"), None, "a quoted word may be anything");
+        assert_eq!(shell_path("look at src/ma"), None, "not a shell line");
+        assert_eq!(shell_path("!cat src/ma\nand then sr"), None, "a second line is prose");
+        assert_eq!(shell_path("!"), None, "nothing typed yet");
+    }
+
+    #[test]
+    fn leaving_the_project_is_something_a_query_can_say() {
+        assert!(leaves_project("../a"));
+        assert!(leaves_project("/etc/hosts"));
+        assert!(leaves_project("~/notes"));
+        assert!(!leaves_project("src/ma"));
+        assert!(!leaves_project("."), "a single dot is the project itself, which the index knows");
+    }
+
     use super::*;
 
     fn labels(candidates: &[Candidate]) -> Vec<&str> {
