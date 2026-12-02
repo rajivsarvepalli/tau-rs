@@ -61,6 +61,7 @@ choose from need the interface.
 | `/theme [name]` | Switch theme, directly or from a list. |
 | `/sidebar` | Show or hide the sidebar. |
 | `/copy` | Copy the last answer to the clipboard, in terminals that let programs set it. |
+| `/edit <template> [arguments]` | Expand a [prompt template](../guides/skills-and-prompts.md) and put it in the input to change before you send it. Print mode prints it instead. |
 
 ## Shell commands
 

@@ -18,6 +18,9 @@ pub struct PromptTemplate {
     /// The body, without front matter.
     pub content: String,
     pub description: Option<String>,
+    /// Whether the expanded text is meant to be edited before it is sent. From `edit: true` in
+    /// the file's front matter; see [`wants_editing`].
+    pub edit: bool,
 }
 
 fn load_directory(directory: &Path, reserved: &[&str], diagnostics: &mut Vec<ResourceDiagnostic>) -> Vec<PromptTemplate> {
@@ -41,7 +44,7 @@ fn load_directory(directory: &Path, reserved: &[&str], diagnostics: &mut Vec<Res
             Ok(raw) => {
                 let (metadata, content) = parse_markdown_resource(&raw);
                 let description = metadata.get("description").filter(|value| !value.is_empty()).cloned().or_else(|| derive_description(&content));
-                templates.push(PromptTemplate { name, path, content, description });
+                templates.push(PromptTemplate { name, path, content, description, edit: wants_editing(&metadata) });
             }
             Err(error) => {
                 diagnostics.push(ResourceDiagnostic::new("prompt", Severity::Error, format!("could not read prompt template: {error}")).named(name).at(path))
@@ -70,6 +73,46 @@ pub fn load_prompt_templates(paths: &ResourcePaths, reserved: &[&str]) -> (Vec<P
         }
     }
     (by_name.into_values().collect(), diagnostics)
+}
+
+/// Whether a template's front matter asks for its expansion to be edited first.
+///
+/// `true`, `yes` and `1` all mean it, because this is a hand-written file and the three spellings
+/// are what people reach for in turn. Anything else, including a value with a typo in it, means it
+/// does not -- and a template that sends what it rendered, when its author wrote something intending
+/// otherwise, is the failure a warning is worth: the text goes to the model unedited.
+fn wants_editing(metadata: &std::collections::HashMap<String, String>) -> bool {
+    let Some(value) = metadata.get("edit").map(|value| value.trim().to_ascii_lowercase()) else { return false };
+    matches!(value.as_str(), "true" | "yes" | "1")
+}
+
+/// What a line of input names, when it names a template: which one, and its arguments as written.
+///
+/// `expand_prompt_template` goes through here, so "is this a template?" and "what does it render
+/// to?" cannot disagree about the answer -- which is the pair of questions a frontend has to ask
+/// separately when it decides whether to send the text or hand it back for editing.
+#[derive(Debug)]
+pub struct Invocation<'a> {
+    pub template: &'a PromptTemplate,
+    /// The rest of the line, unsplit and unquoted, as the person typed it.
+    pub arguments: &'a str,
+}
+
+pub fn parse_invocation<'a>(text: &'a str, templates: &'a [PromptTemplate]) -> Option<Invocation<'a>> {
+    let text = text.trim();
+    let rest = text.strip_prefix('/')?;
+    if rest.starts_with('/') || rest.starts_with("skill:") {
+        return None;
+    }
+    let (name, arguments) = match rest.split_once(char::is_whitespace) {
+        Some((name, arguments)) => (name, arguments.trim()),
+        None => (rest, ""),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let template = templates.iter().find(|template| template.name.eq_ignore_ascii_case(name))?;
+    Some(Invocation { template, arguments })
 }
 
 /// Split invocation arguments on whitespace; single or double quotes keep spaces together.
@@ -181,19 +224,7 @@ pub fn substitute_arguments(content: &str, arguments: &[String]) -> (String, boo
 /// Expand `/name [arguments]` with a loaded template. Returns `None` when `text` does not name
 /// a template, so the caller can treat it as an ordinary prompt.
 pub fn expand_prompt_template(text: &str, templates: &[PromptTemplate]) -> Option<String> {
-    let text = text.trim();
-    let rest = text.strip_prefix('/')?;
-    if rest.starts_with('/') || rest.starts_with("skill:") {
-        return None;
-    }
-    let (name, raw_arguments) = match rest.split_once(char::is_whitespace) {
-        Some((name, arguments)) => (name, arguments.trim()),
-        None => (rest, ""),
-    };
-    if name.is_empty() {
-        return None;
-    }
-    let template = templates.iter().find(|template| template.name.eq_ignore_ascii_case(name))?;
+    let Invocation { template, arguments: raw_arguments } = parse_invocation(text, templates)?;
     let arguments = parse_arguments(raw_arguments);
     let (rendered, used) = substitute_arguments(&template.content, &arguments);
     if !arguments.is_empty() && !used {
@@ -208,11 +239,62 @@ mod tests {
     use crate::paths::TauPaths;
 
     fn template(name: &str, content: &str) -> PromptTemplate {
-        PromptTemplate { name: name.into(), path: PathBuf::from(format!("/p/{name}.md")), content: content.into(), description: None }
+        PromptTemplate { name: name.into(), path: PathBuf::from(format!("/p/{name}.md")), content: content.into(), description: None, edit: false }
     }
 
     fn arguments(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_template_can_ask_to_be_edited_before_it_goes() {
+        // `edit: true` is the front matter's whole job here, and the three spellings are what
+        // people type when they mean yes. A value that is none of them -- including a typo --
+        // means no, and the tests below say why "no" is the safe reading of a mistake: the text
+        // goes to the model as written, which is what a template with no flag does.
+        // Front matter here is `key: value`, which is what every other resource file uses; the
+        // first draft of this test wrote TOML and failed, which is the mistake a reader of the
+        // docs would also make -- so the guide says it in this form too.
+        let read = |front: &str| {
+            let (metadata, _) = parse_markdown_resource(&format!("---\n{front}\n---\nbody\n"));
+            wants_editing(&metadata)
+        };
+        assert!(read("edit: true"));
+        assert!(read("edit: \"true\""));
+        assert!(read("edit: yes"));
+        assert!(read("edit: 1"));
+        assert!(read("edit: TRUE"), "a value read case-sensitively would reject the obvious typing");
+        assert!(!read("description: nothing about editing"), "a template with no `edit` was read as wanting it");
+        assert!(!read("edit: flase"));
+        assert!(!read("edit: false"));
+        assert!(!read("edit:"), "an empty value was read as yes");
+    }
+
+    #[test]
+    fn a_body_is_still_returned_verbatim_when_it_is_marked_for_editing() {
+        // The flag changes who sends the text, not what the text is: expansion must not fork.
+        let mut template = template("commit", "Summarize what changed in $1.");
+        template.edit = true;
+        assert_eq!(expand_prompt_template("/commit src/x.rs", &[template]).as_deref(), Some("Summarize what changed in src/x.rs."));
+    }
+
+    #[test]
+    fn the_shared_parse_and_the_expander_agree_about_what_names_a_template() {
+        let templates = [template("review", "Review $1.")];
+        // Both the bare name, the name with arguments, and the two shapes that are not templates
+        // at all -- a doubled slash and a skill -- answer the same way to both questions.
+        for (line, names) in [
+            ("/review x", true),
+            ("/review", true),
+            ("/REVIEW x", true),
+            ("/unknown x", false),
+            ("//review x", false),
+            ("/skill:release notes", false),
+            ("plain words", false),
+        ] {
+            assert_eq!(parse_invocation(line, &templates).is_some(), names, "parse_invocation: {line}");
+            assert_eq!(expand_prompt_template(line, &templates).is_some(), names, "expand_prompt_template: {line}");
+        }
     }
 
     #[test]

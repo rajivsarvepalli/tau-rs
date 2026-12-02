@@ -977,6 +977,13 @@ impl App {
                     let keys = self.keymap.describe();
                     self.note(NoticeLevel::Info, keys);
                 }
+                FrontendAction::Compose(text) => {
+                    // The text goes where the person was typing, and stays there. The point of the
+                    // command is that the template is a beginning, not a message: what they meant
+                    // comes after the edit.
+                    self.editor.set_text(&text);
+                    self.note(NoticeLevel::Info, "Ready to edit. Enter sends it.");
+                }
                 FrontendAction::Copy(text) => {
                     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
                     self.terminal_output.push(format!("\x1b]52;c;{encoded}\x07"));
@@ -1142,6 +1149,15 @@ impl App {
 
     fn send(&mut self, text: String, follow_up: bool) {
         self.scroll = 0;
+        // A template whose file says `edit: true` is a starting point, not a thing to send: its
+        // expansion replaces what was typed and waits. `/edit` does the same for a template that
+        // does not say it, which is the pair -- one by file, one by case.
+        if let Some(session) = &self.session
+            && let Some(expanded) = session.template_to_edit(&text)
+        {
+            self.editor.set_text(&expanded);
+            return self.note(NoticeLevel::Info, "Edited from the template. Enter sends it.");
+        }
         let command = parse_command(&text);
         if command.as_ref().is_some_and(|parsed| parsed.name == "resume" && parsed.args.is_empty()) {
             return self.open_sessions();

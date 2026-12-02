@@ -322,6 +322,27 @@ impl CodingSession {
                     None => message("There is no answer to copy yet."),
                 }
             }
+            "edit" => {
+                // `/edit review src/x.rs` is the template `/review src/x.rs`, rendered into the
+                // input instead of sent. The whole line is handed to the same parser `/review` itself
+                // goes through, so quoting and `$1` substitution cannot mean one thing here and
+                // another thing there -- one expansion rule, not one per entry point.
+                let line = args.trim();
+                if line.is_empty() {
+                    return Ok(message("Which template? /edit <name> [arguments]. /prompts lists the ones you have."));
+                }
+                let named = format!("/{line}");
+                let templates = self.prompt_templates();
+                match crate::prompt_templates::expand_prompt_template(&named, &templates) {
+                    // Nothing was named by that line. Saying which word was not recognised is the
+                    // only part of the answer a person can act on.
+                    None => {
+                        let first = line.split_whitespace().next().unwrap_or(line);
+                        message(format!("There is no prompt template named \"{first}\". /prompts lists them."))
+                    }
+                    Some(expanded) => CommandOutcome::Frontend(FrontendAction::Compose(expanded)),
+                }
+            }
             "trust" => message(self.trust_command(args).await?),
             "login" if args.is_empty() => open(Picker::Login),
             "login" => {

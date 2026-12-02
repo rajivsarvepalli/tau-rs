@@ -87,6 +87,11 @@ fn options(root: &std::path::Path, provider: &FakeProvider) -> SessionOptions {
     options
 }
 
+/// What the model was asked, as the text of each last message.
+fn said(provider: &FakeProvider) -> Vec<String> {
+    provider.requests().into_iter().map(|request| request.messages.last().map(|message| message.text()).unwrap_or_default()).collect()
+}
+
 impl Harness {
     /// An interface that has just been told to open its session: the session is not there yet.
     fn new(turns: Vec<FakeTurn>, prompt: Option<&str>, change: impl FnOnce(&mut SessionOptions, &std::path::Path)) -> Self {
@@ -1375,4 +1380,52 @@ async fn the_tab_title_carries_a_moving_mark_while_a_run_is_in_flight_and_stops_
     assert_eq!(ui.title(), "tau · project", "the mark outlived the run");
     ui.frames(30);
     assert_eq!(ui.title(), "tau · project", "an idle interface is not animating: {}", ui.title());
+}
+
+#[tokio::test]
+async fn a_template_marked_for_editing_lands_in_the_input_instead_of_going_to_the_model() {
+    // The screen half of `edit: true`: the session says what the expansion is, and the interface
+    // has to leave it where the person can change it -- not send it, and not show it as an answer.
+    let mut harness = Harness::start(vec![FakeTurn::text("the model never saw it")], |options, _cwd| {
+        let directory = options.paths.home.join("prompts");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("commit.md"), "---\nedit: true\n---\nSummarize what changed in $1.\n").unwrap();
+    })
+    .await;
+
+    harness.enter("/commit src/x.rs").await;
+
+    // The composer carries the rendered text, waiting.
+    harness.assert_shows("Summarize what changed in src/x.rs");
+    // Nothing was sent: no user message in the transcript, and no turn taken from the model.
+    assert!(harness.provider.requests().is_empty(), "the template was sent to the model as well as composed");
+    assert!(!harness.shows("the model never saw it"));
+    // And the note says what to do next, because the text is sitting in a box that normally sends.
+    harness.assert_shows("Edited from the template");
+
+    // Editing it and pressing Enter sends the edited text.
+    harness.enter(" and the tests").await;
+    harness.settle().await;
+    let sent = said(&harness.provider);
+    assert!(sent.iter().any(|prompt| prompt.contains("Summarize what changed in src/x.rs") && prompt.contains("and the tests")), "{sent:?}");
+}
+
+#[tokio::test]
+async fn the_edit_command_composes_a_template_that_does_not_ask_for_it() {
+    let mut harness = Harness::start(vec![FakeTurn::text("unused")], |options, _cwd| {
+        let directory = options.paths.home.join("prompts");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("review.md"), "---\ndescription: Review a change\n---\nReview $1 for correctness.\n").unwrap();
+    })
+    .await;
+
+    harness.enter("/edit review src/parser.rs").await;
+    harness.assert_shows("Review src/parser.rs for correctness");
+    assert!(harness.provider.requests().is_empty());
+
+    // The same template typed bare, with no flag in its file, still goes straight to the model.
+    harness.enter("/review src/parser.rs").await;
+    harness.settle().await;
+    let sent = said(&harness.provider);
+    assert!(sent.iter().any(|prompt| prompt.contains("Review src/parser.rs for correctness")), "{sent:?}");
 }

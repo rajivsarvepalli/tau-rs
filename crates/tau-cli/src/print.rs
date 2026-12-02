@@ -21,7 +21,10 @@ fn needs_interface(action: &FrontendAction) -> String {
         FrontendAction::Open(_) => "This command opens a list to choose from",
         FrontendAction::Login { .. } => "Logging in is done with `tau login`",
         FrontendAction::SetTheme(_) | FrontendAction::ToggleSidebar | FrontendAction::ShowHotkeys => "This command changes the interactive interface",
-        FrontendAction::Copy(text) => return text.clone(),
+        // Nothing here can hold a half-written message, but the text is the useful part of the
+        // command, so it is printed like `/copy` prints its text: print mode gives it to you and
+        // your editor takes it from there.
+        FrontendAction::Copy(text) | FrontendAction::Compose(text) => return text.clone(),
         FrontendAction::SwitchSession(session) => return format!("Started session {}.", session.session_id()),
     };
     format!("{what}, which print mode does not have. Run `tau` without -p to use it.")

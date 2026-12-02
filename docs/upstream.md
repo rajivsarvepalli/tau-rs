@@ -144,7 +144,7 @@ two problems, and the other two could not be shown from its code:
   pins in `.tau/pins` or with `/pin`. The Python version has no equivalent, and it is not on by
   default here either.
 
-- **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/context`, `/resources`, `/help`
+- **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/edit`, `/context`, `/resources`, `/help`
   (also `/?`), and `/status` as another name for `/session`.
 - **Export to Markdown**, next to HTML and JSONL.
 - **RPC**: running any slash command (`run_command`), stopping a shell command
@@ -239,8 +239,6 @@ fixed route settings.
   not needed here: this interface never asks the terminal for mouse positions in pixels or
   for resize reports in its input.
 - Tool calls of one answer grouped under one headline. Each call has its own row here.
-- In-place editing of prompt templates. The sidebar and lists show loaded content; edit the
-  named file in your own editor and use `/reload`.
 - Mouse selection of transcript text is handled by the terminal (hold its modifier).
   Sidebar resource links respond to a click.
 
