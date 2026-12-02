@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Seventeen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Eighteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -57,6 +57,8 @@ are for:
   what you said it may.
 - [git-context](../../extensions/git-context/src/lib.rs) tells the model which repository it is
   in, and only what can be known about it.
+- [seen-before-write](../../extensions/seen-before-write/src/lib.rs) will not let a `write` cover
+  a file nobody has been shown.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -199,6 +201,15 @@ fn before_tool_call<'a>(&'a self, call: &'a ToolCall, _context: &'a ExtensionCon
     })
 }
 ```
+
+A gate can read the conversation as well as the call. The
+[seen-before-write](../../extensions/seen-before-write/src/lib.rs) example holds back a `write`
+whose file has not been shown, and answers that by walking `context.session.messages()` for the
+readings of that file, newest first, and comparing the moment of the newest one with the moment the
+file was last written. It keeps nothing of its own, which is what makes a resumed session know what
+it was shown before it was saved, and what makes a reading on a branch nobody is on stop counting:
+the question is asked of the conversation each time, so the conversation is the only thing that has
+to be right.
 
 Ordinary hooks are called in the order the extensions were installed. If one panics, Tau reports
 it, and what the hook was handling does not pass, because a hook that can change something
