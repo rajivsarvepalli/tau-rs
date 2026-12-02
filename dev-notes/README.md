@@ -624,6 +624,43 @@ reading like the thing it names. `id_width` now lives in `session_manager`, is s
 listing, the picker and this extension, and says the rule in its name: the shortest prefix that
 tells them apart, at least eight, and never cutting an id that is already short.
 
+### 19. A checklist the person can see: `tasks`, and reading back what an extension stored
+
+The model can hold four steps in its head. The person cannot, and "how far have you got" had no
+answer until the model happened to say. So the steps go somewhere both can read: the session.
+
+The extension is ordinary — one tool, one command, a status line — but it needed something Tau did
+not have: **a way to read back what an extension stored.** `append_custom_entry` was there and the
+matching read was not, so an extension could remember things only in a field of its own, which dies
+with the process. That is not worth storing, so nothing did.
+
+The read is where the interesting part is. The obvious implementation — take the last entry of your
+type in the file — is wrong, and wrong in a way that only shows up in a session someone has used for
+a while: a session keeps the branches that were left behind, so a checklist saved in a conversation
+the person walked away from is still in the file, later than... no, *earlier than or later than* the
+current one, and file order cannot tell you which. Walking the parent chain from the leaf can, so
+there is now `Session::line()` — the entries of the conversation as it now stands — and
+`custom_entries(type)` on the extension's view of a session, which uses it. `entries()` stays what
+it always was: everything in the file, all branches, because some things genuinely want the history.
+
+`custom_entries` walks the chain without copying the entries it passes, because it is called before
+every model request by anything that uses it for a reminder, and a session can hold ten thousand
+entries. The test for the abandoned branch is the one that keeps this honest: it writes a list,
+takes a second line of conversation, goes back, and expects the *first* list. It is also the only
+test that says out loud what `line()` is for.
+
+The stored form ignores a field it does not know, and the arguments the model sends refuses one.
+That is the same choice twice, in the two directions: a list written by a newer Tau should still be
+a list when this one reads it back — the alternative, found by putting `deny_unknown_fields` on the
+stored type and running the test, is the checklist disappearing in silence on resume, with nothing on
+screen to say why — while a model that invents a field is telling you it misunderstood something, and
+the schema is where to correct it.
+
+The tool's limits are in its schema and again in its code, which looks like duplication. The schema
+is what a model meets (`items: must have at most 12` is the message that came back in a test, and it
+is a good message); the code is what a caller meets that assembled arguments some other way — an RPC
+client, a future `tau` that replays them. The two are not allowed to disagree, and the test says so.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.

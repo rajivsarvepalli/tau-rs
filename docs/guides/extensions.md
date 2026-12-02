@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Thirteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+Fourteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
 status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
 and a gate that holds back shell commands that are hard to undo. The rest are named for what they
 are for:
@@ -49,6 +49,8 @@ are for:
   are held back and a command is announced before it runs.
 - [recall](../../extensions/recall/src/lib.rs) finds an earlier session of any project by what was
   said in it, from inside the one you are in.
+- [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
+  can see, and reads it back from the conversation so a resume does not lose it.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
   and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
@@ -239,8 +241,19 @@ conversation, model, and statistics, and lets extensions send messages or reques
 | `context.session.session_id()` | Which session this is. An extension that keeps files of its own files them under it, so two sessions in one directory do not share them. |
 | `context.session.send_custom_message(...)` | Add a message of your own type to the conversation. |
 | `context.session.append_custom_entry(type, data)` | Store data in the session file. The model never sees it. |
+| `context.session.custom_entries(type)` | Read back what you stored, oldest first, from the conversation as it now stands. The last one is the current one. |
+| `context.session.line()` | Every entry of the conversation as it now stands, oldest first, including the ones that are not messages. |
 | `context.session.subscribe()` | Listen for run events. Starting or waiting on the subscription returns `Closed` when closing starts. |
 | `context.session.request_close()` | Stop admitting work and start shutdown without waiting. |
+
+Data an extension stores is part of the session, so it survives `/reload`, a restart, and
+coming back to the session next week — which is the only reason to store it rather than keep it
+in a field of your own. Reading it back has the same rule as the conversation: only the line the
+person is on counts. `append_custom_entry` writes an entry, and an entry on a branch that was
+abandoned stays in the file, so a value saved before someone went back and tried another way is
+history, not state. `custom_entries(type)` returns the values of your type on the current line,
+oldest first, and leaves the rest alone. The [tasks](../../extensions/tasks/src/lib.rs) example
+keeps a checklist this way.
 
 A question waits until it is answered. To give it a time limit, put one around the call,
 for example `tokio::time::timeout(limit, ui.select(title, &options))`: when you stop waiting,

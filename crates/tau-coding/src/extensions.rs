@@ -438,6 +438,9 @@ pub mod prelude {
 
     pub use serde_json::{Value, json};
     pub use tau_agent::message::CustomMessage;
+    // An extension that reads what it stored in the session meets entries, so the prelude carries
+    // the two it has to match on.
+    pub use tau_agent::session::{EntryKind, SessionEntry};
     pub use tau_agent::{AgentEvent, AgentMessage, AgentTool, AgentToolResult, ToolContext, ToolError, ToolGate, ToolOutcome, ToolResult};
     pub use tau_ai::{BoxFuture, JsonObject, Message, ToolCall};
 
