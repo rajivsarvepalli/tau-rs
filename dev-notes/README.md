@@ -319,6 +319,21 @@ Windows there are no process groups, the shell itself is stopped and answers wit
 assertions are behind `cfg(unix)` now, and [the tools reference](../docs/reference/tools.md) says
 what Windows does instead of leaving the reader to find out.
 
+The last Windows failure was the trust test again, and this time it was not the test. A canonicalized
+Windows path is written `\\?\\C:\\work\\project`. That is a Win32 spelling, and `canonicalize` answers with
+it here. The trust file is *shared* with the Python version, which writes `C:\\work\\project`. So a
+decision saved by this version named a directory the other version has never heard of, and a
+decision saved there was never found here — the two were silently keeping two sets of rules, one
+per spelling. It took a Windows runner to see, because on Unix a path has one spelling and the test
+cannot tell whether the code is comparing names or places.
+
+`TrustStore` now keeps paths in the plain spelling on both sides — read, written, and looked up —
+and the same change went into where a session records its working directory, which is the other
+place a resolved path is written down rather than used. The rule is short: **canonicalize to find
+a thing, and drop the prefix before keeping its name.** `fsutil::plain_path` already existed for
+exactly that reason (`git` could not make a folder named `\\?\\...`), and this was the same bug in a
+second file with a second reader.
+
 A Linux run found a fifth thing, and it is a pattern worth naming: four interface tests waited with
 `settle()` and then asserted what they expected to see. `settle()` stops as soon as nothing is in
 flight -- and a bookmark confirmation, a branch summary, and the end of an interrupted run are not

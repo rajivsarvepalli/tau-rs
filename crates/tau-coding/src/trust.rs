@@ -128,7 +128,9 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 
 /// Find the project inputs of `cwd` that Tau would load if the project were trusted.
 pub fn detect_protected_resources(paths: &TauPaths, cwd: &Path) -> ProtectedResources {
-    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    // Resolved, and then plain: the decision is saved under this path and read back by name, and
+    // the Python version that shares the file knows only the plain spelling.
+    let cwd = crate::fsutil::plain_path(&cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()));
     let project_dirs = [paths.project_tau_dir(&cwd), paths.project_agents_dir(&cwd)];
     let mut found: Vec<(&'static str, Vec<PathBuf>)> = Vec::new();
 
@@ -192,6 +194,19 @@ impl TrustStore {
         TrustError(format!("Could not {what} the trust file {}: {error}", self.path.display()))
     }
 
+    /// The spelling a path is kept in: the plain one, without the `\\?\\` prefix a canonicalized
+    /// Windows path carries.
+    ///
+    /// A decision is saved for a directory, and the same directory has two spellings on Windows:
+    /// `C:\\work\\project`, which is what the Python version writes and what a person sees in
+    /// Explorer, and `\\\\?\\C:\\work\\project`, which is what `canonicalize` answers here. They are
+    /// the same place to the system and different text to this file, so one spelling has to be the
+    /// one kept. It is the plain one: the file is shared with the other version of Tau, and a
+    /// verbatim prefix belongs to no tool but the one that made it.
+    fn kept(&self, path: &Path) -> PathBuf {
+        crate::fsutil::plain_path(path)
+    }
+
     /// The lock file, by the name the Python version uses, so that the two take turns.
     fn lock_file(&self) -> PathBuf {
         self.path.with_extension("json.lock")
@@ -239,7 +254,8 @@ impl TrustStore {
             if !entry.path.is_absolute() {
                 return Err(self.error("read", format!("{} is not an absolute path", entry.path.display())));
             }
-            if decisions.insert(entry.path.clone(), entry.decision).is_some() {
+            let path = self.kept(&entry.path);
+            if decisions.insert(path, entry.decision).is_some() {
                 return Err(self.error("read", format!("{} is listed twice", entry.path.display())));
             }
         }
@@ -249,6 +265,7 @@ impl TrustStore {
     /// The decision for `cwd` or the nearest directory above it.
     pub fn nearest(&self, cwd: &Path) -> Result<Option<(PathBuf, TrustDecision)>, TrustError> {
         let decisions = self.read()?;
+        let cwd = self.kept(cwd);
         Ok(cwd.ancestors().find_map(|directory| decisions.get(directory).map(|decision| (directory.to_path_buf(), *decision))))
     }
 
@@ -257,6 +274,10 @@ impl TrustStore {
         let mut projects = self.read_unlocked()?;
         let result = change(&mut projects);
         let mut decisions: Vec<TrustEntry> = projects.into_iter().map(|(path, decision)| TrustEntry { path, decision }).collect();
+        // Written plain, whatever the caller had in hand.
+        for entry in &mut decisions {
+            entry.path = self.kept(&entry.path);
+        }
         // The order the Python version writes: by the path as text.
         decisions.sort_by(|a, b| a.path.to_string_lossy().cmp(&b.path.to_string_lossy()));
         let mut text = serde_json::to_string_pretty(&TrustFile { version: TRUST_VERSION, decisions }).map_err(|error| self.error("write", error))?;
@@ -266,16 +287,18 @@ impl TrustStore {
     }
 
     pub fn set(&self, path: &Path, decision: TrustDecision) -> Result<(), TrustError> {
-        self.update(|projects| {
-            projects.insert(path.to_path_buf(), decision);
+        let path = self.kept(path);
+        self.update(move |projects| {
+            projects.insert(path, decision);
         })
     }
 
     /// Trust the parent of `cwd`; a decision saved for `cwd` itself is dropped as redundant.
     pub fn trust_parent(&self, cwd: &Path) -> Result<PathBuf, TrustError> {
-        let parent = cwd.parent().unwrap_or(cwd).to_path_buf();
+        let cwd = self.kept(cwd);
+        let parent = cwd.parent().unwrap_or(&cwd).to_path_buf();
         self.update(|projects| {
-            projects.remove(cwd);
+            projects.remove(&cwd);
             projects.insert(parent.clone(), TrustDecision::Trusted);
         })?;
         Ok(parent)
@@ -283,7 +306,8 @@ impl TrustStore {
 
     /// Remove the decision saved for exactly `path`. Returns whether there was one.
     pub fn remove(&self, path: &Path) -> Result<bool, TrustError> {
-        self.update(|projects| projects.remove(path).is_some())
+        let path = self.kept(path);
+        self.update(|projects| projects.remove(&path).is_some())
     }
 
     /// Remove the decision saved for `cwd`, and say what is true afterwards: a decision saved
@@ -544,6 +568,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_saved_decision_is_kept_in_the_spelling_the_store_looks_up() {
+        let fixture = fixture();
+        fixture.store.set(&fixture.project, TrustDecision::Trusted).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fixture.paths.trust_file()).unwrap()).unwrap();
+        let kept = value["decisions"][0]["path"].as_str().unwrap();
+        assert_eq!(
+            Path::new(kept),
+            crate::fsutil::plain_path(&fixture.project),
+            "the file holds the same spelling the store compares with, not one it can never match"
+        );
+        assert_eq!(fixture.store.nearest(&fixture.project).unwrap().map(|(path, _)| path), Some(Path::new(kept).to_path_buf()));
+
+        // A path has two spellings on Windows, and this version reads a canonicalized one. Where
+        // the plain spelling is kept — which is everywhere but a path long enough to need the
+        // verbatim form — the other name of the same directory still finds the decision.
+        #[cfg(windows)]
+        {
+            let verbatim = format!(r"\\\\?\\{}", fixture.project.display());
+            assert!(!verbatim.contains(kept.as_ref()), "the plain spelling is what was written: {kept}");
+            assert!(fixture.store.nearest(Path::new(&verbatim)).unwrap().is_some(), "{verbatim} is the same directory and is still trusted");
+        }
+    }
+
+    #[tokio::test]
     async fn decisions_are_shared_with_the_python_version() {
         let fixture = fixture();
         write(&fixture.project.join("AGENTS.md"), "rules");
@@ -573,7 +621,10 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         let listed: Vec<(&str, &str)> =
             value["decisions"].as_array().unwrap().iter().map(|entry| (entry["path"].as_str().unwrap(), entry["decision"].as_str().unwrap())).collect();
-        let names: Vec<(&str, &str)> = listed.iter().map(|(path, decision)| (path.rsplit('/').next().unwrap(), *decision)).collect();
+        // Which projects the decisions name, in the order they were written. The last component
+        // is spelled with either separator, because this file is written by whichever platform
+        // is running the test.
+        let names: Vec<(&str, &str)> = listed.iter().map(|(path, decision)| (path.rsplit(['/', '\\']).next().unwrap(), *decision)).collect();
         assert_eq!(names, [("a-new-one", "trusted"), ("declined", "untrusted"), ("project", "trusted")]);
         assert!(fixture.paths.trust_file().with_extension("json.lock").is_file(), "the lock file is the one the Python version locks");
 

@@ -452,7 +452,12 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, SessionError> {
     if !resolved.is_dir() {
         return Err(SessionError::Setup(format!("Not a directory: {}", resolved.display())));
     }
-    Ok(resolved)
+    // The plain spelling of a resolved path, because what this returns is recorded in the
+    // session's header: the working directory is shown in listings and exports, and it names
+    // which project a session belongs to. On Windows the resolved spelling carries a `\\?\\` the
+    // Python version never writes, and a session recorded that way is a session whose own
+    // directory reads as another project's.
+    Ok(crate::fsutil::plain_path(&resolved))
 }
 
 fn id_taken(session_id: &str) -> SessionError {
