@@ -30,6 +30,9 @@ tau sessions --all     # every project
 tau sessions --query "rate limiter"   # the ones that say both words
 ```
 
+From inside a session, the [recall](../../extensions/recall/src/lib.rs) extension answers the same
+question for every project: `/recall rate limiter`.
+
 `--query` reads what the sessions *say*, not only what they are called: every word has to turn up
 in one thing said — one message, one bookmark, the session's name. Words are not operators; there
 is no quoting, no negation and no pattern. What a command printed counts too, but a session where

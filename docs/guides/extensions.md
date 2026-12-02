@@ -34,21 +34,26 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Twelve extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
-status line, a tool that asks the user a question, a tool that ends a run with a structured
-answer, a gate that holds back shell commands that are hard to undo,
-[browser](../../extensions/browser/src/lib.rs), which reads a live web page through a real
-headless Chrome, [memory](../../extensions/memory/src/lib.rs), notes the agent keeps between
-sessions, [search](../../extensions/search/src/lib.rs), which finds text and file names across
-the project by the project's own ignore rules and adds a `/search` command with them, and
-[checkpoints](../../extensions/checkpoints/src/lib.rs), which copies a file aside before
-`write` or `edit` changes it and gives you `/undo`, and
-[background](../../extensions/background/src/lib.rs), which starts a command that keeps running --
-a dev server, a watch-mode test run -- and lets the model read it, wait for it, and stop it by its
-id, and [plan-mode](../../extensions/plan-mode/src/lib.rs), which is `/plan`: while it is on,
-`write` and `edit` are held back and a command is announced before it runs.
-Most are one short file with their tests; browser, memory, search, checkpoints and background are
-larger and bring in a crate of their own.
+Thirteen extensions are in [`extensions/`](../../extensions): a tool, a prompt section, a
+status line, a tool that asks the user a question, a tool that ends a run with a structured answer,
+and a gate that holds back shell commands that are hard to undo. The rest are named for what they
+are for:
+
+- [search](../../extensions/search/src/lib.rs) finds text and file names across the project by its
+  own ignore rules, and adds a `/search` command with them.
+- [checkpoints](../../extensions/checkpoints/src/lib.rs) copies a file aside before `write` or `edit`
+  changes it, and gives you `/undo`.
+- [background](../../extensions/background/src/lib.rs) starts a command that keeps running — a dev
+  server, a watch-mode test run — and lets the model read it, wait for it, and stop it by its id.
+- [plan-mode](../../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit`
+  are held back and a command is announced before it runs.
+- [recall](../../extensions/recall/src/lib.rs) finds an earlier session of any project by what was
+  said in it, from inside the one you are in.
+- [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
+  and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
+
+Most are one short file with their tests. Browser, memory, search, checkpoints, background and recall
+are larger and bring in a crate of their own.
 
 ## Writing one
 
