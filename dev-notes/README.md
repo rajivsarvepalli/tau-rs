@@ -556,6 +556,74 @@ listing rather than having one of its own: one project's folder is quick, `--all
 chosen deliberately. The listing's cache does not help here and was not extended; caching message
 text is how an index starts, and an index is a thing that can be wrong.
 
+### 17. `bg_wait` answered before the output had arrived
+
+CI went red on all three platforms at once on a test that had passed on my machine every
+time: `no_line_is_given_twice_across_reads_of_one_command` said a five-line command had
+printed three. That is not a flake, that is a race, and the shape of it — same failure,
+every system, only under CI load — is the tell.
+
+`supervise` notified `finished` the moment the process exited, and only awaited the two
+pipe readers *after* that. A process ending and its last write arriving are two different
+moments; on a fast machine they are close enough that nobody notices, and on a loaded one
+they are not. `bg_wait` woke, took its snapshot, and reported "ended cleanly" over a log
+missing its tail. Worse than slow: the reader was told it had seen everything, and it had
+not.
+
+There are now two signals, because there are two facts. `finished` means the process is
+gone, which is what decides whether a command is still running — and it has to stay that
+way, because a grandchild that inherited the pipes can hold a reader open for minutes and
+a command that exited must not go on being reported alive because of it. `drained` means
+the last of the output has been read, and that is what decides whether an *ending* may be
+reported. `Snapshot::ended` is `None` until `complete` is set, so no answer can claim how
+a command finished while a line of it is still in flight.
+
+The lesson I want kept is about the test, not the code. My first attempt at covering this
+was an end-to-end test with a `sleep 0.3` in a backgrounded subshell, written to lose the
+race on purpose. It passed — and it passed with the fix removed as well. A test that only
+fails on a busy machine is not a test of the ordering, it is a bet on the scheduler, and it
+is how a bug like this gets merged in the first place. The version that works builds the
+state directly — ended, not yet drained — and asserts what an answer made from it says.
+It runs in no time at all, fails without the fix, and passes with it on any machine.
+
+The end-to-end one stayed, renamed to what it actually proves: that output from a child
+which outlived its shell is not lost, and that the command is still reported as ended
+rather than kept alive by a pipe nobody will close.
+
+### 18. Asking an earlier session from inside this one: `/recall`
+
+`tau sessions --query` answers "where did we talk about the rate limiter" from the command line. The
+question does not arrive from the command line; it arrives two prompts into a session, and having to
+leave Tau to answer it is the reason it usually goes unanswered.
+
+The extension is a caller of the search it sits on, and that is its interest: `SessionManager`,
+`list_all` and `session_search::search` are public, so it opens the home it is in, reads every
+project's sessions and prints the rows. No new surface in the core, and the rule about what matches
+is the same code, so the two ways of asking cannot drift into giving different answers.
+
+Three things it does that are worth stating.
+
+**It searches every project, including the archived ones.** A conversation someone filed away is
+still one they had, and "where did we do that" does not care about the filing. The command line's
+listing stays with the directory you are in, because a listing should.
+
+**It does not jump.** A search that also switched sessions would have destroyed the place the person
+was typing from, and the top hit is rarely the one you want to be dropped into. It prints the id and
+the `/resume` line.
+
+**The current project is not marked as somewhere else.** A session's file records its directory as
+it was written when the session started; a running session works in the resolved one. On macOS those
+differ for the *same* directory, because `/var` is a link to `/private/var`, and the first version
+labelled the person's own project with a path. The comparison resolves both sides and falls back to
+saying nothing when a directory is not on disk — a deleted checkout is another project, not this one.
+
+One thing that came out of the shared id rule: a listing used to cut every id to eight characters,
+which is right for a uuid and silly for `worker-1.retry` or a test session named after its project.
+Prefixes are typeable — `tau -r` takes one — so this was never about correctness; it was about a row
+reading like the thing it names. `id_width` now lives in `session_manager`, is shared by the CLI
+listing, the picker and this extension, and says the rule in its name: the shortest prefix that
+tells them apart, at least eight, and never cutting an id that is already short.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
@@ -637,37 +705,3 @@ TAU_PYTHON_SOURCE=/path/to/tau cargo test -p tau-coding --lib -- --ignored the_f
 The first three are clean. The code is written wide (one thought on one line where it
 fits), and `rustfmt.toml` says so, so that `cargo fmt` keeps that style instead of
 rewrapping it.
-
-### 17. `bg_wait` answered before the output had arrived
-
-CI went red on all three platforms at once on a test that had passed on my machine every
-time: `no_line_is_given_twice_across_reads_of_one_command` said a five-line command had
-printed three. That is not a flake, that is a race, and the shape of it — same failure,
-every system, only under CI load — is the tell.
-
-`supervise` notified `finished` the moment the process exited, and only awaited the two
-pipe readers *after* that. A process ending and its last write arriving are two different
-moments; on a fast machine they are close enough that nobody notices, and on a loaded one
-they are not. `bg_wait` woke, took its snapshot, and reported "ended cleanly" over a log
-missing its tail. Worse than slow: the reader was told it had seen everything, and it had
-not.
-
-There are now two signals, because there are two facts. `finished` means the process is
-gone, which is what decides whether a command is still running — and it has to stay that
-way, because a grandchild that inherited the pipes can hold a reader open for minutes and
-a command that exited must not go on being reported alive because of it. `drained` means
-the last of the output has been read, and that is what decides whether an *ending* may be
-reported. `Snapshot::ended` is `None` until `complete` is set, so no answer can claim how
-a command finished while a line of it is still in flight.
-
-The lesson I want kept is about the test, not the code. My first attempt at covering this
-was an end-to-end test with a `sleep 0.3` in a backgrounded subshell, written to lose the
-race on purpose. It passed — and it passed with the fix removed as well. A test that only
-fails on a busy machine is not a test of the ordering, it is a bet on the scheduler, and it
-is how a bug like this gets merged in the first place. The version that works builds the
-state directly — ended, not yet drained — and asserts what an answer made from it says.
-It runs in no time at all, fails without the fix, and passes with it on any machine.
-
-The end-to-end one stayed, renamed to what it actually proves: that output from a child
-which outlived its shell is not lost, and that the command is still reported as ended
-rather than kept alive by a pipe nobody will close.
