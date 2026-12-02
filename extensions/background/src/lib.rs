@@ -97,6 +97,10 @@ struct Background {
     state: Mutex<State>,
     /// Signalled when the process is gone, so a `bg_wait` wakes instead of timing out.
     finished: tokio::sync::Notify,
+    /// Signalled when the last of its output has been read, which is *after* `finished` and can be
+    /// much later. The two are separate because they answer different questions: whether the command
+    /// is still running, and whether everything it printed has been seen.
+    drained: tokio::sync::Notify,
     /// Cancelling this stops the command.
     stop: CancellationToken,
 }
@@ -114,6 +118,9 @@ struct State {
     stdout_tail: Vec<u8>,
     stderr_tail: Vec<u8>,
     ended: Option<Ended>,
+    /// Whether the command has ended *and* its last output has been read. Nothing is reported as
+    /// finished until this is true, so "ended cleanly" cannot arrive without the lines before it.
+    complete: bool,
     log: tokio::fs::File,
 }
 
@@ -195,6 +202,30 @@ impl Background {
         self.state.lock().await.ended.is_none()
     }
 
+    /// Wait until the command's output is complete: its own answer once the process and its pipes
+    /// are done, or the wait limit if a pipe never closes.
+    ///
+    /// This exists because a process ending and its last lines arriving are two different moments.
+    /// Without it, `bg_wait` woke the instant the process exited and answered from a log that had not
+    /// yet taken the last write -- so a command that printed five lines reported that it had printed
+    /// three and ended cleanly, and the two lines were never in any answer. It passed on a quick
+    /// machine and failed on a loaded one, on all three systems at once, which is what a race looks
+    /// like rather than what a bug looks like.
+    ///
+    /// The wait is bounded by the same grace the supervisor uses for its own drain, and a limit given
+    /// to `bg_wait` is honoured rather than swallowed: the promise that a wait comes back when told
+    /// to matters more than the few lines a stuck pipe is holding.
+    async fn settled(&self, limit: Duration) -> bool {
+        // The notify is armed *before* the state is read. Otherwise a drain that lands between the
+        // check and the waiting is missed, and the caller sleeps for the whole of its limit.
+        let mut settled = Box::pin(self.drained.notified());
+        settled.as_mut().enable();
+        if self.state.try_lock().is_ok_and(|state| state.complete) {
+            return true;
+        }
+        tokio::time::timeout(limit, settled).await.is_ok()
+    }
+
     /// The lines a call asks for. `offset` of `None` continues from the cursor.
     async fn snapshot(&self, offset: Option<usize>, limit: usize) -> Snapshot {
         let mut state = self.state.lock().await;
@@ -204,7 +235,12 @@ impl Background {
         if offset.is_none() {
             state.cursor = cursor;
         }
-        Snapshot { lines, total: state.total, first: state.first, ended: state.ended.clone(), cursor }
+        // The end is only reported once the output is complete. A process can exit with a line still
+        // in its pipe, and a reader that is told "ended cleanly" while the last lines are missing
+        // believes it has seen all of the output -- which is worse than being told the truth a moment
+        // later. `complete` is the second condition for exactly this reason.
+        let ended = state.ended.clone().filter(|_| state.complete);
+        Snapshot { lines, total: state.total, first: state.first, ended, cursor }
     }
 
     fn end(&self) -> Option<Ended> {
@@ -366,8 +402,11 @@ async fn supervise(background: Arc<Background>, env: ToolEnv, input: Option<Stri
             let mut state = background.state.lock().await;
             state.add(Stream::Err, format!("{error}"));
             state.ended = Some(Ended { code: None, signal: None, stopped: false, seconds: background.started.elapsed().as_secs_f64() });
+            // There is no process and no pipe, so the answer is as complete as it will ever be.
+            state.complete = true;
             drop(state);
             background.finished.notify_waiters();
+            background.drained.notify_waiters();
             return;
         }
     };
@@ -415,6 +454,12 @@ async fn supervise(background: Arc<Background>, env: ToolEnv, input: Option<Stri
     let mut state = background.state.lock().await;
     state.flush_tails();
     let _ = state.log.flush().await;
+    // After the flush, so that a waiter woken by this sees the whole file as well as the whole
+    // window. A pipe a grandchild still holds ends here too: the command is gone and its output is
+    // what it is, and saying so is better than waiting for a reader that will never close.
+    state.complete = true;
+    drop(state);
+    background.drained.notify_waiters();
 }
 
 /// Copy one stream into the window and the log until it ends.
@@ -503,6 +548,7 @@ impl Extension for BackgroundExtension {
                             log,
                             stop: CancellationToken::new(),
                             finished: tokio::sync::Notify::new(),
+                            drained: tokio::sync::Notify::new(),
                             state: Mutex::new(State {
                                 lines: Vec::new(),
                                 first: 1,
@@ -511,6 +557,7 @@ impl Extension for BackgroundExtension {
                                 stdout_tail: Vec::new(),
                                 stderr_tail: Vec::new(),
                                 ended: None,
+                                complete: false,
                                 log: file,
                             }),
                         });
@@ -584,6 +631,12 @@ impl Extension for BackgroundExtension {
                             _ = tokio::time::sleep(Duration::from_secs_f64(limit)) => false,
                             _ = context.signal.cancelled() => false,
                         };
+                        // The process being gone is half of an ending. Waiting for the rest is what
+                        // keeps the last lines of output out of the next read's blind spot; if the
+                        // pipe will not close, the answer is the same one as before this existed.
+                        if woke {
+                            background.settled(Duration::from_secs_f64(limit)).await;
+                        }
                         let snapshot = background.snapshot(None, MAX_LIMIT_LINES).await;
                         let running = background.running().await;
                         let mut text = background.text(&snapshot, running);
@@ -791,6 +844,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn output_from_a_child_that_outlived_the_command_is_not_lost() -> Result<(), Box<dyn std::error::Error>> {
+        // The shell exits at once and a child it left behind holds the pipe open for a third of a
+        // second longer. What it writes still has to reach the reader, and the command still has to be
+        // reported as ended rather than running because of a pipe nobody will close. This is the whole
+        // supervisor path end to end; the moment-by-moment ordering it leans on is pinned directly by
+        // `an_ending_is_not_reported_while_output_is_still_coming_in`, because a test built on losing a
+        // race can only ever pass on a fast machine -- which is how the bug got merged.
+        if cfg!(windows) {
+            // The shells differ here, and the race is about a pipe held open by a child, which is
+            // what POSIX `&` does and PowerShell does not say in the same way.
+            return Ok(());
+        }
+        let scripted = session(vec![
+            FakeTurn::tool_call("bg_start", json!({"command": "{ sleep 0.3; echo late; } & echo early"})),
+            FakeTurn::tool_call("bg_wait", json!({"id": 1, "seconds": 10})),
+            FakeTurn::tool_call("bg_output", json!({"id": 1})),
+            FakeTurn::text("read"),
+        ])
+        .await?;
+        scripted.ask("start it and wait").await?;
+        let results = scripted.tool_results();
+        assert!(results[1].0.contains("early"), "{}", results[1].0);
+        assert!(results[1].0.contains("late"), "the write of a child that outlived the shell was not read: {}", results[1].0);
+        assert!(results[1].0.contains("ended cleanly"), "the wait did not say how it ended: {}", results[1].0);
+        assert!(results[2].0.contains("nothing after line 2"), "{}", results[2].0);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_line_can_be_asked_for_by_its_number() -> Result<(), Box<dyn std::error::Error>> {
         let scripted = session(vec![
             FakeTurn::tool_call("bg_start", json!({"command": "printf 'a\\nb\\nc\\n'"})),
@@ -963,6 +1045,7 @@ mod tests {
             stdout_tail: Vec::new(),
             stderr_tail: Vec::new(),
             ended: None,
+            complete: false,
             log: tokio::fs::File::from_std(std::fs::File::create(directory.join("bg.log")).unwrap()),
         }
     }
@@ -1016,6 +1099,7 @@ mod tests {
             log: directory.path().join("bg.log"),
             state: Mutex::new(state),
             finished: tokio::sync::Notify::new(),
+            drained: tokio::sync::Notify::new(),
             stop: CancellationToken::new(),
         };
         let snapshot = background.snapshot(Some(600), 2).await;
@@ -1024,6 +1108,73 @@ mod tests {
         assert!(text.contains("Lines 1 to 50 are out of the window"), "{text}");
         assert!(text.contains(&format!("the whole output is in {}", background.log.display())), "{text}");
         assert!(text.contains("more lines after line 601"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_ending_is_not_reported_while_output_is_still_coming_in() {
+        // The process and the last of its output are two separate moments, and an answer that uses the
+        // first one to claim the second has finished lies about what it has read. This builds exactly
+        // that state -- ended, not yet drained -- rather than trying to lose a race on purpose: a test
+        // that waits for a 300 ms pipe can only ever pass on a fast machine, which is how the bug it
+        // covers got merged.
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = state(directory.path());
+        state.push(Stream::Out, b"early\n").await;
+        state.ended = Some(Ended { code: Some(0), signal: None, stopped: false, seconds: 0.1 });
+        let background = Background {
+            id: 1,
+            command: "slow tail".to_owned(),
+            description: None,
+            started: Instant::now(),
+            log: directory.path().join("bg.log"),
+            state: Mutex::new(state),
+            finished: tokio::sync::Notify::new(),
+            drained: tokio::sync::Notify::new(),
+            stop: CancellationToken::new(),
+        };
+
+        // Ended, but the pipe is still open, so nothing may be claimed about how it ended.
+        let snapshot = background.snapshot(None, MAX_LIMIT_LINES).await;
+        assert!(snapshot.ended.is_none(), "the end is held back until the output is complete");
+        assert!(background.text(&snapshot, true).contains("running for"), "the answer says the command is still going: {:?}", background.text(&snapshot, true));
+
+        // The drain lands: now the ending may be said.
+        {
+            let mut state = background.state.lock().await;
+            state.push(Stream::Out, b"late\n").await;
+            state.complete = true;
+        }
+        background.drained.notify_waiters();
+        let snapshot = background.snapshot(None, MAX_LIMIT_LINES).await;
+        assert_eq!(snapshot.ended.as_ref().map(|ended| ended.code), Some(Some(0)), "the end is reported once everything has been read");
+        assert!(background.text(&snapshot, false).contains("ended cleanly"), "{:?}", background.text(&snapshot, false));
+        // Both lines are in what it read, so the model is never told "all of it" about half of it.
+        assert_eq!(snapshot.total, 2);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_is_woken_by_the_drain_and_not_only_by_the_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        let background = Arc::new(Background {
+            id: 1,
+            command: "slow tail".to_owned(),
+            description: None,
+            started: Instant::now(),
+            log: directory.path().join("bg.log"),
+            state: Mutex::new(state(directory.path())),
+            finished: tokio::sync::Notify::new(),
+            drained: tokio::sync::Notify::new(),
+            stop: CancellationToken::new(),
+        });
+        // Nothing has been marked complete, so the wait runs to its own limit instead of hanging.
+        let (waited, _) = tokio::join!(background.settled(Duration::from_millis(60)), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let mut state = background.state.lock().await;
+            state.complete = true;
+            drop(state);
+            background.drained.notify_waiters();
+        });
+        assert!(waited, "a completion that lands after the wait started still wakes it");
     }
 
     #[test]
