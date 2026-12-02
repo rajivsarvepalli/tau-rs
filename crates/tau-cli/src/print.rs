@@ -290,7 +290,10 @@ default_model = "fake-model"
 "#;
 
     /// Never comes back from one kind of event.
-    struct StuckOn(&'static str);
+    /// An extension that never returns from one named event, so a run reaches a point it cannot
+    /// leave. It raises `parked` as it parks, which is how the test knows the run got there
+    /// instead of guessing with a timer.
+    struct StuckOn(&'static str, Arc<std::sync::atomic::AtomicBool>);
 
     impl Extension for StuckOn {
         fn name(&self) -> &str {
@@ -300,6 +303,7 @@ default_model = "fake-model"
         fn on_event<'a>(&'a self, event: &'a SessionEvent, _context: &'a ExtensionContext) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 if event.kind() == self.0 {
+                    self.1.store(true, std::sync::atomic::Ordering::SeqCst);
                     std::future::pending::<()>().await;
                 }
             })
@@ -321,17 +325,35 @@ default_model = "fake-model"
         let mut options = SessionOptions::new(TauPaths::new(base.join(".tau"), base.join(".agents")), base.join("project"), config, catalog);
         options.provider = Some("fake".to_owned());
         options.provider_override = Some(Arc::new(FakeProvider::new([FakeTurn::text("an answer")])));
-        options.extensions = vec![Arc::new(StuckOn(stuck_on))];
+
+        let parked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        options.extensions = vec![Arc::new(StuckOn(stuck_on, parked.clone()))];
 
         let (sender, receiver) = mpsc::unbounded_channel();
-        let presses = tokio::spawn(async move {
-            for _ in 0..times {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                let _ = sender.send(Stop::Interrupt);
-            }
-            // Keep the sending side open: an end of it is not an interrupt.
-            std::future::pending::<()>().await;
-        });
+        let presses = {
+            let parked = parked.clone();
+            tokio::spawn(async move {
+                // Wait for the run to reach the point it cannot leave, rather than for a fixed 150 ms.
+                // A timer measured the machine, not the run: on a loaded runner the answer had not been
+                // printed yet when the first interrupt landed, so the interrupt ended the *prompt* and
+                // `an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close` failed with an empty
+                // stdout -- a test of the close that never reached the close. The wait is bounded, so a
+                // case that parks on nothing at all (`!sleep 30`, which is stopped rather than stuck)
+                // still presses.
+                for _ in 0..400 {
+                    if parked.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                for _ in 0..times {
+                    let _ = sender.send(Stop::Interrupt);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                // Keep the sending side open: an end of it is not an interrupt.
+                std::future::pending::<()>().await
+            })
+        };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let started = Instant::now();
         let output = Output { mode: OutputMode::Text, out: &mut out, err: &mut err, color: false };

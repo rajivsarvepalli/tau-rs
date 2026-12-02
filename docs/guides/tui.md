@@ -103,6 +103,11 @@ paste belongs to a command, Enter first expands it for review.
   the mouse wheel scrolls. While you are scrolled up, new output does not move what you are
   reading.
 - Tool output is cut to six lines. **Ctrl+O** shows it in full, and opens summaries.
+- The calls of one answer are grouped under one headline — `┌ 3 tool calls · read ×2, bash` —
+  and the rows hang off it. An answer that asks for three files did one thing three times, and
+  five unconnected rows make you work that out yourself. A single call gets no headline; there is
+  nothing to group. The count is what has arrived so far, so the line stays true while the answer
+  streams.
 - Thinking is hidden behind a one-line marker. **Ctrl+T** shows it.
 - Tau takes the mouse for the wheel, so to select text hold your terminal's modifier while
   dragging (Shift in many terminals, Option in others). `/copy` puts the last answer on the
