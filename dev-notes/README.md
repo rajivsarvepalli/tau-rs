@@ -268,6 +268,30 @@ file for writing beside appending, so that the rollback of a failed write can tr
 to where it started. None of this shows on Unix, where `flock` never looks at how the handle was
 opened; `a_lock_file_takes_both_an_exclusive_and_a_shared_lock` says what the access is for.
 
+Two runs of `tau install` found two more things of the same kind, both about a path being a
+different thing in different places.
+
+`Path::canonicalize` answers on Windows with a *verbatim* path (`\\?\C:\...`), which is for the
+Win32 file system alone: `git` refuses to make a directory whose name begins with the prefix, so
+no Git source could be installed there, and the generated host manifest was full of paths no
+other program wanted. `fsutil::plain_path` takes the prefix off when what is left still means the
+same thing and keeps it where the old length limit, or a final dot the file system would hide,
+needs it. The first version of that helper did nothing at all, because the prefix was written with
+the wrong count of backslashes inside a raw string -- and its own test agreed with it, because it
+was written against the same wrong literals. The Windows run repeating the same message as before
+the fix is what showed it. The manifest now writes `/` between the parts of a path, which Cargo
+reads on every platform and a person can read without counting backslashes.
+
+And a clone folder is a path, not only a name: `~/.tau/extensions/src/<the whole source, written
+with `%` and hex for everything a file system dislikes>`, with `.git/objects/pack/pack-<40
+hex>.keep` git makes inside it. On a CI runner that is past the 260 characters git for Windows
+works to by default, with nothing else on the machine being long -- `Filename too long`, and
+`git clone failed` saying nothing else, because a git run that was not shown to the terminal
+discarded its stderr. So: `git` is called with `core.longpaths=true` (its own answer to its own
+limit, ignored on Unix), `LONGEST_CLONE_NAME` is 110 rather than 150 because a name has to be
+measured against the path it is the first part of, and a git that was not shown now has what it
+said taken back and put into the error message.
+
 ## Decisions worth knowing
 
 These were made during the build without asking. Each can be made the other way.
