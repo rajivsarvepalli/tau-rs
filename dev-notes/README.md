@@ -2237,3 +2237,44 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+
+### 66. The guard that blocked a sentence about the guard
+
+`keep-secrets` reads a shell line for its words and holds it back when a guarded path is named to a
+program that prints or copies. That is right, and it cost me a tool call this session for the
+ordinary crime of writing documentation *about* the extension. The command was the shape of:
+
+```text
+cat >> notes.md <<'EOF'
+The guard covers ~/.ssh/id_ed25519 and .env.
+EOF
+echo done
+```
+
+The words it found, with the body left in:
+
+```text
+["cat", "notes.md", "EOF", "The", "guard", "covers", "~/.ssh/id_ed25519", "and", ".env.", "EOF", "echo", "done"]
+```
+
+`cat` is a reader and the body names two guarded paths, so the line was held — although the shell
+hands that body to `cat` as standard input and no file is opened. A block on the act of describing a
+secret is worse than a missed one, by this extension's own argument: the docs say a guard that stops
+ordinary work is the one a person switches off, and `terms.off` is one command away.
+
+So `without_heredocs` takes bodies out before the words are read. Three things it deliberately does
+not do:
+
+- it does not excuse the line. `cat ~/.ssh/id_ed25519 <<'EOF'` still names the file *outside* the
+  body, and is still held;
+- it does not trust a command it cannot follow. A body whose terminator never arrives returns the
+  original line, held as before — the ambiguity resolves toward the guard, not away from it;
+- it does not mistake a herestring for a heredoc. `<<<` hands in one word that sits on the line,
+  where it is read, so `heredoc_opening` answers `None` for it.
+
+Two tests, one of them the case above in full, disconnected by making `without_heredocs` hand back
+what it was given: the assertion fails printing exactly the word list above, which is the bug's
+evidence and the test's reason in one line. `a_herestring_is_not_a_heredoc_and_a_delimiter_is_read_
+where_it_is_written` pins the spellings — `<<'EOF'`, `<<-INNER`, `2<<LOG`, `<<<`, and no marker at
+all — so the parser cannot quietly start treating a herestring as a body.
