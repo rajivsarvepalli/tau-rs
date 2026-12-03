@@ -40,9 +40,18 @@ A remembered note is for something that stays true across sessions: how the proj
 convention you always want followed, a preference about how you like answers. It is not a notepad
 for the task in front of the model — that is what the conversation and your own files are for.
 
-The file is folded into the system prompt of every session, so keep it short. Tau stores at most
-200 notes of at most 400 characters each; the rest are dropped rather than growing the prompt
-without bound.
+The file is folded into the system prompt of every session, so keep it short. There are three
+limits, and each one says out loud what it did:
+
+| Limit | Past it |
+|---|---|
+| 400 characters in a note | `remember` refuses it and names its length. Nothing is cut off mid-sentence, because a note that ends early reads as complete. |
+| 200 notes in the file | The oldest is dropped, and the answer names it. Re-remembering a note moves it to the newest end, so "oldest" means longest unconfirmed rather than first written down. |
+| 8,000 characters in the prompt | The prompt carries the newest notes that fit and says how many are not shown. `list_memories` reads the whole file, so nothing is lost by leaving some out of the prompt. |
+
+A tool that answered `Remembered:` about a note it had just discarded was the reason for the
+second row: a full file used to drop the newcomer in silence, so the note you most recently wrote
+down was the one that never arrived.
 
 Do not ask the model to remember secrets. The notes are saved as plain text in your home
 directory, readable by you, with no encryption, and they are sent to the model with every
