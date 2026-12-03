@@ -35,6 +35,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tau_coding::extensions::{Extension, ExtensionApi};
@@ -97,6 +98,17 @@ impl Extension for GitContext {
             api.add_prompt_section(Some("The repository"), &section(&state));
         }
     }
+}
+
+/// The entry point `tau install` looks for.
+///
+/// It was missing, which meant this extension could never be installed: every other crate in
+/// `extensions/` exports it, and the generated host calls it by that name. Nothing in the workspace
+/// build noticed, because the workspace only ever builds the crate as a library and its tests --
+/// `tau install` is what compiles the host, and nothing in CI ran it for this extension until the
+/// slow job, which is normally skipped.
+pub fn extension() -> Arc<dyn Extension> {
+    Arc::new(GitContext)
 }
 
 /// What Git said about a working tree.
