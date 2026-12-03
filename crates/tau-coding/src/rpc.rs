@@ -24,7 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::commands::{BUILTIN_COMMANDS, CommandOutcome, ExportFormat, FrontendAction, HtmlExportOptions};
 use crate::events::SessionEvent;
-use crate::extensions::{InputSource, UiBridge};
+use crate::extensions::{Choice, InputSource, UiBridge};
 use crate::session::{CodingSession, PromptOptions, PromptOutcome, SessionError, SessionTarget, StreamingBehavior};
 use crate::thinking::ThinkingLevel;
 
@@ -191,6 +191,19 @@ impl UiBridge for RpcUi {
         Box::pin(async move {
             let answer = self.ask(json!({"method": "select", "title": title, "options": options})).await;
             answer.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|index| *index < options.len())
+        })
+    }
+
+    fn select_or_type<'a>(&'a self, title: &'a str, options: &'a [String]) -> BoxFuture<'a, Option<Choice>> {
+        Box::pin(async move {
+            let list = options.to_vec();
+            let answer = self.ask(json!({ "method": "select", "title": title, "options": list, "allowTyped": true })).await;
+            match answer {
+                // A client that answers with text has given its own answer; a number is an option.
+                // Blank text is nobody answering, not an answer that says nothing.
+                Value::String(text) => (!text.trim().is_empty()).then_some(Choice::Typed(text)),
+                index => index.as_u64().and_then(|number| usize::try_from(number).ok()).filter(|number| *number < options.len()).map(Choice::Selected),
+            }
         })
     }
 

@@ -7,7 +7,7 @@ use tau_ai::BoxFuture;
 use tau_coding::CodingSession;
 use tau_coding::commands::CommandOutcome;
 use tau_coding::events::NoticeLevel;
-use tau_coding::extensions::UiBridge;
+use tau_coding::extensions::{Choice, UiBridge};
 use tau_coding::oauth::{LoginUi, OAuthError};
 use tau_coding::session::Submission;
 use tau_coding::trust::{TrustChoice, TrustPrompt, TrustRequest};
@@ -16,9 +16,27 @@ use tokio::sync::{mpsc, oneshot};
 /// A question for the person at the keyboard.
 #[derive(Debug)]
 pub enum Question {
-    Select { title: String, options: Vec<String>, reply: oneshot::Sender<Option<usize>> },
-    Input { title: String, placeholder: Option<String>, masked: bool, reply: oneshot::Sender<Option<String>> },
-    Trust { request: TrustRequest, reply: oneshot::Sender<Option<TrustChoice>> },
+    Select {
+        title: String,
+        options: Vec<String>,
+        reply: oneshot::Sender<Option<usize>>,
+    },
+    /// A choice list that also takes an answer typed in place of one of the options.
+    SelectFree {
+        title: String,
+        options: Vec<String>,
+        reply: oneshot::Sender<Option<Choice>>,
+    },
+    Input {
+        title: String,
+        placeholder: Option<String>,
+        masked: bool,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    Trust {
+        request: TrustRequest,
+        reply: oneshot::Sender<Option<TrustChoice>>,
+    },
 }
 
 /// What background work reports to the interface.
@@ -88,6 +106,13 @@ impl UiBridge for Bridge {
         Box::pin(async move {
             let (reply, answer) = oneshot::channel();
             self.ask(Question::Select { title: title.to_owned(), options: options.to_vec(), reply }, answer).await
+        })
+    }
+
+    fn select_or_type<'a>(&'a self, title: &'a str, options: &'a [String]) -> BoxFuture<'a, Option<Choice>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            self.ask(Question::SelectFree { title: title.to_owned(), options: options.to_vec(), reply }, answer).await
         })
     }
 

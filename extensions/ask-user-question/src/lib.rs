@@ -1,9 +1,13 @@
-//! A tool the model calls to ask the user a multiple-choice question.
+//! A tool the model calls to ask the user a question with choices.
 //!
 //! It shows how a tool reaches the session it runs in: tools are registered before the
 //! session exists, so they keep a [`SessionHandle`] and look the session up when they run.
 //! The question goes through the session's [`UiBridge`], so it works in the terminal
 //! interface and over RPC alike, and says so honestly when nobody is there to answer.
+//!
+//! The choices are a shortcut, not a fence: asked with [`UiBridge::select_or_type`], the person
+//! can type an answer of their own instead of taking one of them, and that answer is reported as
+//! what they said rather than squeezed into the nearest option.
 
 use std::time::Duration;
 
@@ -17,6 +21,25 @@ struct Question {
     /// How long to wait for an answer. Unset means wait as long as the run allows.
     #[serde(rename = "timeoutSeconds")]
     timeout_seconds: Option<f64>,
+}
+
+/// The words the model reads for an answer, and the record of it for the interface.
+fn answered(choice: Option<Choice>, options: &[String]) -> AgentToolResult {
+    match choice {
+        Some(Choice::Selected(index)) => options.get(index).map_or_else(no_answer, |option| {
+            AgentToolResult::text(format!("The user selected: {option}")).with_details(json!({ "selected": option, "typed": null }))
+        }),
+        Some(Choice::Typed(text)) => {
+            AgentToolResult::text(format!("The user answered in their own words: {text}")).with_details(json!({ "selected": null, "typed": text }))
+        }
+        None => no_answer(),
+    }
+}
+
+/// Nobody chose and nothing was typed. The wording says which, so the model does not read a
+/// dismissal as agreement.
+fn no_answer() -> AgentToolResult {
+    AgentToolResult::text("The user did not answer: no option was chosen and nothing was typed.").with_details(json!({ "selected": null, "typed": null }))
 }
 
 async fn ask(session: SessionHandle, arguments: Question) -> ToolResult {
@@ -33,10 +56,7 @@ async fn ask(session: SessionHandle, arguments: Question) -> ToolResult {
         ));
     }
     let Some(limit) = arguments.timeout_seconds.filter(|seconds| *seconds > 0.0) else {
-        return Ok(match ui.select(question, &options).await {
-            Some(index) => AgentToolResult::text(format!("The user selected: {}", options[index])).with_details(json!({"selected": options[index]})),
-            None => AgentToolResult::text("The user did not select an option.").with_details(json!({"selected": null})),
-        });
+        return Ok(answered(ui.select_or_type(question, &options).await, &options));
     };
 
     // Dropping the future is what takes the question off the screen. The interface watches for a
@@ -44,9 +64,8 @@ async fn ask(session: SessionHandle, arguments: Question) -> ToolResult {
     // for here does something a limit wrapped around the *tool call* from outside could not: it
     // leaves nothing behind. A stale dialog that the person answers a minute later would go to a
     // run that has already moved on.
-    match tokio::time::timeout(Duration::from_secs_f64(limit), ui.select(question, &options)).await {
-        Ok(Some(index)) => Ok(AgentToolResult::text(format!("The user selected: {}", options[index])).with_details(json!({"selected": options[index]}))),
-        Ok(None) => Ok(AgentToolResult::text("The user did not select an option.").with_details(json!({"selected": null}))),
+    match tokio::time::timeout(Duration::from_secs_f64(limit), ui.select_or_type(question, &options)).await {
+        Ok(choice) => Ok(answered(choice, &options)),
         Err(_elapsed) => Ok(AgentToolResult::text(format!(
             "Nobody answered within {}. The question has been taken off the screen. Do not assume an answer; say what you need to know and stop.",
             seconds(limit)
@@ -78,20 +97,23 @@ impl Extension for AskUserQuestion {
             "type": "object",
             "properties": {
                 "question": {"type": "string", "minLength": 1, "description": "The question to show the user."},
-                "options": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "minLength": 1}, "description": "The available answers."},
+                "options": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "minLength": 1}, "description": "The available answers. The person may also type an answer that is not one of these."},
                 "timeoutSeconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600, "description": "Stop waiting after this many seconds and take the question off the screen. Without it the question stays until it is answered or the run ends."},
             },
             "required": ["question", "options"],
             "additionalProperties": false,
         });
         let session = api.session();
-        let description = "Ask the user one multiple-choice question and wait for their selection. Use this when user input is needed before proceeding.";
+        let description = "Ask the user one question with options and wait for their answer. Use this when user input is needed before proceeding. They may pick an option or type their own answer.";
         let tool =
             AgentTool::typed("ask_user_question", description, parameters, move |arguments: Question, _context: ToolContext| ask(session.clone(), arguments))
                 // One question at a time: two dialogs at once would fight for the screen.
                 .sequential()
-                .with_prompt_snippet("Ask the user a multiple-choice question when their input is needed.")
-                .with_prompt_guidelines(["When ask_user_question reports no selection, do not assume an answer; ask how the user wants to proceed."]);
+                .with_prompt_snippet("Ask the user a question with options when their input is needed; they can also type their own answer.")
+                .with_prompt_guidelines([
+                    "An ask_user_question answer may be one of the options or something the user typed; report what they said, not which option it resembled.",
+                    "When ask_user_question reports no answer, do not assume one; ask how the user wants to proceed.",
+                ]);
         api.register_tool(tool);
     }
 }
@@ -118,6 +140,65 @@ mod tests {
         fn select<'a>(&'a self, _title: &'a str, _options: &'a [String]) -> BoxFuture<'a, Option<usize>> {
             Box::pin(async { Some(1) })
         }
+    }
+
+    /// A user who types an answer instead of taking one of the options.
+    struct TypesOwnAnswer;
+
+    impl UiBridge for TypesOwnAnswer {
+        fn is_interactive(&self) -> bool {
+            true
+        }
+
+        fn select_or_type<'a>(&'a self, _title: &'a str, _options: &'a [String]) -> BoxFuture<'a, Option<Choice>> {
+            Box::pin(async move { Some(Choice::Typed("neither: sqlite, and no ORM".to_owned())) })
+        }
+    }
+
+    /// A frontend that answers with an index past the end of the options.
+    struct AnswersNonsense;
+
+    impl UiBridge for AnswersNonsense {
+        fn is_interactive(&self) -> bool {
+            true
+        }
+
+        fn select<'a>(&'a self, _title: &'a str, _options: &'a [String]) -> BoxFuture<'a, Option<usize>> {
+            Box::pin(async { Some(7) })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_typed_in_rather_than_chosen_reaches_the_model_as_said() -> Result<(), Box<dyn std::error::Error>> {
+        let scripted = ScriptedSession::open(script(), vec![extension()]).await?;
+        scripted.session.set_ui(Arc::new(TypesOwnAnswer));
+        scripted.ask("set up storage").await?;
+        // The person's words, not the nearest option: an answer of their own is the finding.
+        assert_eq!(scripted.tool_results(), [("The user answered in their own words: neither: sqlite, and no ORM".to_owned(), false)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_frontend_with_no_way_to_type_still_answers_the_question() -> Result<(), Box<dyn std::error::Error>> {
+        // The default `select_or_type` falls back to `select`, so a bridge that only knows about
+        // options keeps working — which is what every existing bridge in the tree is.
+        let scripted = ScriptedSession::open(script(), vec![extension()]).await?;
+        scripted.session.set_ui(Arc::new(PicksSecond));
+        scripted.ask("set up storage").await?;
+        assert_eq!(scripted.tool_results(), [("The user selected: Postgres".to_owned(), false)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_index_past_the_options_is_nobody_answered_and_not_a_panic() -> Result<(), Box<dyn std::error::Error>> {
+        let scripted = ScriptedSession::open(script(), vec![extension()]).await?;
+        scripted.session.set_ui(Arc::new(AnswersNonsense));
+        scripted.ask("set up storage").await?;
+        let results = scripted.tool_results();
+        assert!(!results[0].1, "a nonsense answer is not a failed call");
+        assert!(results[0].0.starts_with("The user did not answer"), "{}", results[0].0);
+        assert!(results[0].0.contains("nothing was typed"), "{}", results[0].0);
+        Ok(())
     }
 
     /// A user who never answers, which is what a timeout has to be tested against.

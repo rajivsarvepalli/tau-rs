@@ -26,7 +26,7 @@ use tau_coding::config::{SidebarPosition, TurnNotification};
 use tau_coding::context_window::ContextUsage;
 use tau_coding::credentials::CredentialStore;
 use tau_coding::events::{NoticeLevel, SessionEvent};
-use tau_coding::extensions::InputSource;
+use tau_coding::extensions::{Choice, InputSource};
 use tau_coding::local::{Endpoint, LocalCommand, Mutation, Operation, Snapshot};
 use tau_coding::login::{LoginMethod, login_methods, login_with_oauth, save_api_key};
 use tau_coding::provider_runtime::auth_status;
@@ -43,7 +43,7 @@ use crate::completion::{Candidate, Completion, FileIndex, command_candidates, fi
 use crate::drop::{dropped_paths, shell_words};
 use crate::editor::Editor;
 use crate::keys::{Action, Keymap};
-use crate::picker::{Picker, PickerItem};
+use crate::picker::{Picker, PickerItem, TYPED};
 use crate::theme::{Theme, load_themes, theme_directories};
 use crate::transcript::{Renderers, Transcript};
 use resources::Preview;
@@ -99,6 +99,8 @@ pub enum Purpose {
     LoginMethod(String),
     Logout,
     Answer(oneshot::Sender<Option<usize>>),
+    /// A question that offered choices and takes the person's own words as well.
+    AnswerFree(oneshot::Sender<Option<Choice>>),
     Trust(oneshot::Sender<Option<TrustChoice>>),
 }
 
@@ -128,6 +130,7 @@ impl Modal {
     fn is_abandoned(&self) -> bool {
         match self {
             Self::Picker { purpose: Purpose::Answer(reply), .. } => reply.is_closed(),
+            Self::Picker { purpose: Purpose::AnswerFree(reply), .. } => reply.is_closed(),
             Self::Picker { purpose: Purpose::Trust(reply), .. } => reply.is_closed(),
             Self::Input { purpose: InputPurpose::Answer(reply), .. } => reply.is_closed(),
             _ => false,
@@ -137,7 +140,7 @@ impl Modal {
     /// Whether Tau or an extension asked this, rather than the user opening it.
     fn is_question(&self) -> bool {
         match self {
-            Self::Picker { purpose, .. } => matches!(purpose, Purpose::Answer(_) | Purpose::Trust(_)),
+            Self::Picker { purpose, .. } => matches!(purpose, Purpose::Answer(_) | Purpose::AnswerFree(_) | Purpose::Trust(_)),
             Self::Input { purpose, .. } => matches!(purpose, InputPurpose::Answer(_)),
             Self::Preview(_) => false,
         }
@@ -893,6 +896,15 @@ impl App {
             Question::Select { title, options, reply } => {
                 let items = options.into_iter().enumerate().map(|(index, option)| item(option, "", index.to_string())).collect();
                 Modal::Picker { picker: Picker::new(title, items), purpose: Purpose::Answer(reply) }
+            }
+            Question::SelectFree { title, options, reply } => {
+                let items = options.into_iter().enumerate().map(|(index, option)| item(option, "", index.to_string())).collect();
+                // The typed row only appears once there is text to put in it, so the hint is what
+                // tells a person the option exists at all.
+                let picker = Picker::new(title, items)
+                    .with_other("answer in your own words")
+                    .with_hint("Typing filters the choices. The last row answers with what you typed.");
+                Modal::Picker { picker, purpose: Purpose::AnswerFree(reply) }
             }
             Question::Input { title, placeholder, masked, reply } => {
                 let title = match placeholder {
@@ -1709,10 +1721,11 @@ impl App {
                 KeyCode::Enter => {
                     // With no row to choose, Enter does nothing: the list stays, and a
                     // question is not taken for answered.
+                    let typed = picker.filter().trim().to_owned();
                     if let Some(chosen) = picker.selected().cloned()
                         && let Some(Modal::Picker { purpose, .. }) = self.modal.take()
                     {
-                        self.chosen(purpose, chosen);
+                        self.chosen(purpose, chosen, &typed);
                     }
                 }
                 KeyCode::Char(ch) if !control => picker.type_char(ch),
@@ -1763,11 +1776,20 @@ impl App {
         }
     }
 
-    fn chosen(&mut self, purpose: Purpose, chosen: PickerItem) {
+    fn chosen(&mut self, purpose: Purpose, chosen: PickerItem, typed: &str) {
         let session = self.session.clone();
         match (purpose, session) {
             (Purpose::Answer(reply), _) => {
                 let _ = reply.send(chosen.value.parse().ok());
+            }
+            (Purpose::AnswerFree(reply), _) => {
+                // The typed row carries the filter text, and it is only on screen while that text
+                // is not empty, so choosing it always answers something.
+                let answer = match chosen.value.as_str() {
+                    TYPED => (!typed.is_empty()).then(|| Choice::Typed(typed.to_owned())),
+                    index => index.parse::<usize>().ok().map(Choice::Selected),
+                };
+                let _ = reply.send(answer);
             }
             (Purpose::Trust(reply), _) => {
                 let choice = match chosen.value.as_str() {

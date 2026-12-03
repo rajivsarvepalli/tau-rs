@@ -154,6 +154,12 @@ two problems, and the other two could not be shown from its code:
   back (`branch`).
 - **JSON output that grows in step with the answer.** A streaming update carries the new
   piece, not the whole message so far. The first line names the session.
+- **A question that offers choices takes an answer typed in place of one of them.** An extension
+  asks with `UiBridge::select_or_type`, which answers `Selected(index)` or `Typed(text)`;
+  `ask_user_question` asks that way, and reports someone's own words as what they said rather than
+  as the option it resembled. The default falls back to `select`, so a frontend with no way to type
+  still answers a question asked this way.
+
 - **`edit` that forgives line ends.** When the old text is not found exactly, `edit` looks
   again with spaces and tabs at the ends of lines ignored, and says when it matched that way.
 - **Extensions** can change the messages of one model request (`transform_context`).
