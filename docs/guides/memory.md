@@ -22,8 +22,14 @@ starts the session knowing them. The model changes the file with three tools:
 | Tool | What it does |
 |---|---|
 | `remember` | Save one short line. |
-| `forget` | Remove a line by its exact text. |
+| `forget` | Remove a line by its exact text, or by its start when only one line begins that way. |
 | `list_memories` | Show every remembered line. |
+
+Reproducing a note exactly to remove it is a strange demand when a note may be 400 characters
+long, so `forget` also takes the start of one — `tau-rs: always gate merges` — as long as only one
+note begins that way. Two notes can begin alike, and then it removes nothing and says which two; a
+note that merely *contains* the words is never removed on that, because quoting the middle of a
+sentence is how you ask for one note and how you would lose another.
 
 You can also open `~/.tau/memory.md` and edit it yourself; the agent reads the same file. A line
 starting with `#` is a comment, and `-`/`*` at the start of a line is ignored, so a plain

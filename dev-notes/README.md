@@ -2279,3 +2279,38 @@ than_replaced`, `a_file_that_is_not_text_is_left_alone_too` and `forgetting_into
 refuses_as_well` all fail against `Self::load_at(&path)`, and
 `listing_says_what_is_wrong_rather_than_that_nothing_is_remembered` fails against `Memory::load`. They
 assert on the bytes as well as the message: the file must be byte for byte what it was.
+
+### 59. Naming a note by its front, not all 400 characters of it
+
+`forget` asked for the exact text of the note to remove. That demand got worse with #61, not
+better: a note may now be up to 400 characters and is *refused* past that, so the way to delete a
+long note was to reproduce it byte for byte from a list the tool only echoes the newest twenty of.
+
+So `forget` takes the start of a note — `tau-rs: always gate merges` — under two rules:
+
+```rust
+if let Some(position) = notes.iter().position(|note| note == wanted) { … }        // exact first
+let starts: Vec<usize> = notes.iter().enumerate().filter(|(_, note)| note.starts_with(wanted))…;
+*self = match starts.as_slice() {
+    [] => …containing notes as candidates, if any…,
+    [only] => Self::Removed(notes.remove(*only)),
+    several => Self::Unclear(…),
+};
+```
+
+**A note that only *contains* the words is shown and kept.** That is the line between pointing and
+guessing: `nextest` appears in the middle of one note and nowhere near another, and removing a note
+because someone quoted a word from it is the sort of surprise a memory tool must not be capable of.
+Ambiguity answers with the candidates and changes nothing — an unclear name is a question back, not
+a failure the model has to interpret.
+
+The decision is made inside the change closure, under the file's lock, so the answer cannot be about
+a different file from the removal. Two sessions editing the same notes is not hypothetical — that is
+what the lock is there for — and matching before taking it would be the same race in a smaller hat.
+
+Three tests fail against the old exact-match handler
+(`the_start_of_one_note_is_enough_when_no_other_note_starts_that_way`,
+`a_start_that_fits_two_notes_removes_neither_and_says_which_it_could_be`,
+`a_note_that_merely_contains_the_words_is_shown_and_kept`) and two hold the old behaviour in place
+alongside it. The message names the *whole* note that went, not the fragment that asked for it: if
+you learn what was deleted by reading it back, you should read the real thing.
