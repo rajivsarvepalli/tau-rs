@@ -184,6 +184,7 @@ other examples use it.
 | `api.register_message_renderer(custom_type, renderer)` | How messages of one custom type are shown. |
 | `api.register_tool_renderer(tool_name, renderer)` | How one tool's call and its result are shown. Any tool, including a built-in one. |
 | `api.register_widget(widget)` | One line above the input, redrawn every frame. Up to four rows in all. |
+| `Extension::on_key(key)` (a hook, not a registration) | Take a key that no binding claimed. |
 
 A command:
 
@@ -576,6 +577,58 @@ A widget that panics draws nothing, like a renderer, and the rest of the strip s
 
 [`plan-mode`](../../extensions/plan-mode/src/lib.rs) uses one to show the mode without being asked.
 
+### Taking a key
+
+`Extension::on_key` is offered a key press and may take it:
+
+```rust
+use tau_coding::extensions::prelude::*;
+
+struct Vimish;
+
+impl Extension for Vimish {
+    fn name(&self) -> &str {
+        "vim-ish"
+    }
+
+    fn on_key(&self, key: &KeyEventView) -> KeyAction {
+        match key.key.as_str() {
+            // The canonical spelling: the same text a person writes under `[tui.keybindings]`.
+            "ctrl+k" => KeyAction::Consume,
+            _ => KeyAction::Pass,
+        }
+    }
+}
+```
+
+It is **synchronous**, unlike nearly every hook in an extension, and that is not an oversight. This is
+the path a keystroke takes. An await here means either the keyboard waits on a future an extension
+controls, or the key is not really intercepted; a frozen keyboard is worse than a frozen redraw. Do
+not block in `on_key`, and do not start anything you intend to wait for — register a tool or a
+command for that.
+
+**What is never offered.** Two kinds of key stay out of reach, and no extension can ask for them:
+
+- a key while a question or a list is on the screen — the modal owns those keys, and eating the
+  answer to a question is the one thing a person cannot recover by typing it again;
+- a key that a binding answers to: interrupt, quit, the fold, the pickers. **Quitting is not
+  something a dependency gets to make harder.** An extension that could take Ctrl+C would turn
+  "press it twice" into a suggestion.
+
+So what an extension can take is exactly the input that would otherwise have gone to the editor as
+text. That boundary is drawn by position — the intercept runs after the keymap declines — rather
+than by a list of forbidden names, which is the kind of list that goes stale the day someone adds a
+binding.
+
+The first extension to return `Consume` wins and the key reaches nothing after it. An extension that
+panics does not own the key, and the next one is still asked; its failure is reported the same
+bounded way every other hook's is, so holding a key down against a broken extension does not print a
+notice per keystroke.
+
+A key that types something spells as the character it types, lowercased: `shift+a` is `a`. The
+spelling and `[tui.keybindings]` are checked to round-trip — every key an extension is handed parses
+back to the key it came from — because a name that means one thing to the interface and another to
+an extension is a bug nobody can see from either side.
 ## Testing one
 
 `tau-coding` has a `testing` feature with a session whose model is a script you write.

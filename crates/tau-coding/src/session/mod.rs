@@ -1170,6 +1170,30 @@ impl CodingSession {
         }
     }
 
+    /// Offer a key that no binding claimed to the extensions, in installation order. The first
+    /// `Consume` wins, as with a gate.
+    ///
+    /// Called from the terminal's key path, so it is synchronous and each extension is caught:
+    /// an extension that panics does not own the key, and the one behind it is still asked. The
+    /// alternative is a keystroke that vanishes because of a bug in something the person installed.
+    pub fn key_to_extensions(&self, key: &crate::extensions::KeyEventView) -> crate::extensions::KeyAction {
+        use crate::extensions::KeyAction;
+        let extensions = Arc::clone(&self.shared).extensions.clone();
+        for NamedExtension { name, extension } in &extensions {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| extension.on_key(key))) {
+                Ok(KeyAction::Consume) => return KeyAction::Consume,
+                Ok(KeyAction::Pass) => continue,
+                Err(panic) => {
+                    tau_agent::discard_panic(panic);
+                    // The same bounded reporter every other hook uses: a key held down against an
+                    // extension that falls over would otherwise print a notice per keystroke.
+                    self.extension_panicked(name, "a key");
+                }
+            }
+        }
+        KeyAction::Pass
+    }
+
     pub fn render_custom_message(&self, message: &tau_agent::CustomMessage, expanded: bool) -> Option<String> {
         // One guard, in one place: the same answer a frame gets from `draw_opinions`.
         self.draw_opinions().message(message, expanded)

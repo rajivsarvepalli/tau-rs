@@ -471,6 +471,11 @@ impl App {
     }
 
     /// Whether a list or an input box has the keyboard.
+    /// Whether tool output is opened out, which is what the fold key toggles.
+    pub fn expanded(&self) -> bool {
+        self.expanded
+    }
+
     pub fn has_modal(&self) -> bool {
         self.modal.is_some()
     }
@@ -1365,6 +1370,18 @@ impl App {
         }
     }
 
+    /// Offer a key to the extensions, after every binding has declined it. `true` means one took it.
+    ///
+    /// The position is the whole design: bound keys -- interrupt, quit, the fold, the pickers --
+    /// are answered above this line and never offered, so no extension can make Tau harder to
+    /// leave, and a question on the screen keeps its answer keys. What is left is what would
+    /// otherwise have gone to the editor as text, which is a thing an extension can reasonably
+    /// want, and taking it does not trap anyone.
+    fn took_a_key(&mut self, key: &KeyEvent) -> bool {
+        let Some(session) = &self.session else { return false };
+        session.key_to_extensions(&crate::keys::view_of(key)) == tau_coding::extensions::KeyAction::Consume
+    }
+
     fn key(&mut self, key: KeyEvent) {
         if self.modal.is_some() {
             if !self.hold_key() {
@@ -1387,6 +1404,7 @@ impl App {
         }
         match self.keymap.action(&key) {
             Some(action) => self.act(action),
+            None if self.took_a_key(&key) => {}
             None => {
                 // A prompt that comes back from the history is not being typed. It gets no
                 // suggestions: their list would take the arrow keys from the history.

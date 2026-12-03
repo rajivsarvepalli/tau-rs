@@ -1893,3 +1893,60 @@ pair — turn the mode with the command, and read what the strip says.
 looking for `>`. The glyph is `›`. The test failed, and the screen dump it printed showed the real
 behavior was *right* — strip clipped, input intact. An assertion that fails because it mis-spells the
 world is cheap; one that passes because it never looked is not.
+
+
+### 48. A key an extension may have, and the two it may not
+
+`Extension::on_key` — the second of the three features that `docs/upstream.md` had been carrying as
+one line ("widgets, key interceptors, replacing the main view"). Widgets landed as #53; this is the
+interceptor; replacing the main view stays a gap, and the page says so.
+
+The interesting part is not the hook. It is **what it cannot touch**, and how that is enforced:
+
+```rust
+match self.keymap.action(&key) {
+    Some(action) => self.act(action),      // interrupt, quit, the fold: never offered
+    None if self.took_a_key(&key) => {}    // here, and only here
+    None => { /* the editor */ }
+}
+```
+
+**The boundary is drawn by position, not by a forbidden list.** A list of names an extension may not
+take goes stale the day someone adds a binding, and "which keys are protected" becomes a second
+source of truth that drifts from the keymap. Placing the intercept *after* the keymap declines means
+the keymap is the only definition of what is Tau's, and quitting stays impossible to make harder —
+an extension that could take Ctrl+C would turn "press it again" into a suggestion.
+
+Same argument for modals: a question or a list on screen owns every key, because eating the answer to
+a question is the one thing a person cannot recover by typing it again. That is why the intercept
+sits inside the non-modal branch rather than at the top of `on_key`.
+
+**Synchronous, while nearly every other extension hook is async.** This is the path a keystroke
+takes. An await here means the keyboard waits on a future an extension controls — or the key is not
+actually intercepted. A frozen keyboard is worse than a frozen redraw, and much worse than a slow
+one, so `on_key` cannot block, and the guide says plainly not to start anything from it that has to
+be waited for.
+
+**A panicking extension does not own the key**, and the next one is still asked. Failure reporting is
+the existing bounded `extension_panicked`, so holding a key down against a broken extension produces
+three notices and then quiet, not a notice per keystroke.
+
+**One spelling, proved by round trip.** The view carries `ctrl+o`, `f5`, `enter` — the text a person
+writes under `[tui.keybindings]`. My first version reused `label()`, which spells for a *human
+reading* `/hotkeys`: `Ctrl+O`, `A`. Caught by the test that compared offered keys and got
+`["A", "-", "X", ...]` while the file typed `a-x-b`. So `spell()` was written as the exact inverse of
+`parse_key`, and the test asserts the property rather than a table: for fourteen key shapes,
+`parse_key(spell(Key::of(event))) == Key::of(event)`. Shift folds out of character keys on both sides
+(`shift+a` is `a`), matching how `Key::of` already treats them.
+
+**And one test expectation of mine was simply wrong.** Typing `a-x-b` with `x` consumed sends
+`a--b`, not `a-b` — taking a key removes that keystroke and nothing else; it is not a delete-backwards.
+The code was right and the assertion was the bug. Worth writing down because the tempting reading of
+that failure was "the intercept is eating neighbours".
+
+I also assert the **sent prompt**, not the caret: `said(&provider)` returning `["a--b"]` says the key
+was gone where it matters. The in-memory terminal does not draw the editor line in a way a substring
+check can reach, and an assertion that depends on that would have been a test of the harness.
+
+Verified by disconnection: disabling the TUI call site sends `a-x-b` (test fails); turning `Consume`
+into `continue` in the dispatch fails the ordering and panic tests. Both directions.

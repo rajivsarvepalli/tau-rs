@@ -1503,3 +1503,88 @@ async fn a_short_terminal_keeps_the_input_and_gives_up_the_widgets() {
     let drawn = ["one", "two", "three", "four", "five"].iter().filter(|line| roomy.contains(**line)).count();
     assert_eq!(drawn, 4, "the strip is capped at four rows:\n{roomy}");
 }
+
+/// An extension that takes one named key, and records every key it was offered.
+struct KeyEater {
+    key: &'static str,
+    offered: Arc<Mutex<Vec<String>>>,
+}
+
+impl Extension for KeyEater {
+    fn name(&self) -> &str {
+        "key-eater"
+    }
+
+    fn on_key(&self, key: &tau_coding::extensions::KeyEventView) -> tau_coding::extensions::KeyAction {
+        self.offered.lock().unwrap().push(key.key.clone());
+        if key.key == self.key {
+            return tau_coding::extensions::KeyAction::Consume;
+        }
+        tau_coding::extensions::KeyAction::Pass
+    }
+}
+
+#[tokio::test]
+async fn an_extension_that_takes_a_key_stops_it_reaching_the_input() {
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::clone(&offered);
+    let mut harness = Harness::start(vec![FakeTurn::text("answer")], move |options, _cwd| {
+        options.extensions = vec![Arc::new(KeyEater { key: "x", offered })];
+    })
+    .await;
+
+    harness.enter("a-x-b").await;
+
+    // What the model was asked is the input as it survived the intercept: the taken key left no
+    // mark, and the keys around it behaved exactly as they always did. Asserting the send rather
+    // than the caret position says the key was gone where it matters, not just on the frame.
+    let sent = said(&harness.provider);
+    // `a-x-b` with the `x` gone is `a--b`: the two hyphens stay, because taking a key removes that
+    // keystroke and nothing else -- it is not a delete-backwards, and an intercept that also
+    // swallowed a neighbour would be a much worse bug to find from the screen alone.
+    assert_eq!(sent, ["a--b"], "the intercepted key reached the model, or took something with it: {sent:?}");
+    // The extension was asked about every key no binding claimed, in the order typed, and the taken
+    // one is spelled the way a person would write it under `[tui.keybindings]`.
+    assert_eq!(asked.lock().unwrap().clone(), ["a", "-", "x", "-", "b"], "the keys offered were not the ones typed");
+}
+
+#[tokio::test]
+async fn a_bound_key_is_never_offered_to_an_extension() {
+    // Interrupting, quitting and the fold are answered before the intercept, so no extension can
+    // make Tau harder to leave. `ctrl+o` is bound; this extension names it and is never asked.
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::clone(&offered);
+    let mut harness = Harness::start(vec![FakeTurn::text("answer")], move |options, _cwd| {
+        options.extensions = vec![Arc::new(KeyEater { key: "ctrl+o", offered })];
+    })
+    .await;
+
+    harness.key(KeyCode::Char('o'), KeyModifiers::CONTROL);
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|key| key == "ctrl+o"), "a bound key was offered anyway: {asked:?}");
+    // The binding still did its own job: `ctrl+o` opens the fold, which is a state the app keeps.
+    assert!(harness.app.expanded(), "the bound key was swallowed by the intercept");
+}
+
+#[tokio::test]
+async fn a_key_typed_while_a_list_is_up_goes_to_the_list() {
+    // A modal owns the keys while it is on screen. An extension that took one there could eat the
+    // answer to a question or the letter that filters a list, which is the one class of key a person
+    // cannot recover by typing it again -- so the intercept sits below the modal, not beside it.
+    let offered = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::clone(&offered);
+    let mut harness = Harness::start(vec![FakeTurn::text("answer")], move |options, _cwd| {
+        options.extensions = vec![Arc::new(KeyEater { key: "x", offered })];
+    })
+    .await;
+
+    // Open the session list, which is a modal, then type the key this extension claims.
+    harness.enter("/resume").await;
+    assert!(harness.app.has_modal(), "the list did not open: \n{}", harness.screen().join("\n"));
+    harness.press(KeyCode::Char('x'));
+
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.contains(&"x".to_owned()), "the extension was offered a key while a list had it: {asked:?}");
+    // And the key did what the list does with a letter: it filtered.
+    harness.assert_shows("x");
+}

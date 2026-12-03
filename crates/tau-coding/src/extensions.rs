@@ -42,6 +42,32 @@ pub struct InputEvent {
     pub while_running: bool,
 }
 
+/// What an extension says about a key press, in the one place a key press is offered to it: a key
+/// that no binding of Tau's claimed. See [`Extension::on_key`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Not this extension's key. Give it to the editor, and offer it to the next extension.
+    #[default]
+    Pass,
+    /// This extension took the key. It reaches nothing else -- not the editor, not the next
+    /// extension.
+    Consume,
+}
+
+/// A key press, in the form an extension may hold: no terminal library types cross this boundary,
+/// so an extension does not depend on which crate is reading the terminal today.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyEventView {
+    /// A short canonical spelling: `f2`, `ctrl+g`, `shift+f2`, `alt+p`, `enter`, `backspace`.
+    /// A plain printable character is its own name.
+    pub key: String,
+    /// The character typed, when the key typed one. `ctrl+g` has none; `shift+a` is `A`.
+    pub character: Option<char>,
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
 /// What an extension does with input.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum InputAction {
@@ -577,6 +603,27 @@ pub trait Extension: Send + Sync {
     fn on_input<'a>(&'a self, input: &'a InputEvent, context: &'a ExtensionContext) -> BoxFuture<'a, InputAction> {
         let _ = (input, context);
         Box::pin(async { InputAction::Continue })
+    }
+
+    /// A key that no binding of Tau's claimed, offered before the editor sees it. The first
+    /// extension to return [`KeyAction::Consume`] wins, and the key reaches nothing after that.
+    ///
+    /// **Synchronous, on purpose, while nearly every other hook is not.** This is in the path a
+    /// keystroke takes. An async hook here would mean either a key that waits on a future an
+    /// extension controls, or a keyboard that is not really intercepted at all; a frozen keyboard is
+    /// worse than a frozen redraw, and much worse than a slow one. So: do not block in here, and do
+    /// not start anything that has to be waited for -- register a tool or a command for that.
+    ///
+    /// What is *not* offered, and no extension can have:
+    ///
+    /// - a key while a question or a list is on screen, which belongs to the modal;
+    /// - a key that a binding answers to, including the ones that interrupt and quit. Quitting is
+    ///   not something a dependency gets to make harder, and an extension that could take Ctrl+C
+    ///   would turn "press it twice" into a suggestion.
+    ///
+    /// A panicking extension does not own the key, and the rest are asked.
+    fn on_key(&self, _key: &KeyEventView) -> KeyAction {
+        KeyAction::Pass
     }
 
     /// Before a tool runs, with its checked arguments. The first extension to block wins.
