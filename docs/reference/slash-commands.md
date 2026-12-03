@@ -13,6 +13,7 @@ choose from need the interface.
 | `/new` | Start a new session, with the same model. |
 | `/resume [session-id]` | Resume a session by id or unique id prefix, or browse, archive and restore sessions across projects. |
 | `/tree` | Go back to an earlier point of this session. Nothing is deleted; the next message starts a new branch. |
+| `/retry [what to do differently]` | Ask the last thing you said again, from just before it. Any text you add is put after the original as its own paragraph, so `/retry focus on the locks` re-asks the same question with that said. The answer you rejected stays in the tree; `/tree` shows it. |
 | `/fork` | Copy this conversation into a new session and continue there. |
 | `/label [text]` | Bookmark this point of the conversation; without text, remove the bookmark. |
 | `/name <new name>` | Rename the current session. |

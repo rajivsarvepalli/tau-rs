@@ -75,6 +75,16 @@ an automatic title. Set `session_naming = false` in `config.toml` to turn it off
 
 ## Going back: the session is a tree
 
+`/retry` is the one-step case of that: it goes back to just before the last thing you said, and
+says it again. Anything you add after the command is put after the original as its own paragraph, so
+`/retry focus on the lock ordering` re-asks the same question with that said — the guidance is part of
+what the model is asked, not a mode the session switches into.
+
+**The answer you rejected is not deleted.** It stays in the tree, off the active branch, reachable
+with `/tree`. "That was wrong" is not the same request as "never show it to me again", and a second
+attempt is quite often worse than the first, so the comparison has to survive. What changes is where
+your next message goes.
+
 `/tree` shows the conversation as a tree and lets you go back to any earlier point.
 **Ctrl+F** shows only bookmarks, **Ctrl+T** toggles tool-call rows, and **Ctrl+L** toggles
 bookmark times. These controls keep your typed search.

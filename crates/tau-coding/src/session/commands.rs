@@ -225,6 +225,15 @@ impl CodingSession {
             "resume" if args.is_empty() => open(Picker::Sessions),
             "resume" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.switch_to(SessionTarget::Resume(args.to_owned())).await?)),
             "tree" => open(Picker::Tree),
+            "retry" => match self.retry(args).await {
+                // The run is going, and the events will show it. `NotACommand` here would be the
+                // worst possible answer: a frontend told "not a command" sends the line, so `/retry`
+                // would type `/retry` to the model.
+                Ok(_) => CommandOutcome::Frontend(FrontendAction::Resync(Some("Asking that again. /tree shows the answer you left behind.".to_owned()))),
+                // A retry that cannot start is an answer, not a failure of Tau.
+                Err(SessionError::Invalid(error) | SessionError::Busy(error)) => message(error),
+                Err(error) => return Err(error),
+            },
             "fork" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.fork(None).await?)),
             "label" => {
                 let Some(point) = self.tree().into_iter().find(|row| row.active) else { return Ok(message("There is nothing to bookmark yet.")) };

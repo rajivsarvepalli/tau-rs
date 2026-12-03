@@ -1042,6 +1042,14 @@ impl CodingSession {
     /// Anything that asks "what is the current state" wants this. Reading the file instead finds,
     /// along with what is true now, what was true in a conversation the person walked away from —
     /// and the two are not told apart by the order they were written in.
+    /// The entry the next message will be a child of, when there is one. A frontend compares this
+    /// before and after a command to find out whether the conversation moved somewhere else, which
+    /// is the difference between redrawing a screen that is already right and rebuilding one that
+    /// is not.
+    pub fn leaf_id(&self) -> Option<String> {
+        self.core().leaf_id.clone()
+    }
+
     pub fn line(&self) -> Vec<SessionEntry> {
         let core = self.core();
         match core.leaf_id.as_deref().and_then(|leaf| tau_agent::session::path_to_entry(&core.entries, leaf).ok()) {

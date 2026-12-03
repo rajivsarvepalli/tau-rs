@@ -4,6 +4,7 @@ mod huggingface;
 mod key_interceptors;
 mod lifecycle;
 mod naming;
+mod retry;
 mod shell_prefix;
 
 use std::path::{Path, PathBuf};
