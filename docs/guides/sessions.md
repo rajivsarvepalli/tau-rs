@@ -81,7 +81,9 @@ says it again. Anything you add after the command is put after the original as i
 what the model is asked, not a mode the session switches into.
 
 **The answer you rejected is not deleted.** It stays in the tree, off the active branch, reachable
-with `/tree`. "That was wrong" is not the same request as "never show it to me again", and a second
+with `/tree`, and it is bookmarked `retried` so the dead end explains itself — several abandoned lines
+with no reason are harder to read a week later than one. A branch you labelled yourself keeps your
+label: `/retry` will not overwrite the one annotation you wrote on purpose. "That was wrong" is not the same request as "never show it to me again", and a second
 attempt is quite often worse than the first, so the comparison has to survive. What changes is where
 your next message goes.
 
