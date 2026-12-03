@@ -2237,3 +2237,45 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 56. A file Tau would not read, and then wrote over
+
+The memory extension has always refused to read `~/.tau/memory.md` past 256 KB — `load_at` answers
+`Vec::new()` for a missing file, an unreadable one and an oversized one, all three, because opening a
+session must not fail over a notes file. That is right for a prompt. It was also the only reader, and
+the writer used it:
+
+```rust
+let mut notes = Self::load_at(&path);   // "no notes" — from a file of 262 KB
+change(&mut notes);
+write_private_atomic(&path, ...);       // 11 bytes on disk
+```
+
+So a person whose notes grew past the cap lost all of them the moment the agent remembered one more
+thing, and the tool said `Remembered:`. Reproduced before touching it:
+
+```text
+before: 262168 bytes, has fact: true
+update said: Ok(Saved { notes: ["a new note"], evicted: [] })
+after: 11 bytes, fact still there: false
+```
+
+**The fix is a distinction, not a check**: `read_at` answers `Absent`, `Notes` or `Unreadable(why)`,
+`load_at` collapses that for the prompt exactly as before, and `update` refuses to write on
+`Unreadable`. Three states rather than one, because "there is nothing here" and "I cannot tell what is
+here" are different facts and only one of them licenses overwriting.
+
+That is the rule the rest of Tau already follows — `config.rs` maps `NotFound` to defaults and every
+other read error to `ConfigError`, `state.rs` returns `StateError::Invalid` rather than a fresh state,
+`credentials.rs` refuses to parse a damaged store into an empty one. The extension had drifted from it
+because the drift was free at read time and only expensive at write time.
+
+`list_memories` got the same treatment: it used to answer `Nothing remembered yet.` for an oversized
+file, which is the worst sentence this tool can produce — it reads as though the notes had never been
+worth keeping, exactly when they are all still on the disk and unreachable.
+
+Four tests, each verified by putting the old line back: `a_file_too_big_to_read_is_left_alone_rather_
+than_replaced`, `a_file_that_is_not_text_is_left_alone_too` and `forgetting_into_an_unreadable_file_
+refuses_as_well` all fail against `Self::load_at(&path)`, and
+`listing_says_what_is_wrong_rather_than_that_nothing_is_remembered` fails against `Memory::load`. They
+assert on the bytes as well as the message: the file must be byte for byte what it was.
