@@ -558,9 +558,20 @@ impl Widget for PlanWidget {
 `render` is synchronous and runs on every frame, because the line has to be true on the frame it
 appears on — a widget whose text is cached from an earlier event says something the session stopped
 being. Keep it cheap. What it may see is a snapshot: the directory, the model, whether a turn is
-running, how many messages there are, the session's name. It cannot call back into the session, and
-that is not an oversight: a widget holding the draw path while waiting on a lock the draw path holds
-would show up as an interface that stops redrawing, in a feature that is decoration.
+running, how many messages there are, the session's name, the turn and token counts, and the cost.
+It cannot call back into the session, and that is not an oversight: a widget holding the draw path
+while waiting on a lock the draw path holds would show up as an interface that stops redrawing, in a
+feature that is decoration.
+
+The money and token figures are **the session's own** — the same `SessionStats` that `/session`
+prints and the sidebar shows. That matters more than it sounds like it does: an extension that keeps
+its own tally of cost will eventually disagree with the number Tau prints, in a screen where both are
+visible at once. And `estimated_cost` is an `Option` for the reason `SessionStats` gives it one — some
+models have no known price, and a total computed across them is a number too low to trust. A widget
+that turns `None` into `$0.00` is telling the person the conversation was free.
+
+(A test now asserts the widget's numbers *are* the session's numbers, which is the only way the claim
+stays true when someone changes how stats are counted.)
 
 Three limits are the design, not the fine print:
 

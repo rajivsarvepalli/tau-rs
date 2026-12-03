@@ -200,10 +200,13 @@ pub trait Widget: Send + Sync {
 /// What a widget may see: a snapshot of the figures a status line is made of, with no way back to
 /// the session.
 ///
-/// The list is short on purpose, and every field is something the session already keeps. Cost and
-/// token totals are *not* here because the session does not expose them — an extension that wants a
-/// cost line keeps its own tally from the events, which is what `budget` does — and a field that a
-/// widget learns to read as zero because nobody fills it in is worse than no field.
+/// The figures are the ones the session already computes for `/session` and the sidebar, which is
+/// why cost is here: an extension asked to draw a line about money should be shown the same number
+/// Tau shows, not keep a private tally that can disagree with it.
+///
+/// `None` on `estimated_cost` means what [`crate::stats::SessionStats::estimated_cost`] means: some
+/// request in this conversation has no known price, so a total would be a number too low to trust.
+/// A cost widget that reads that as zero and prints `$0.00` is the bug this field's shape prevents.
 #[derive(Debug, Clone)]
 pub struct WidgetView {
     /// The project directory, as the session holds it.
@@ -216,6 +219,16 @@ pub struct WidgetView {
     pub message_count: usize,
     /// The session's name, when it has one.
     pub session_name: Option<String>,
+    /// Tokens the model has been given: fresh input plus everything read from and written to the
+    /// cache, which is the number the context is measured by.
+    pub input_tokens: u64,
+    /// Tokens the model has produced.
+    pub output_tokens: u64,
+    /// What the conversation has cost, in US dollars, when every request has a known price.
+    pub estimated_cost: Option<f64>,
+    /// How many times the person has asked for something, which is not the number of messages when
+    /// one answer makes several.
+    pub turn_count: u64,
 }
 
 /// What a session's extensions asked to draw, in a form a frame can hold.
@@ -850,7 +863,17 @@ mod widget_tests {
     use std::sync::Arc;
 
     fn view(running: bool) -> WidgetView {
-        WidgetView { cwd: "/work".into(), model: "fake/model".into(), running, message_count: 3, session_name: None }
+        WidgetView {
+            cwd: "/work".into(),
+            model: "fake/model".into(),
+            running,
+            message_count: 3,
+            session_name: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            estimated_cost: None,
+            turn_count: 0,
+        }
     }
 
     fn opinions(widgets: Vec<Arc<dyn Widget>>) -> DrawOpinions {
@@ -921,6 +944,40 @@ mod widget_tests {
         // terminal, so every front end behaves alike.
         let opinions = opinions(vec![Arc::new(Panicking), Arc::new(Static("after the panic"))]);
         assert_eq!(opinions.widget_lines(&view(false)), ["after the panic"]);
+    }
+
+    #[test]
+    fn the_figures_a_widget_is_handed_are_the_ones_the_session_reports() {
+        // The point of putting cost and tokens in the view rather than letting each widget keep a
+        // tally: two numbers for one thing is a bug waiting to be drawn. This checks the shape --
+        // an unknown price is `None`, not zero -- which is the half that a widget can get wrong
+        // silently, printing `$0.00` for a conversation that has cost something.
+        let mut view = WidgetView {
+            cwd: "/work".into(),
+            model: "fake/model".into(),
+            running: false,
+            message_count: 3,
+            session_name: None,
+            input_tokens: 1200,
+            output_tokens: 340,
+            estimated_cost: None,
+            turn_count: 2,
+        };
+        let unknown = opinions(vec![Arc::new(SeesFigures)]).widget_lines(&view);
+        assert_eq!(unknown, ["2 turns, 1200 in, 340 out, price unknown"], "{unknown:?}");
+
+        view.estimated_cost = Some(1.5);
+        let priced = opinions(vec![Arc::new(SeesFigures)]).widget_lines(&view);
+        assert_eq!(priced, ["2 turns, 1200 in, 340 out, $1.50"], "{priced:?}");
+    }
+
+    struct SeesFigures;
+
+    impl Widget for SeesFigures {
+        fn render(&self, view: &WidgetView) -> Option<String> {
+            let price = view.estimated_cost.map_or("price unknown".to_owned(), |cost| format!("${cost:.2}"));
+            Some(format!("{} turns, {} in, {} out, {price}", view.turn_count, view.input_tokens, view.output_tokens))
+        }
     }
 
     #[test]

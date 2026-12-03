@@ -2024,3 +2024,48 @@ Verified by disconnection: skipping the branch-back (feeding `branch_to`'s resul
 of the seven session tests, most visibly by the conversation *growing* instead of branching —
 `["user","assistant","user","assistant","user","assistant"]`, which is what a retry that is really an
 "ask again on top" looks like.
+
+### 51. The cost figures were there all along, and I had written that they were not
+
+`WidgetView` shipped without cost and tokens, and the doc comment explained why: *"Cost and token
+totals are not here because the session does not expose them — an extension that wants a cost line
+keeps its own tally from the events."* I believed that, wrote it in the code, and repeated it in the
+journal.
+
+**It was wrong.** `CodingSession::stats()` returns a full `SessionStats` — `turn_count`,
+`input_tokens`, `output_tokens`, `estimated_cost` — and it has been reachable from extensions the
+whole time through `context.session.stats()`, which is exactly what `budget` uses. I had grepped two
+files, found nothing, and written a design rationale for the absence.
+
+The damage is not just a bad comment. The field's absence pushed a widget toward keeping its own
+tally, which is the design that ends with **two numbers for one thing** on the same screen: `$1.40`
+above the input and `$1.12` in the sidebar, both "cost so far". That is the actual failure mode of
+duplicated derived state, and I had built it into the recommended path while documenting it as a
+constraint.
+
+Now:
+
+```rust
+pub struct WidgetView {
+    // ...
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub estimated_cost: Option<f64>,   // None = a price is unknown, not zero
+    pub turn_count: u64,
+}
+```
+
+filled from `self.stats()` once per frame, and a test that draws a widget and compares its text to
+`session.stats()` field by field — because the claim "widgets see the session's numbers" is otherwise
+a comment again, and comments are how I got here.
+
+`estimated_cost`'s `Option` is worth its weight in the widget context specifically: `None` means *some
+request has no known price*, so a total would be too low to trust. A widget that writes
+`format!("${:.2}", cost.unwrap_or_default())` prints `$0.00` for a conversation that cost money — the
+most convincing kind of wrong number, since it looks like a measurement.
+
+**The lesson, stated where I will meet it again:** "the API does not expose X" is a claim about the
+API, and it costs one more grep to check. I searched for `pub fn cost|pub fn usage` — the two names I
+expected — and did not look at what the status line and `/session` are built from, which was the
+obvious place to look *first* for figures a UI already displays. Derive the question from the
+presentation, not from the field name I would have chosen.
