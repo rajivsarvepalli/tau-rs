@@ -208,7 +208,17 @@ mod tests {
         // The strip is the part a person sees without typing, so its two states are the whole test:
         // one line while planning, and nothing at all when not.
         let widget = PlanWidget { on: Arc::new(AtomicBool::new(true)) };
-        let view = tau_coding::extensions::WidgetView { cwd: "/work".into(), model: "fake/model".into(), running: false, message_count: 0, session_name: None };
+        let view = tau_coding::extensions::WidgetView {
+            cwd: "/work".into(),
+            model: "fake/model".into(),
+            running: false,
+            message_count: 0,
+            session_name: None,
+            input_tokens: 0,
+            output_tokens: 0,
+            estimated_cost: None,
+            turn_count: 0,
+        };
         assert_eq!(widget.render(&view).as_deref(), Some("plan mode on -- read-only: no files will change"));
 
         let busy = tau_coding::extensions::WidgetView { running: true, ..view.clone() };

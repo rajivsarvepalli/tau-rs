@@ -5,7 +5,10 @@ mod key_interceptors;
 mod lifecycle;
 mod naming;
 mod retry;
+
 mod shell_prefix;
+#[cfg(test)]
+mod widget_figures_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

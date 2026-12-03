@@ -1169,12 +1169,20 @@ impl CodingSession {
     /// the lock the draw path is holding, and a deadlock in a decoration would be a hard thing to
     /// explain to the person whose input just stopped redrawing.
     pub fn widget_view(&self) -> crate::extensions::WidgetView {
+        // Recomputed per frame, like `/session` computes it on demand. It walks the conversation's
+        // usage, which is a loop over the messages of one branch -- the same cost the sidebar pays,
+        // and the reason this is a snapshot taken once per frame rather than a field per widget.
+        let stats = self.stats();
         crate::extensions::WidgetView {
             cwd: self.cwd().to_path_buf(),
             model: self.model().key(),
             running: self.is_running(),
             message_count: self.messages().len(),
             session_name: self.session_name(),
+            input_tokens: stats.input_tokens,
+            output_tokens: stats.output_tokens,
+            estimated_cost: stats.estimated_cost,
+            turn_count: stats.turn_count,
         }
     }
 
