@@ -2069,3 +2069,42 @@ API, and it costs one more grep to check. I searched for `pub fn cost|pub fn usa
 expected — and did not look at what the status line and `/session` are built from, which was the
 obvious place to look *first* for figures a UI already displays. Derive the question from the
 presentation, not from the field name I would have chosen.
+
+### 52. A shared file the harness truncated between two spawns
+
+`of_several_that_choose_the_same_id_at_once_one_gets_it` failed on `Tests (ubuntu-latest)` with
+`expected 5 refusals, got 4` — a session-id concurrency test, on a branch that touches neither
+sessions nor ids. The sixth line of the dumped stderr said what actually happened:
+
+```
+tau: invalid fake provider script: EOF while parsing a value at line 1 column 0
+```
+
+`Sandbox::command()` writes the scripted answers to `root/script.json`, and the test builds six
+commands **in a loop that spawns as it goes**. Each write truncates the path before refilling it, so a
+child that started between two of them could read an empty file — and then it was neither a win nor a
+refusal, just a wrong count with no explanation attached.
+
+Three things came out of it:
+
+**The fix is to skip the write when the file already says this.** The path is the contract — two other
+tests write `script.json` themselves after building a command — so a per-process path was the wrong
+shape, and atomic rename would have been a Windows hazard with six readers. An identical-content write
+is not needed by anything, and skipping it removes the window entirely.
+
+**The test now fails with what each run said.** A count assertion that fires when a run died for an
+unrelated reason is a test that hides its own harness. The new assertion classifies stderr first: any
+message that is not the refusal is printed. That is the line that turned a five-minute mystery into a
+one-glance diagnosis when CI hit it — the harness *had* dumped the outputs, which is why this was
+solvable at all; the assertion just hadn't separated "wrong count" from "wrong reason".
+
+**Two tests record the finding, because a fixed race you cannot demonstrate is a story.**
+`an_empty_script_file_fails_with_the_message_ci_saw` proves the causal chain by writing the empty file
+on purpose and requiring CI's exact message. `building_a_command_twice_with_the_same_answers_leaves_the_
+script_alone` proves the fix by mtime, and checks the other half too — a *different* answer set still
+rewrites, so this is not "never write again".
+
+I could not reproduce the failure on this machine: ten attempts of the old code under load ran clean,
+because every write finished before the next spawn. That is the same asymmetry as the last four
+timing bugs — macOS and Linux runners expose races a dev box hides — and it is why the proof here is
+the mechanism forced on purpose, not a passing attempt count.

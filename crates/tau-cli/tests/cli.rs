@@ -45,7 +45,16 @@ impl Sandbox {
     fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
         let script = self.root.path().join("script.json");
         let turns: Vec<Value> = answers.iter().map(|text| serde_json::json!({"text": text})).collect();
-        std::fs::write(&script, serde_json::to_string(&turns).unwrap()).unwrap();
+        let text = serde_json::to_string(&turns).unwrap();
+        // Write only when the file does not already say this. A test that spawns several programs
+        // builds their commands in turn, and each `write` truncates the one path before refilling it
+        // -- so a child that starts between two of them can read an empty file and die with
+        // `invalid fake provider script: EOF while parsing a value at line 1 column 0`, which is a
+        // story about the test harness and not about the thing under test. `ubuntu-latest` found it;
+        // a machine fast enough to finish each write before the next spawn never does.
+        if std::fs::read_to_string(&script).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&script, text).unwrap();
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
         command
             .args(arguments)
@@ -670,6 +679,12 @@ fn of_several_that_choose_the_same_id_at_once_one_gets_it() {
     let outputs: Vec<_> = children.into_iter().map(|child| child.wait_with_output().unwrap()).collect();
     let won = outputs.iter().filter(|output| output.status.success()).count();
     let said: Vec<String> = outputs.iter().map(|output| String::from_utf8_lossy(&output.stderr).into_owned()).collect();
+    // Every failure must be the refusal this test is about. Without this, a run that died for a
+    // reason nobody was looking for -- a harness race over the scripted answer, once -- simply made
+    // the counts wrong, and "expected 5 refusals, got 4" says nothing about what the sixth did
+    // instead. Fail with the thing each one actually said.
+    let other: Vec<&String> = said.iter().filter(|said| !said.is_empty() && !said.contains("A session with the id the-one already exists.")).collect();
+    assert!(other.is_empty(), "runs failed for a reason other than the id being taken: {other:?}");
     assert_eq!(won, 1, "{said:?}");
     let refused = said.iter().filter(|said| said.contains("A session with the id the-one already exists.")).count();
     assert_eq!(refused, 5, "{said:?}");
@@ -874,4 +889,32 @@ fn the_extensions_listing_shows_what_your_settings_leave_out() {
         "the stock build has no extensions to leave out, so nothing should appear as removed: {}",
         read["inThisTau"]
     );
+}
+#[test]
+fn an_empty_script_file_fails_with_the_message_ci_saw() {
+    // The diagnosis, proved: a child that reads the shared script while it is truncated gets an
+    // empty file, and that produces the exact line from the ubuntu failure -- which is neither a
+    // win nor the id refusal, so the counts came out wrong with no explanation.
+    let sandbox = Sandbox::new();
+    let mut command = sandbox.command(&["done"], &["-p", "work"]);
+    std::fs::write(sandbox.root.path().join("script.json"), "").unwrap();
+    let output = command.stdin(Stdio::null()).output().unwrap();
+    let err = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "an empty script was somehow fine: {err}");
+    assert!(err.contains("invalid fake provider script") && err.contains("EOF while parsing"), "{err}");
+}
+
+#[test]
+fn building_a_command_twice_with_the_same_answers_leaves_the_script_alone() {
+    // The fix itself: no truncation between two identical builds, which is what six spawned
+    // children were racing against.
+    let sandbox = Sandbox::new();
+    let _ = sandbox.command(&["done"], &["-p", "work"]);
+    let path = sandbox.root.path().join("script.json");
+    let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let _ = sandbox.command(&["done"], &["-p", "work"]);
+    assert_eq!(first, std::fs::metadata(&path).unwrap().modified().unwrap(), "the second build rewrote the file another child may be reading");
+    // A different answer set still wins, so this is not just "never write again".
+    let _ = sandbox.command(&["other"], &["-p", "work"]);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("other"));
 }
