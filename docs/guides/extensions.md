@@ -594,7 +594,10 @@ impl Extension for Vimish {
     fn on_key(&self, key: &KeyEventView) -> KeyAction {
         match key.key.as_str() {
             // The canonical spelling: the same text a person writes under `[tui.keybindings]`.
-            "ctrl+k" => KeyAction::Consume,
+            // `ctrl+g` is a key no Tau binding answers to. Choose one of those -- a bound key is
+            // never offered, so `"ctrl+k"` here would quietly do nothing, because Ctrl+K is the
+            // command menu.
+            "ctrl+g" => KeyAction::Consume,
             _ => KeyAction::Pass,
         }
     }
@@ -619,6 +622,24 @@ So what an extension can take is exactly the input that would otherwise have gon
 text. That boundary is drawn by position — the intercept runs after the keymap declines — rather
 than by a list of forbidden names, which is the kind of list that goes stale the day someone adds a
 binding.
+
+### What a key handler cannot be
+
+`on_key` returns before anything is awaited, so it can only do what is finished by the time it
+returns. That rules out more than it first looks like. A key that turns a mode on and off *for the
+model* — the way `plan-mode`'s `/plan` does — is not one of them: the command tells the conversation
+the rules changed, and a hook that cannot `await` cannot send that message. What you would get is an
+extension that flips its own flag and leaves the model working under the old rules, which is worse
+than no key at all: the person believes something happened that the model never heard about.
+
+So a key may: move the extension's own view state, mark something, consume a keystroke that would
+otherwise insert a character. A key may not: change anything the model has to be told about, run a
+tool, or ask a question. Those belong in a command or a tool, which are awaited, and a key handler
+can be the thing that *opens* one only if the state it changes is entirely the extension's own.
+
+If a key and a command can both reach the same state, keep one owner: let the command be the thing
+that changes it, and have the key do no more than put that command in the input. Two half-implementations
+of one transition is how they start disagreeing.
 
 The first extension to return `Consume` wins and the key reaches nothing after it. An extension that
 panics does not own the key, and the next one is still asked; its failure is reported the same

@@ -622,6 +622,11 @@ pub trait Extension: Send + Sync {
     ///   would turn "press it twice" into a suggestion.
     ///
     /// A panicking extension does not own the key, and the rest are asked.
+    ///
+    /// Because this returns before anything is awaited, it cannot change anything the model has to
+    /// be told about: no custom message, no tool, no question. A key that flipped a mode for the
+    /// person and not for the conversation would be worse than no key -- so keep the transition in a
+    /// command or a tool, and let a key do only what is finished when it returns.
     fn on_key(&self, _key: &KeyEventView) -> KeyAction {
         KeyAction::Pass
     }
