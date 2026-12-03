@@ -104,6 +104,76 @@ impl Key {
     }
 }
 
+/// The canonical spelling of a key, in the form [`parse_key`] accepts.
+///
+/// Not [`label`], which spells for a human reading `/hotkeys` (`Ctrl+O`, `A`): an extension names a
+/// key the way a person writes it under `[tui.keybindings]`, and one spelling for both is the whole
+/// reason this function exists. A round-trip test keeps them from drifting.
+fn spell(key: &Key) -> String {
+    let mut parts = Vec::new();
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        parts.push("ctrl");
+    }
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        parts.push("alt");
+    }
+    // `Key::of` and `parse_key` both take shift off a character key -- it is part of the character
+    // -- so a spelled key never carries it, and `shift+t` and `t` stay the same key.
+    if key.modifiers.contains(KeyModifiers::SHIFT) && !matches!(key.code, KeyCode::Char(_)) {
+        parts.push("shift");
+    }
+    let name = match key.code {
+        KeyCode::Char(' ') => "space",
+        KeyCode::Enter => "enter",
+        KeyCode::Esc => "esc",
+        KeyCode::Tab => "tab",
+        KeyCode::Backspace => "backspace",
+        KeyCode::Delete => "delete",
+        KeyCode::Up => "up",
+        KeyCode::Down => "down",
+        KeyCode::Left => "left",
+        KeyCode::Right => "right",
+        KeyCode::Home => "home",
+        KeyCode::End => "end",
+        KeyCode::PageUp => "pageup",
+        KeyCode::PageDown => "pagedown",
+        KeyCode::Insert => "insert",
+        // The sign that joins the parts of a key cannot stand for itself.
+        KeyCode::Char('+') => "plus",
+        KeyCode::F(number) => return if parts.is_empty() { format!("f{number}") } else { format!("{}+f{number}", parts.join("+")) },
+        KeyCode::Char(ch) => {
+            // A key that types something spells as the character it types, lowercased the same way
+            // `Key::of` folds what arrives.
+            let folded = ch.to_lowercase().next().unwrap_or(ch);
+            return if parts.is_empty() { folded.to_string() } else { format!("{}+{folded}", parts.join("+")) };
+        }
+        other => {
+            return if parts.is_empty() { format!("{other:?}").to_lowercase() } else { format!("{}+{}", parts.join("+"), format!("{other:?}").to_lowercase()) };
+        }
+    };
+    parts.push(name);
+    parts.join("+")
+}
+
+/// A key event as an extension sees it: the same spelling `/hotkeys` shows and
+/// `[tui.keybindings]` accepts, so a person can bind a key and name it to an extension in one
+/// breath. `Key::of` runs first, which is what makes the two agree on shift and on letters that
+/// arrive folded.
+pub fn view_of(event: &KeyEvent) -> tau_coding::extensions::KeyEventView {
+    let key = Key::of(event);
+    let character = match key.code {
+        KeyCode::Char(ch) => Some(ch),
+        _ => None,
+    };
+    tau_coding::extensions::KeyEventView {
+        key: spell(&key),
+        character,
+        control: key.modifiers.contains(KeyModifiers::CONTROL),
+        alt: key.modifiers.contains(KeyModifiers::ALT),
+        shift: key.modifiers.contains(KeyModifiers::SHIFT),
+    }
+}
+
 /// Parse a key written as `ctrl+t`, `alt+enter`, `shift+tab`, `f5`, `pageup`.
 pub fn parse_key(text: &str) -> Result<Key, String> {
     let mut modifiers = KeyModifiers::NONE;
@@ -381,5 +451,57 @@ mod tests {
         let ctrl_t = press(KeyCode::Char('t'), KeyModifiers::CONTROL);
         assert_eq!((keymap.suggestion_action(&ctrl_t), keymap.action(&ctrl_t)), (Some(Action::AcceptCompletion), Some(Action::ToggleThinking)));
         assert_eq!(keymap.suggestion_action(&press(KeyCode::Tab, KeyModifiers::NONE)), None);
+    }
+}
+
+#[cfg(test)]
+mod spell_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Key, KeyCode, KeyEvent, KeyModifiers, parse_key, spell};
+    use crossterm::event::KeyEventKind;
+
+    fn pressed(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: crossterm::event::KeyEventState::NONE }
+    }
+
+    #[test]
+    fn every_spelled_key_parses_back_to_the_key_it_came_from() {
+        // The property, rather than a list of expected strings: what an extension is handed and
+        // what a person writes under `[tui.keybindings]` have to name the same key, and the only
+        // way to be sure two functions agree is to run one's output through the other.
+        let cases = [
+            pressed(KeyCode::Char('a'), KeyModifiers::NONE),
+            pressed(KeyCode::Char('A'), KeyModifiers::SHIFT),
+            pressed(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            pressed(KeyCode::Char('O'), KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+            pressed(KeyCode::Char('p'), KeyModifiers::ALT),
+            pressed(KeyCode::Char(' '), KeyModifiers::NONE),
+            pressed(KeyCode::Char('+'), KeyModifiers::NONE),
+            pressed(KeyCode::Enter, KeyModifiers::NONE),
+            pressed(KeyCode::Esc, KeyModifiers::NONE),
+            pressed(KeyCode::BackTab, KeyModifiers::NONE),
+            pressed(KeyCode::F(5), KeyModifiers::NONE),
+            pressed(KeyCode::F(2), KeyModifiers::CONTROL),
+            pressed(KeyCode::PageDown, KeyModifiers::NONE),
+            pressed(KeyCode::Up, KeyModifiers::SHIFT),
+        ];
+        for event in cases {
+            let key = Key::of(&event);
+            let spelled = spell(&key);
+            let again = parse_key(&spelled).unwrap_or_else(|error| panic!("{spelled:?} from {key:?} does not parse: {error}"));
+            assert_eq!(again, key, "{key:?} spelled {spelled:?} parsed back as {again:?}");
+        }
+    }
+
+    #[test]
+    fn a_spelling_is_what_a_person_would_type() {
+        // The round trip could in principle agree on something unreadable, so the shapes people
+        // actually compare against are pinned here as well.
+        assert_eq!(spell(&Key::of(&pressed(KeyCode::Char('o'), KeyModifiers::CONTROL))), "ctrl+o");
+        assert_eq!(spell(&Key::of(&pressed(KeyCode::Char('A'), KeyModifiers::SHIFT))), "a");
+        assert_eq!(spell(&Key::of(&pressed(KeyCode::F(5), KeyModifiers::NONE))), "f5");
+        assert_eq!(spell(&Key::of(&pressed(KeyCode::Enter, KeyModifiers::NONE))), "enter");
+        assert_eq!(spell(&Key::of(&pressed(KeyCode::Char(' '), KeyModifiers::NONE))), "space");
     }
 }
