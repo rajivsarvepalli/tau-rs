@@ -447,6 +447,36 @@ fn no_tracked_file_contains_a_merge_conflict_marker() {
 /// other test noticed, because the numbers only ever have to agree with a directory listing that no
 /// test reads.
 #[test]
+fn every_example_extension_exports_the_entry_point_install_needs() {
+    // `tau install` compiles a host that calls `the_crate::extension()` for each installed crate.
+    // An extension that does not export it builds fine inside this workspace -- nothing here ever
+    // compiles the host -- and fails only when someone tries to install it. `git-context` shipped
+    // that way: it was in the tree, in the docs, and in the count, and could not be installed.
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(root().join("extensions")).expect("extensions/ is next to the docs that count it") {
+        let directory = entry.ok().unwrap().path();
+        if !directory.is_dir() {
+            continue;
+        }
+        let lib = directory.join("src/lib.rs");
+        if !lib.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&lib).unwrap_or_else(|error| panic!("{}: {error}", lib.display()));
+        if !text.contains("pub fn extension()") {
+            missing.push(directory.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert!(missing.is_empty(), "these extensions cannot be installed by `tau install`, because they export no entry point: {missing:?}");
+}
+
+/// How many examples there are, said in the words each page uses.
+///
+/// Three documents count the examples in `extensions/`, and a new extension has to be written into
+/// all three. Every one of those counts was wrong at some point in this repository's history, and no
+/// other test noticed, because the numbers only ever have to agree with a directory listing that no
+/// test reads.
+#[test]
 fn the_three_counts_of_the_examples_all_match_the_directory() {
     let words = [
         "zero",
