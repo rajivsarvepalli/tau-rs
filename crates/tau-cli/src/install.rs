@@ -113,6 +113,12 @@ fn read_registry(paths: &TauPaths) -> Registry {
     Registry { extensions, unknown, built_for: text_of(&value, "builtFor"), unreadable: None }
 }
 
+/// Why the record of installed extensions cannot be used, if it cannot. `tau doctor` asks this, so
+/// the person hears about a damaged record before a `tau install` has to refuse to write over it.
+pub fn registry_problem(paths: &TauPaths) -> Option<String> {
+    read_registry(paths).problem().map(str::to_owned)
+}
+
 fn write_registry(paths: &TauPaths, registry: &Registry) -> Result<(), String> {
     if let Some(error) = registry.unusable() {
         return Err(error);
