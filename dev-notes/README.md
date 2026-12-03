@@ -1950,3 +1950,35 @@ check can reach, and an assertion that depends on that would have been a test of
 
 Verified by disconnection: disabling the TUI call site sends `a-x-b` (test fails); turning `Consume`
 into `continue` in the dispatch fails the ordering and panic tests. Both directions.
+
+### 49. The demo I did not write, and the sentence it left behind
+
+After widgets and key interceptors landed I went to extend `plan-mode` with a key: Ctrl+G toggles
+planning, the widget already shows it, one example demonstrating both new surfaces. **The design is
+wrong and the reason is the hook's own signature.**
+
+`on_key` is synchronous because a keystroke cannot wait on an extension. But `/plan` does three
+things: sets the flag, updates the status, and `await`s a custom message that tells the *model* the
+rules changed. A key handler can do the first two. Doing exactly the first two produces an extension
+that flips its own state while the conversation goes on believing the old rules — the person pressed
+a key, saw the widget change, and the model kept writing files. Worse than not shipping the key, and
+worse than a slow UI.
+
+So there is no seventh shape-example for keys, and instead:
+
+- a guide section, *What a key handler cannot be* — a key may change the extension's own view state
+  and consume a keystroke; it may not change anything the model has to be told about, run a tool, or
+  ask a question;
+- if a key and a command can both reach one state, **one of them owns the transition**: the command
+  changes it, the key at most puts that command in the input. Two half-implementations of one
+  transition is how they start disagreeing;
+- the same limit in the trait's own doc comment, where an implementor cannot scroll past it.
+
+**A related mistake in the same guide:** my first example matched `"ctrl+k"`. Ctrl+K is bound — it
+opens the command menu — and bound keys are *never offered*, so the example could not have fired,
+while looking completely correct. Fixed to `"ctrl+g"` with a sentence saying that a bound key here is
+a silent no-op. An example that demonstrates a hook by using a key the hook never sees is the kind of
+documentation bug no test catches.
+
+The general shape: when a feature's natural demo turns out to be impossible, that is information
+about the feature, and the page describing it is where the finding belongs.
