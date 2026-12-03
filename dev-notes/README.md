@@ -2108,3 +2108,38 @@ I could not reproduce the failure on this machine: ten attempts of the old code 
 because every write finished before the next spawn. That is the same asymmetry as the last four
 timing bugs — macOS and Linux runners expose races a dev box hides — and it is why the proof here is
 the mechanism forced on purpose, not a passing attempt count.
+
+### 53. A dead end that explains itself, and the one thing it must not touch
+
+`/retry` leaves a branch in the tree with nothing saying why it stops. After a few retries that is
+several dead ends and no reasons, which is the one thing `/tree` was supposed to make legible. So the
+abandoned end now carries a bookmark: `retried`.
+
+```rust
+if let Some(entry_id) = abandoned
+    && !self.tree().into_iter().any(|row| row.entry_id == entry_id && row.label.is_some())
+{
+    let _ = self.set_label(&entry_id, Some("retried")).await;
+}
+```
+
+The guard is the feature. **A label is the one thing on that entry a person wrote themselves** —
+`/label before the refactor` — and a tool replacing it to add its own note would be destroying the
+annotation it exists to consult. `retried` is a fallback, not a stamp: if the branch has a reason of
+its own, that reason is better than mine.
+
+**One assertion of mine was wrong about which row should carry the note.** I wrote that the labelled
+row must not be one that was active *before* the retry. But the row that gets the note is exactly the
+tip the branch had before — that is what "where the abandoned branch ended" means. What must not
+happen is a note on the branch now in use, because `retried` on the row you are looking at reads as
+"this answer was retried" about the answer being shown, which is the opposite fact. The failing test
+was the test's, not the code's, for the third time this session; the pattern is that I assert about
+the moment I was thinking of rather than the one the code is in.
+
+Verified by disconnection, both halves: removing the `set_label` fails the "says why" and the
+placement tests; making the no-clobber condition constant-false fails `a_retry_never_overwrites_a_
+bookmark_a_person_made` (`the retry replaced a bookmark`).
+
+Ten tests cover `/retry` now: re-ask, rejected answer off the path, guidance appended not replacing,
+second retry re-asks the same question, nothing-asked, the `Resync`-not-`NotACommand` contract, busy
+refused, the note's presence, the note's placement, and the human label surviving.

@@ -124,3 +124,66 @@ async fn a_retry_while_a_turn_is_running_is_refused_in_words_a_person_can_use() 
     assert!(text.as_deref().is_some_and(|text| !text.is_empty()), "a busy retry gave no explanation: {text:?}");
     session.cancel();
 }
+
+#[tokio::test]
+async fn the_branch_left_behind_says_why_it_ends_there() {
+    // Several dead ends with no reason are harder to read than one: the label is what tells a
+    // person opening /tree a week later that this line stopped because it was retried, not because
+    // the session ended.
+    let session = two_turns().await;
+    retry_and_wait(&session, "").await;
+
+    let dead = session.tree().into_iter().find(|row| row.title.contains("answer two"));
+    let dead = dead.unwrap_or_else(|| {
+        panic!("the rejected answer is not in the tree:\n{}", session.tree().iter().map(|row| row.title.clone()).collect::<Vec<_>>().join("\n"))
+    });
+    assert!(!dead.on_active_path, "the rejected answer is still active, so there was nothing to label");
+    assert_eq!(dead.label.as_deref(), Some("retried"), "the abandoned branch carries no explanation: {:?}", dead.label);
+}
+
+#[tokio::test]
+async fn a_retry_never_overwrites_a_bookmark_a_person_made() {
+    // The label is the one thing on that entry the person wrote themselves. Losing
+    // `/label before the refactor` to a retry would be a tool destroying the annotation it exists
+    // to consult.
+    let session = two_turns().await;
+    let tip = session.tree().into_iter().find(|row| row.active).expect("an active row").entry_id;
+    session.set_label(&tip, Some("before the refactor")).await.unwrap();
+
+    retry_and_wait(&session, "").await;
+
+    let kept = session.tree().into_iter().find(|row| row.entry_id == tip).expect("the labelled row");
+    assert_eq!(kept.label.as_deref(), Some("before the refactor"), "the retry replaced a bookmark: {:?}", kept.label);
+}
+
+#[tokio::test]
+async fn the_label_lands_on_the_abandoned_branch_and_not_on_the_one_in_use() {
+    // A label on the active branch would read as "this is retried" about the answer being shown,
+    // which is the opposite of what happened.
+    let session = two_turns().await;
+    let active_before = session.tree().into_iter().filter(|row| row.active).map(|row| row.entry_id).collect::<Vec<_>>();
+    retry_and_wait(&session, "").await;
+
+    let tree = session.tree();
+    let labelled: Vec<&str> = tree.iter().filter_map(|row| row.label.as_deref()).filter(|label| *label == "retried").collect();
+    assert!(
+        !labelled.is_empty(),
+        "no row carries the retry note:
+{}",
+        tree.iter()
+            .map(|row| format!("{} [{}] {}", row.title, row.label.as_deref().unwrap_or("-"), if row.active { "active" } else { "" }))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    // The row that gets the note is the one that *was* the tip before the retry -- that is the end of
+    // the branch being left -- so what must not happen is a note on the branch now in use. A label of
+    // "retried" on the active row would read as "this answer was retried" about the one being shown.
+    for row in tree.iter().filter(|row| row.label.as_deref() == Some("retried")) {
+        assert!(!row.on_active_path, "the retry note is on a row the conversation still includes: {}", row.title);
+        assert!(!row.active, "the retry note is on the row the conversation is at: {}", row.title);
+    }
+    assert!(
+        tree.iter().any(|row| active_before.contains(&row.entry_id) && row.label.as_deref() == Some("retried")),
+        "the note is nowhere near the branch that was left"
+    );
+}

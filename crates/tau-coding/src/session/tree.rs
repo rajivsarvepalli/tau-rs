@@ -303,12 +303,27 @@ impl CodingSession {
             .find(|entry| entry.message().and_then(|message| message.as_user()).is_some())
             .ok_or_else(|| SessionError::Invalid("There is nothing to retry: you have not asked for anything yet.".to_owned()))?;
 
+        // Where the abandoned branch ended, before the conversation moves. A person who opens
+        // `/tree` after a few retries should be able to tell why a line stops: several dead ends
+        // with no reason are harder to read than one.
+        let abandoned = self.leaf_id();
         let branch = self.branch_to(&last_user.id, false, None, false).await?;
         let original = branch.input_prefill.ok_or_else(|| {
             // `branch_to` hands back the text only when it went back before a user message, which is
             // exactly what was asked for above. Reaching here means the two disagree.
             SessionError::Invalid("The last thing you asked could not be read back. /tree shows the branch.".to_owned())
         })?;
+        // Only a branch that carries no bookmark of its own gets one. A label is something a person
+        // wrote on purpose -- `/label before the refactor` -- and a retry overwriting it would be a
+        // tool quietly destroying the one annotation the person made themselves.
+        if let Some(entry_id) = abandoned
+            && !self.tree().into_iter().any(|row| row.entry_id == entry_id && row.label.is_some())
+        {
+            // The label is written on the abandoned branch, which is no longer the active one; that
+            // is exactly where it belongs, and `set_label` records it without moving the conversation
+            // back to it.
+            let _ = self.set_label(&entry_id, Some("retried")).await;
+        }
         let extra = extra.trim();
         let text = if extra.is_empty() { original } else { format!("{original}\n\n{extra}") };
         self.prompt(&text, crate::session::PromptOptions::default()).await?;
