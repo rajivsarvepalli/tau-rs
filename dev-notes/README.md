@@ -2237,3 +2237,45 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 62. The interrupt tests timed the machine, not the escape
+
+`#66`'s Windows job failed two tests that have nothing to do with memory:
+
+```text
+print::tests::a_second_interrupt_ends_a_run_that_did_not_stop_at_the_first  FAILED  (print.rs:375)
+print::tests::an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close FAILED  (print.rs:399)
+```
+
+Both assertions are `took < 5 s`, and `took` came from `let started = Instant::now();` placed
+*before* `run_with` — so the budget covered opening the session, registering extensions, and the
+bounded poll that waits for the run to reach the point it cannot leave (up to 400 × 5 ms = 2 s). The
+interrupt itself, which is what the test is about, was a rounding error inside a measurement of the
+machine. `#63` ran the same suite on the same runner shape and passed: this is load, not code.
+
+The helper had already been burned by this once — the comment above the poll says a fixed 150 ms
+timer used to decide when to press, and "measured the machine, not the run". That was fixed by
+raising a flag when the extension actually parks. The clock was the same mistake left over.
+
+So the stamp moved to the first press, and the tests now measure press → exit:
+
+| case (bound) | start → exit, the old measure | press → exit, the new one |
+|---|---|---|
+| `session_shutdown`, 1 press (5 s) | 24 ms | 0.01 ms |
+| `agent_end`, 2 presses (5 s) | 80 ms | 53 ms |
+| `!sleep 30`, 1 press (10 s) | **2.95 s** | 6 ms |
+| `/name stuck`, 2 presses (5 s) | 62 ms | 54 ms |
+
+That third row is the point: **a quarter of that test's budget was already gone before the run had
+done anything measurable**, on a fast machine, and the two failing tests are the ones whose 5 s budget
+sat behind the same kind of overhead. The failure mode the bound exists to catch — waiting out the
+five-second close grace rather than leaving at once — now stands out against ~50 ms of noise instead
+of competing with seconds of it.
+
+Two things to say plainly. I could not reproduce the failure here: three repeats of the interrupt
+tests pass on this machine either way, so the argument is the measurement and the table, not a green
+run that would have been red before. And the guard the change needed is a Rust one — stamping the
+instant inside the spawned presser keeps a `MutexGuard` across an `await`, which makes the future
+non-`Send` and fails at `tokio::spawn`; the stamp is scoped in a block now, and the helper panics with
+"the test pressed no interrupt, so it measured nothing" rather than quietly reporting a duration of
+`Instant::now() - Instant::now()` if a future caller passes `times = 0`.
