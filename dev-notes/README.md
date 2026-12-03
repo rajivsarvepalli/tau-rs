@@ -2143,3 +2143,43 @@ bookmark_a_person_made` (`the retry replaced a bookmark`).
 Ten tests cover `/retry` now: re-ask, rejected answer off the path, guidance appended not replacing,
 second retry re-asks the same question, nothing-asked, the `Resync`-not-`NotACommand` contract, busy
 refused, the note's presence, the note's placement, and the human label surviving.
+
+### 54. A remembered note that never arrived, and the lie that hid it
+
+I found this one in my own memory file. One note ended mid-parenthesis — `…failures are expected (` —
+because `collapse` did `out.chars().take(MAX_NOTE_CHARS)`, and the tool had answered
+`Remembered:` about the shortened text as if that were what I had written. The cut is documented;
+the silence about it is not: a note trimmed to 400 characters reads exactly like a note that was
+always 400 characters, so the loss surfaces a session later, when the fact is needed and is not there.
+
+The second one is worse, and it took reading the code to see it:
+
+```rust
+change(&mut notes);
+notes.truncate(MAX_NOTES);   // pushes the new note onto the end, then cuts the end off
+```
+
+At 200 notes, `remember` threw away the note it had just been given and said `Remembered:` anyway.
+**A cap that trims the list from the wrong end is a data-loss bug wearing a config constant**, and
+the only symptom is a session that starts without something you are sure you saved.
+
+Now the file keeps its cap by evicting the oldest and naming it, `remember` refuses a note past
+400 characters instead of beheading it, and remembering a note again moves it to the newest end so
+that "oldest" means *longest unconfirmed* rather than *first written down* — otherwise the fact you
+keep re-stating is the first one to go.
+
+The same reading turned up a cost nobody had bounded. `prompt_body` lists every note, and every
+`remember` echoed the whole list back, so a full file means 200 × 400 ≈ 80 KB in the system prompt
+of every session plus ~8 KB in each tool result — for a section whose own comment says the caps
+exist "so it stays worth putting in the prompt". Two more constants make that true: the prompt
+section takes the newest notes within 8,000 characters and says how many are left out, and a tool
+result echoes the 20 newest. `list_memories` and the result's `details` still have everything; the
+model's context is not where the whole file has to be.
+
+Verified by disconnection, all five halves: eviction back to `truncate` fails
+`remembering_at_the_cap_evicts_the_oldest_and_names_it`; removing the length check fails
+`a_note_past_the_length_cap_is_refused_rather_than_cut`; lifting the prompt budget fails
+`the_prompt_section_stays_inside_its_budget_and_says_what_is_left_out`; removing the bump fails
+`remembering_a_note_again_moves_it_past_the_evictions`; echoing the whole list fails
+`a_tool_result_echoes_the_newest_notes_not_the_whole_file`. Thirteen tests cover the extension now,
+and `docs/guides/memory.md` has the three limits as a table of what each one says when it bites.

@@ -22,15 +22,40 @@ use tau_coding::paths::TauPaths;
 
 /// The notes file, written by Tau beside its other remembered state.
 pub const MEMORY_FILE: &str = "memory.md";
-/// A note is one line; the whole file is kept small so it stays worth putting in the prompt.
+/// How many notes the file holds. Past the cap the oldest go, and the tool says which.
 const MAX_NOTES: usize = 200;
+/// How long one note may be. `remember` refuses past it rather than cutting the note off
+/// mid-sentence, so the caller decides what to leave out instead of finding out next session.
 const MAX_NOTE_CHARS: usize = 400;
+/// The most the notes may add to a prompt. The two caps above bound the file; this bounds what
+/// every session pays for it, because a file at its caps is 80 KB of text on every request.
+const MAX_PROMPT_CHARS: usize = 8_000;
+/// How many notes a tool result echoes back. The rest is `list_memories` away, and the details
+/// panel already has all of them without costing the model any context.
+const MAX_ECHOED_NOTES: usize = 20;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 /// The remembered notes, in the order they were saved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Memory {
     pub notes: Vec<String>,
+}
+
+/// What one change left behind: the notes that remain, and any the cap gave up. Kept apart from
+/// the notes themselves so a caller cannot report a save it actually evicted.
+#[derive(Debug, Default)]
+struct Saved {
+    notes: Vec<String>,
+    evicted: Vec<String>,
+}
+
+/// The words that tell the caller what a full file gave up, oldest first.
+fn evicted_text(evicted: &[String]) -> String {
+    let named = evicted.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
+    let rest = evicted.len().saturating_sub(3);
+    let list = if rest == 0 { named } else { format!("{named}, and {rest} more") };
+    let which = if evicted.len() == 1 { "the oldest note was" } else { "the oldest notes were" };
+    format!(" The file holds at most {MAX_NOTES} notes, so {which} dropped: {list}.")
 }
 
 fn memory_path(paths: &TauPaths) -> PathBuf {
@@ -51,12 +76,12 @@ fn parse(text: &str) -> Vec<String> {
             notes.push(note);
         }
     }
-    notes.truncate(MAX_NOTES);
     notes
 }
 
 /// Turn any whitespace run (including newlines a caller slipped in) into single spaces, so one
-/// note stays one line and cannot forge the next one.
+/// note stays one line and cannot forge the next one. Length is the caller's business: a note read
+/// from the file is kept as written, and `remember` refuses one that is too long.
 fn collapse(note: &str) -> String {
     let mut out = String::with_capacity(note.len());
     let mut space = false;
@@ -71,7 +96,7 @@ fn collapse(note: &str) -> String {
             out.push(ch);
         }
     }
-    out.chars().take(MAX_NOTE_CHARS).collect()
+    out
 }
 
 impl Memory {
@@ -91,31 +116,66 @@ impl Memory {
     }
 
     /// Apply one change under the file's lock and write it back atomically, returning the notes
-    /// that remain. Read-modify-write together so two sessions do not overwrite each other.
-    fn update(paths: &TauPaths, change: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>, String> {
+    /// that remain and any the cap gave up. Read-modify-write together so two sessions do not
+    /// overwrite each other.
+    fn update(paths: &TauPaths, change: impl FnOnce(&mut Vec<String>)) -> Result<Saved, String> {
         let path = memory_path(paths);
         let _lock = FileLock::acquire(&path).map_err(|error| format!("could not lock the memory file: {error}"))?;
         let mut notes = Self::load_at(&path);
         change(&mut notes);
-        notes.truncate(MAX_NOTES);
+        // Past the cap the oldest notes go, and the caller is told which. Dropping the newcomer
+        // instead — which is what `truncate` did — is how `remember` came to answer "Remembered:"
+        // about a note it had thrown away two lines later.
+        let mut evicted = Vec::new();
+        while notes.len() > MAX_NOTES {
+            evicted.push(notes.remove(0));
+        }
         let text = if notes.is_empty() { String::new() } else { notes.iter().map(|note| format!("{note}\n")).collect() };
         write_private_atomic(&path, text.as_bytes()).map_err(|error| format!("could not save the memory file: {error}"))?;
-        Ok(notes)
+        Ok(Saved { notes, evicted })
     }
 
     /// The system-prompt body for the saved notes: `None` when there are none, so the prompt is
-    /// not padded with an empty section.
+    /// not padded with an empty section. Past `MAX_PROMPT_CHARS` the oldest notes are left out and
+    /// the model is pointed at `list_memories`, which reads the file rather than the prompt.
     fn prompt_body(notes: &[String]) -> Option<String> {
         if notes.is_empty() {
             return None;
         }
-        let lines: Vec<String> = notes.iter().map(|note| format!("- {note}")).collect();
+        // The newest notes get the room: they are what the last sessions found worth writing down,
+        // and they are what a note remembered today will be. They are listed oldest first, as the
+        // file reads.
+        let mut kept: Vec<&str> = Vec::new();
+        let mut used = 0;
+        for note in notes.iter().rev() {
+            let cost = note.chars().count() + 2; // the "- " and the newline each line costs
+            if used + cost > MAX_PROMPT_CHARS {
+                break;
+            }
+            used += cost;
+            kept.push(note);
+        }
+        kept.reverse();
+        let omitted = notes.len() - kept.len();
+        let listed = if kept.is_empty() {
+            format!(
+                "The newest note alone is longer than the {MAX_PROMPT_CHARS} characters this \
+                 section gets; run list_memories to read the notes."
+            )
+        } else {
+            let lines: Vec<String> = kept.iter().map(|note| format!("- {note}")).collect();
+            let mut text = format!("Things you asked to remember from earlier sessions:\n{}", lines.join("\n"));
+            if omitted > 0 {
+                let phrase = if omitted == 1 { "1 older note is".to_owned() } else { format!("{omitted} older notes are") };
+                text.push_str(&format!("\n\n{phrase} not shown here; run list_memories to read every note."));
+            }
+            text
+        };
         Some(format!(
-            "Things you asked to remember from earlier sessions:\n{}\n\n\
+            "{listed}\n\n\
              Use these silently; do not repeat them back unless asked. When the user says to \
              remember something durable, call the remember tool with one short line. When they \
-             say to forget it, call forget.",
-            lines.join("\n")
+             say to forget it, call forget."
         ))
     }
 }
@@ -148,13 +208,34 @@ impl Extension for MemoryExtension {
                         if note.is_empty() {
                             return Err(ToolError::new("The note is empty."));
                         }
+                        let length = note.chars().count();
+                        if length > MAX_NOTE_CHARS {
+                            return Err(ToolError::new(format!(
+                                "That note is {length} characters, and a note is at most \
+                                 {MAX_NOTE_CHARS}. Shorten it to the one fact worth keeping; the \
+                                 rest is a notepad entry, not a memory."
+                            )));
+                        }
+                        // Remembering a note again moves it to the end, so "oldest" here means
+                        // longest unconfirmed rather than first written down.
+                        let mut fresh = true;
                         let saved = Memory::update(&paths, |notes| {
-                            if !notes.contains(&note) {
+                            if let Some(position) = notes.iter().position(|existing| existing == &note) {
+                                fresh = false;
+                                let moved = notes.remove(position);
+                                notes.push(moved);
+                            } else {
                                 notes.push(note.clone());
                             }
                         })
                         .map_err(ToolError::new)?;
-                        Ok(Memory::memory_result(&saved, format!("Remembered: {note}")))
+                        let mut message = if fresh {
+                            format!("Remembered: {note}")
+                        } else {
+                            format!("Already remembered: {note}, and moved to the newest, so it is the last of them to be dropped.")
+                        };
+                        message.push_str(&evicted_text(&saved.evicted));
+                        Ok(Memory::memory_result(&saved.notes, message))
                     }
                 },
             )
@@ -185,7 +266,7 @@ impl Extension for MemoryExtension {
                             true => format!("Forgot: {wanted}"),
                             false => "No remembered line matched. Use list_memories to see them.".to_owned(),
                         };
-                        Ok(Memory::memory_result(&saved, message))
+                        Ok(Memory::memory_result(&saved.notes, message))
                     }
                 },
             )
@@ -214,12 +295,21 @@ impl Extension for MemoryExtension {
 }
 
 impl Memory {
-    /// A tool result that shows the caller the whole current list, so it never has to re-read.
+    /// A tool result that shows the caller the notes it most likely wants — the newest, with the
+    /// count of what is not listed. The whole file goes in `details` for the interface, where it
+    /// costs the model nothing.
     fn memory_result(notes: &[String], message: String) -> AgentToolResult {
         let body = if notes.is_empty() {
             message
         } else {
-            format!("{message}\nNow remembered:\n{}", notes.iter().map(|note| format!("- {note}")).collect::<Vec<_>>().join("\n"))
+            let omitted = notes.len().saturating_sub(MAX_ECHOED_NOTES);
+            let lines: Vec<String> = notes[omitted..].iter().map(|note| format!("- {note}")).collect();
+            let mut text = format!("{message}\nNow remembered:\n{}", lines.join("\n"));
+            if omitted > 0 {
+                let phrase = if omitted == 1 { "1 older note is".to_owned() } else { format!("{omitted} older notes are") };
+                text.push_str(&format!("\n({phrase} not listed; the {MAX_ECHOED_NOTES} newest of {} are.)", notes.len()));
+            }
+            text
         };
         AgentToolResult::text(body).with_details(json!({"notes": notes}))
     }
@@ -311,5 +401,89 @@ mod tests {
         scripted.ask("remember nothing").await?;
         assert!(scripted.tool_results()[0].1, "a blank note is an error");
         Ok(())
+    }
+
+    /// A file already at its cap, so the next note has to make room somewhere.
+    fn full_memory(paths: &TauPaths) {
+        std::fs::create_dir_all(&paths.home).unwrap();
+        let seed: Vec<String> = (0..MAX_NOTES).map(|index| format!("- older note {index}")).collect();
+        std::fs::write(memory_path(paths), format!("{}\n", seed.join("\n"))).unwrap();
+    }
+
+    #[tokio::test]
+    async fn remembering_at_the_cap_evicts_the_oldest_and_names_it() -> Result<(), Box<dyn std::error::Error>> {
+        // The bug this guards: `truncate` dropped the note that had just been pushed, so the tool
+        // answered "Remembered:" about a note it had thrown away.
+        let turns = vec![FakeTurn::tool_call("remember", json!({"note": "the newest fact"})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        full_memory(scripted.session.paths());
+        scripted.ask("remember one more").await?;
+        let result = &scripted.tool_results()[0];
+        assert!(!result.1, "a full file is not a failed call");
+        assert!(result.0.contains("Remembered: the newest fact"), "{}", result.0);
+        assert!(result.0.contains("the oldest note was dropped: older note 0"), "{}", result.0);
+
+        let notes = Memory::load(scripted.session.paths()).notes;
+        assert_eq!(notes.len(), MAX_NOTES, "the file stays at its cap");
+        assert!(notes.contains(&"the newest fact".to_owned()), "the newcomer was the one thrown away");
+        assert!(!notes.contains(&"older note 0".to_owned()), "the oldest should have gone in its place");
+        assert!(notes.contains(&"older note 199".to_owned()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_note_past_the_length_cap_is_refused_rather_than_cut() -> Result<(), Box<dyn std::error::Error>> {
+        // A silent cut is what left a real note ending mid-sentence, with nobody the wiser until a
+        // later session could not read the fact it was meant to hold.
+        let long = "x".repeat(MAX_NOTE_CHARS + 60);
+        let turns = vec![FakeTurn::tool_call("remember", json!({"note": long.clone()})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        scripted.ask("remember a paragraph").await?;
+        let result = &scripted.tool_results()[0];
+        assert!(result.1, "too long is an error, not a shortened note");
+        assert!(result.0.contains(&format!("at most {MAX_NOTE_CHARS}")) && result.0.contains("characters"), "{}", result.0);
+        assert!(Memory::load(scripted.session.paths()).notes.is_empty(), "nothing half-saved");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remembering_a_note_again_moves_it_past_the_evictions() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("remember", json!({"note": "older note 0"})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        full_memory(scripted.session.paths());
+        scripted.ask("remember that one again").await?;
+        let notes = Memory::load(scripted.session.paths()).notes;
+        assert_eq!(notes.len(), MAX_NOTES, "confirming a note saves no second copy");
+        assert_eq!(notes.last().unwrap(), "older note 0", "the note just confirmed is the last to go, not the first");
+        assert!(scripted.tool_results()[0].0.starts_with("Already remembered: older note 0"), "{}", scripted.tool_results()[0].0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_prompt_section_stays_inside_its_budget_and_says_what_is_left_out() {
+        let notes: Vec<String> = (0..100).map(|index| format!("note {index} ") + &"y".repeat(200)).collect();
+        let body = Memory::prompt_body(&notes).unwrap();
+        assert!(body.chars().count() < MAX_PROMPT_CHARS + 500, "{} characters in the section", body.chars().count());
+        assert!(body.contains("note 99 "), "the newest note is the one that stays in the prompt");
+        assert!(!body.contains("note 0 "), "the oldest is the one left out");
+        assert!(body.contains("older notes are not shown here") && body.contains("list_memories"), "{body}");
+    }
+
+    #[test]
+    fn a_note_too_long_for_the_section_still_leaves_it_readable() {
+        let body = Memory::prompt_body(&["z".repeat(MAX_PROMPT_CHARS * 2)]).unwrap();
+        assert!(body.chars().count() < MAX_PROMPT_CHARS, "{} characters", body.chars().count());
+        assert!(body.contains("list_memories"), "{body}");
+    }
+
+    #[test]
+    fn a_tool_result_echoes_the_newest_notes_not_the_whole_file() {
+        let notes: Vec<String> = (0..MAX_NOTES).map(|index| format!("note {index}")).collect();
+        let result = Memory::memory_result(&notes, "Remembered: note 199".to_owned());
+        let text = result.text_content();
+        assert!(text.contains("- note 199") && text.contains("- note 180"), "{text}");
+        assert!(!text.contains("- note 179"), "older notes are counted, not listed");
+        assert!(text.contains(&format!("{} older notes are not listed", MAX_NOTES - MAX_ECHOED_NOTES)), "{text}");
+        assert_eq!(result.details["notes"].as_array().map(Vec::len), Some(MAX_NOTES), "the interface still gets every note");
     }
 }
