@@ -200,7 +200,8 @@ impl UiBridge for RpcUi {
             let answer = self.ask(json!({ "method": "select", "title": title, "options": list, "allowTyped": true })).await;
             match answer {
                 // A client that answers with text has given its own answer; a number is an option.
-                Value::String(text) => Some(Choice::Typed(text)),
+                // Blank text is nobody answering, not an answer that says nothing.
+                Value::String(text) => (!text.trim().is_empty()).then_some(Choice::Typed(text)),
                 index => index.as_u64().and_then(|number| usize::try_from(number).ok()).filter(|number| *number < options.len()).map(Choice::Selected),
             }
         })

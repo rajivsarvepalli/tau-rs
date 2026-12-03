@@ -547,10 +547,6 @@ impl ExtensionContext {
     }
 }
 
-/// A frontend that can ask the user questions on behalf of extensions.
-///
-/// Every method returns `None` when nobody answered: there is no person, or they dismissed
-/// the question.
 /// How a person answered a question that offered choices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
@@ -562,6 +558,10 @@ pub enum Choice {
     Typed(String),
 }
 
+/// A frontend that can ask the user questions on behalf of extensions.
+///
+/// Every method returns `None` when nobody answered: there is no person, or they dismissed
+/// the question.
 pub trait UiBridge: Send + Sync {
     fn is_interactive(&self) -> bool {
         false
