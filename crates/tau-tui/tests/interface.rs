@@ -1429,3 +1429,77 @@ async fn the_edit_command_composes_a_template_that_does_not_ask_for_it() {
     let sent = said(&harness.provider);
     assert!(sent.iter().any(|prompt| prompt.contains("Review src/parser.rs for correctness")), "{sent:?}");
 }
+
+/// An extension with one widget, so the strip can be tested without dragging `plan-mode` in.
+struct WidgetExtension {
+    lines: Vec<&'static str>,
+}
+
+impl Extension for WidgetExtension {
+    fn name(&self) -> &str {
+        "widget"
+    }
+
+    fn register(&self, api: &mut tau_coding::extensions::ExtensionApi<'_>) {
+        for line in &self.lines {
+            struct One(&'static str);
+            impl tau_coding::extensions::Widget for One {
+                fn render(&self, _view: &tau_coding::extensions::WidgetView) -> Option<String> {
+                    Some(self.0.to_owned())
+                }
+            }
+            api.register_widget(One(line));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_extensions_widget_is_drawn_above_the_input() {
+    let mut harness = Harness::start(vec![FakeTurn::text("answer")], |options, _cwd| {
+        options.extensions = vec![Arc::new(WidgetExtension { lines: vec!["3 files changed"] })];
+    })
+    .await;
+
+    harness.assert_shows("3 files changed");
+    // The input is still there and still works: the whole argument about a strip is that it must
+    // not take the rows the person needs.
+    harness.type_text("still typing");
+    harness.assert_shows("still typing");
+}
+
+#[tokio::test]
+async fn two_widgets_get_their_own_rows_in_the_order_they_registered() {
+    let mut harness = Harness::start(vec![FakeTurn::text("answer")], |options, _cwd| {
+        options.extensions = vec![Arc::new(WidgetExtension { lines: vec!["first line", "second line"] })];
+    })
+    .await;
+
+    let screen = harness.screen();
+    let at = |text: &str| screen.iter().position(|line| line.contains(text)).unwrap_or_else(|| panic!("{text:?} not on screen:\n{}", screen.join("\n")));
+    assert!(at("first line") < at("second line"), "registration order is the only arbitration of the strip:\n{}", screen.join("\n"));
+}
+
+#[tokio::test]
+async fn a_short_terminal_keeps_the_input_and_gives_up_the_widgets() {
+    // The priority has to be tested rather than asserted: with the strip allowed to grow, a small
+    // terminal would lose the thing being typed to a line of decoration.
+    let mut harness = Harness::new(vec![FakeTurn::text("answer")], None, |options, _cwd| {
+        options.extensions = vec![Arc::new(WidgetExtension { lines: vec!["one", "two", "three", "four", "five"] })];
+    });
+    harness.terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
+    harness.settle().await;
+
+    let screen = harness.screen().join("\n");
+    // Five widgets asked for a row each in a six-row terminal. The input keeps its row and the
+    // strip gives rows up -- which is the priority the layout is built to have, and the reason the
+    // band is a `Length` of its own rather than text folded into the status line.
+    assert!(screen.contains('\u{203a}'), "the input prompt vanished from a 6-row terminal:\n{screen}");
+    let drawn = ["one", "two", "three", "four", "five"].iter().filter(|line| screen.contains(**line)).count();
+    assert!(drawn < 5, "all {drawn} widget rows were kept, so something else was pushed off:\n{screen}");
+
+    // And on a screen with room, the cap still holds: four rows, however many were registered.
+    harness.terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let roomy = harness.screen().join("\n");
+    let drawn = ["one", "two", "three", "four", "five"].iter().filter(|line| roomy.contains(**line)).count();
+    assert_eq!(drawn, 4, "the strip is capped at four rows:\n{roomy}");
+}

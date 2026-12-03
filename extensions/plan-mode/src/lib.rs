@@ -38,6 +38,24 @@ const BLOCKED: &str = "Plan mode is on, so nothing is written or edited. Say wha
 
 /// The extension. One instance per session, and the mode is its state: `/reload` rebuilds what
 /// is registered, not what the person switched.
+/// One line above the input while planning, and nothing at all otherwise: a widget that draws
+/// "planning is off" every frame would be noise that trains the person to ignore the strip.
+struct PlanWidget {
+    on: Arc<AtomicBool>,
+}
+
+impl Widget for PlanWidget {
+    fn render(&self, view: &WidgetView) -> Option<String> {
+        if !self.on.load(Ordering::SeqCst) {
+            return None;
+        }
+        // The running flag is the difference between "planning" and "planning, right now", which is
+        // the one thing the strip cannot be told by looking at the transcript.
+        let verb = if view.running { "writing the plan" } else { "read-only: no files will change" };
+        Some(format!("plan mode on -- {verb}"))
+    }
+}
+
 struct PlanModeExtension {
     on: Arc<AtomicBool>,
 }
@@ -48,6 +66,10 @@ impl Extension for PlanModeExtension {
     }
 
     fn register(&self, api: &mut ExtensionApi<'_>) {
+        // The mode is worth seeing without asking. It changes what the model is allowed to do, so
+        // the question "am I in plan mode?" should not need a command to answer -- and a state that
+        // only shows up when checked is a state that gets forgotten mid-task.
+        api.register_widget(PlanWidget { on: Arc::clone(&self.on) });
         let on = Arc::clone(&self.on);
         api.register_command_with_details(
             "plan",
@@ -178,6 +200,40 @@ mod tests {
             })
             .collect();
         assert!(notices.iter().any(|notice| notice.contains("Plan mode: running `echo what is planned`")), "{notices:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_widget_shows_the_mode_without_being_asked() {
+        // The strip is the part a person sees without typing, so its two states are the whole test:
+        // one line while planning, and nothing at all when not.
+        let widget = PlanWidget { on: Arc::new(AtomicBool::new(true)) };
+        let view = tau_coding::extensions::WidgetView { cwd: "/work".into(), model: "fake/model".into(), running: false, message_count: 0, session_name: None };
+        assert_eq!(widget.render(&view).as_deref(), Some("plan mode on -- read-only: no files will change"));
+
+        let busy = tau_coding::extensions::WidgetView { running: true, ..view.clone() };
+        assert_eq!(widget.render(&busy).as_deref(), Some("plan mode on -- writing the plan"));
+
+        widget.on.store(false, Ordering::SeqCst);
+        assert_eq!(widget.render(&view), None, "a widget drew a mode that is off");
+    }
+
+    #[tokio::test]
+    async fn turning_the_mode_over_with_the_command_changes_what_the_widget_says() -> Result<(), Box<dyn std::error::Error>> {
+        // The widget and the command must read one piece of state, not two that can disagree --
+        // which is what sharing the `Arc<AtomicBool>` is for.
+        let scripted = ScriptedSession::open(vec![FakeTurn::text("planned")], vec![extension()]).await?;
+        let session = &scripted.session;
+        let opinions = session.draw_opinions();
+        let idle = opinions.widget_lines(&session.widget_view());
+        assert!(idle.is_empty(), "{idle:?}");
+
+        command(session, "/plan on").await;
+        let on = session.draw_opinions().widget_lines(&session.widget_view());
+        assert_eq!(on, ["plan mode on -- read-only: no files will change"], "{on:?}");
+
+        command(session, "/plan off").await;
+        assert!(session.draw_opinions().widget_lines(&session.widget_view()).is_empty(), "the widget outlived the mode");
         Ok(())
     }
 

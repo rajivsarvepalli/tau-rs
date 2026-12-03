@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
 use tau_coding::stats::{format_cost, format_tokens};
 
 use crate::app::{App, Modal, resources};
@@ -13,6 +13,10 @@ use crate::transcript::{RenderContext, Renderers};
 use crate::wrap::{truncate, truncate_start, width_of, wrap_exact};
 
 const MAX_EDITOR_ROWS: usize = 8;
+/// The most rows extensions may take between the status line and the input. A widget that wants
+/// more than this is a second interface, and the input keeps priority over decoration: when the
+/// terminal is short, what is left of the strip goes to the editor, not the other way round.
+const MAX_WIDGET_ROWS: u16 = 4;
 const MAX_COMPLETIONS: usize = 8;
 const SIDEBAR_WIDTH: u16 = 34;
 const MIN_WIDTH_FOR_SIDEBAR: u16 = 96;
@@ -382,12 +386,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     };
     let (prompt_rows, cursor) = app.editor.display(usize::from(main.width.saturating_sub(2)).max(1));
     let editor_rows = u16::try_from(prompt_rows.len().clamp(1, MAX_EDITOR_ROWS)).unwrap_or(1);
-    let [transcript, status, rule, editor, foot] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(1), Constraint::Length(editor_rows), Constraint::Length(1)])
-            .areas(main);
+    // Extensions get a strip of their own, one row each, between the status line and the input.
+    // It is a separate band rather than text appended to the status line because a status line has
+    // one owner -- Tau -- and an extension that shares it would be fighting the model name for the
+    // same row on every redraw.
+    let widgets = app.widget_lines(usize::from(main.width));
+    let widget_rows = u16::try_from(widgets.len()).unwrap_or(0).min(MAX_WIDGET_ROWS);
+    // `split` rather than `areas` because the band's height is not known at compile time.
+    let areas = Layout::vertical(vec![
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(widget_rows),
+        Constraint::Length(1),
+        Constraint::Length(editor_rows),
+        Constraint::Length(1),
+    ])
+    .split(main);
+    let (transcript, status, strip, rule, editor, foot) = (areas[0], areas[1], areas[2], areas[3], areas[4], areas[5]);
 
     draw_transcript(frame, app, transcript);
     frame.render_widget(Paragraph::new(status_line(app)), status);
+    if widget_rows > 0 {
+        let muted = Style::new().fg(app.theme.muted).add_modifier(Modifier::ITALIC);
+        let lines: Vec<Line> = widgets.iter().map(|line| Line::from(Span::styled(line.clone(), muted))).collect();
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), strip);
+    }
     frame.render_widget(Paragraph::new("─".repeat(usize::from(rule.width))).style(Style::new().fg(app.theme.border)), rule);
     draw_editor(frame, app, editor, &prompt_rows, cursor);
     frame.render_widget(Paragraph::new(footer(app, usize::from(foot.width))), foot);

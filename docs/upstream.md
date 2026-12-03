@@ -251,8 +251,9 @@ fixed route settings.
   `handoff`. `/undo`, which puts a file back the way it was before the model changed it, is not in the
   Python version in any form.
 
-- Widgets in the interface, key interceptors, and replacing the main view. An extension
-  publishes notices, status lines and messages, and can ask the user a question.
+- Key interceptors and replacing the main view. An extension can draw one line above the input
+  (`register_widget`), publish notices and messages, and ask the user a question; it cannot take a
+  key before the editor sees it, and it cannot become the interface.
 - `-e`, `--extension` and `--project-extensions` as ways to *load* code. Extensions are compiled
   in, and none comes from a project. What the flags are used for is here: `--without-extension`,
   `[extensions] off` in your own settings, and the same table in a trusted project's

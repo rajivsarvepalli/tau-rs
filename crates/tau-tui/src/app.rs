@@ -1217,6 +1217,18 @@ impl App {
         });
     }
 
+    /// The lines extensions asked to have drawn, in registration order, each cut to the width the
+    /// strip will get.
+    ///
+    /// Fetched at draw time and never stored, for the same reason a tool's redrawn result is: a
+    /// widget that says "3 files changed" has to be the truth on the frame it appears on, and a
+    /// cached line is a claim about when the last redraw happened.
+    pub(crate) fn widget_lines(&self, width: usize) -> Vec<String> {
+        let Some(session) = &self.session else { return Vec::new() };
+        let view = session.widget_view();
+        session.draw_opinions().widget_lines(&view).into_iter().map(|line| line.chars().take(width.saturating_sub(1)).collect::<String>()).collect()
+    }
+
     fn submit(&mut self, follow_up: bool) {
         if self.local_work.is_some() {
             return self.note(NoticeLevel::Info, "A local command is already in progress. Esc stops waiting.");
