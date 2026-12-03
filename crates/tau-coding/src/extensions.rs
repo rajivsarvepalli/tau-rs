@@ -551,9 +551,29 @@ impl ExtensionContext {
 ///
 /// Every method returns `None` when nobody answered: there is no person, or they dismissed
 /// the question.
+/// How a person answered a question that offered choices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// The index in the options of the one they chose.
+    Selected(usize),
+    /// What they typed instead of choosing a row. Only a question asked with
+    /// [`UiBridge::select_or_type`] can come back this way: a frontend that offers the options
+    /// and nothing else answers with [`Choice::Selected`] or not at all.
+    Typed(String),
+}
+
 pub trait UiBridge: Send + Sync {
     fn is_interactive(&self) -> bool {
         false
+    }
+
+    /// Pick one of `options`, or answer in the person's own words.
+    ///
+    /// The default asks [`UiBridge::select`] and reports a choice as [`Choice::Selected`], so a
+    /// frontend that has no way to take typed text still answers a question that asks for one.
+    /// A frontend that can type should override this and offer the text as an answer of its own.
+    fn select_or_type<'a>(&'a self, title: &'a str, options: &'a [String]) -> BoxFuture<'a, Option<Choice>> {
+        Box::pin(async move { self.select(title, options).await.map(Choice::Selected) })
     }
 
     /// Pick one of `options`. Returns its index.
@@ -796,7 +816,7 @@ pub mod prelude {
     pub use tau_ai::{BoxFuture, JsonObject, Message, ToolCall};
 
     pub use super::{
-        Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, ToolCallView, ToolRenderer, ToolResultView, UiBridge, Widget,
+        Choice, Extension, ExtensionApi, ExtensionContext, InputAction, InputEvent, InputSource, ToolCallView, ToolRenderer, ToolResultView, UiBridge, Widget,
         WidgetView,
     };
     pub use crate::events::{NoticeLevel, SessionEvent};

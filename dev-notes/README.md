@@ -2183,3 +2183,57 @@ Verified by disconnection, all five halves: eviction back to `truncate` fails
 `remembering_a_note_again_moves_it_past_the_evictions`; echoing the whole list fails
 `a_tool_result_echoes_the_newest_notes_not_the_whole_file`. Thirteen tests cover the extension now,
 and `docs/guides/memory.md` has the three limits as a table of what each one says when it bites.
+
+### 55. A question that would not let you say something else
+
+`ask_user_question` offers two to six options and takes one of them. That is the shape I wanted for
+the harness's own questions, and it is the wrong shape for a person who reads the options and thinks
+*neither of those*. The only way out was Esc, which the tool reports as "did not select an option" —
+so the honest answer you did not give is indistinguishable from giving up on the question.
+
+The fix is a fourth kind of answer in the bridge, not a new widget:
+
+```rust
+pub enum Choice {
+    Selected(usize),
+    Typed(String),
+}
+
+fn select_or_type<'a>(&'a self, title: &'a str, options: &'a [String]) -> BoxFuture<'a, Option<Choice>> {
+    Box::pin(async move { self.select(title, options).await.map(Choice::Selected) })
+}
+```
+
+**The default is the part that made this cheap.** Every existing `UiBridge` — the scripted ones in
+tests, `NoUi`, print mode — answers `select` only, and keeps answering questions asked the new way:
+a frontend that cannot type an option's-worth of text still picks from the list. Only the terminal
+and RPC frontends override it.
+
+In the picker the typed answer is a row, and it is a row only while there is text to put in it:
+
+```rust
+if self.other.is_some() && !filter.is_empty() {
+    self.matches.push(self.items.len());
+}
+```
+
+That one condition is what keeps the whole thing honest. `Picker` already refused to answer a
+question when Enter landed on nothing (`enter_on_a_list_with_nothing_to_choose_does_not_answer_a_
+question`), and an always-present "Other" row would have broken it: with an empty filter it would
+either answer with the empty string or be a row that does nothing when chosen. A row that exists
+only when choosing it means something has no such moment to mishandle. It also means the phantom
+row must not leak into `items` — it lives past the end, reached through `row(index)`, so
+`replace_items` (a model list refreshing underneath an open question) and `counts()` had to learn
+where its boundary is.
+
+The RPC side answers with whatever JSON the client sends: a number is an option, a string is the
+person's own words. `allowTyped: true` on the request tells a client that a string is wanted, and a
+client that ignores it and sends an index is still correct.
+
+Five new tests, each checked by taking the fix away. The terminal: `a_question_with_choices_also_
+takes_the_answer_typed_in_stead` fails without `with_other`, and
+`in_a_question_that_takes_text_a_matching_option_is_still_what_enter_picks` fails if the typed row
+is put above the matches instead of under them. The picker's three cover the row appearing with
+text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
+reaching the model as the words themselves, an index past the options being "nobody answered"
+rather than a panic, and a `select`-only bridge still answering.

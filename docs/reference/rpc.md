@@ -113,11 +113,16 @@ and the client answers with
 
 | `method` | Fields | `value` in the answer |
 |---|---|---|
-| `select` | `title`, `options` | The index of the chosen option. |
+| `select` | `title`, `options`, `allowTyped` | The index of the chosen option, or the text the person typed instead of taking one. |
 | `confirm` | `title`, `message` | `true` or `false`. |
 | `input` | `title`, `placeholder` | The text. |
 
 Answer with `"value": null` when the user dismissed the question.
+
+A `select` with `"allowTyped": true` is a question whose person may answer in their own words —
+`ask_user_question` asks that way. Send a number to choose an option, a string to answer with your
+own words, or `null` for nobody answered. A client that ignores the text and answers with an index
+is not wrong: the request is still a choice list.
 
 ## A client in a few lines
 

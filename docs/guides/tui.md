@@ -129,6 +129,9 @@ closes.
 Tau asks before it loads a project's own instructions (see [project trust](project-trust.md)),
 and an extension can ask a question of its own. A question appears over the conversation.
 
+- A question that lists choices also takes an answer typed in place of one of them. Typing filters
+  the list, and the last row is what you typed: press **End** and **Enter** to answer with it, and
+  it says so while there is nothing typed.
 - It takes no keys until the keyboard has been still for a moment, and shows `one moment…`
   until then. What you were typing when it appeared never answers it: the text goes on into
   the prompt, and Enter, Esc and the other keys do nothing until the question takes keys.

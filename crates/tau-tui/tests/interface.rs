@@ -18,7 +18,7 @@ use tau_coding::catalog::Catalog;
 use tau_coding::commands::{CommandOutcome, FrontendAction, Picker as PickerKind};
 use tau_coding::config::Config;
 use tau_coding::events::SessionEvent;
-use tau_coding::extensions::{Extension, ExtensionContext, UiBridge};
+use tau_coding::extensions::{Choice, Extension, ExtensionContext, UiBridge};
 use tau_coding::paths::TauPaths;
 use tau_coding::session::SessionOptions;
 use tau_tui::bridge::AppMessage;
@@ -987,6 +987,39 @@ async fn enter_on_a_list_with_nothing_to_choose_does_not_answer_a_question() {
     }
     ui.press(KeyCode::Enter);
     assert_eq!(color.await.unwrap(), Some(0));
+}
+
+#[tokio::test]
+async fn a_question_with_choices_also_takes_the_answer_typed_in_stead() {
+    let mut ui = Harness::start(Vec::new(), |_, _| {}).await;
+    let bridge = ui.app.bridge();
+    let color = tokio::spawn(async move { bridge.select_or_type("Which color?", &["red".to_owned(), "green".to_owned()]).await });
+    ui.until("the question", |ui| ui.shows("Which color?")).await;
+    ui.clock.keyboard_goes_quiet();
+    // Typing still filters, and the words themselves are offered underneath what they match.
+    ui.type_text("purple");
+    ui.assert_shows("purple");
+    ui.assert_shows("answer in your own words");
+    ui.press(KeyCode::End);
+    ui.press(KeyCode::Enter);
+    assert_eq!(color.await.unwrap(), Some(Choice::Typed("purple".to_owned())), "the typed text is the answer");
+}
+
+#[tokio::test]
+async fn in_a_question_that_takes_text_a_matching_option_is_still_what_enter_picks() {
+    let mut ui = Harness::start(Vec::new(), |_, _| {}).await;
+    let bridge = ui.app.bridge();
+    let color = tokio::spawn(async move { bridge.select_or_type("Which color?", &["red".to_owned(), "green".to_owned()]).await });
+    ui.until("the question", |ui| ui.shows("Which color?")).await;
+    ui.clock.keyboard_goes_quiet();
+    ui.type_text("red");
+    ui.press(KeyCode::Enter);
+    assert_eq!(color.await.unwrap(), Some(Choice::Selected(0)), "typing that leaves a matching row chooses it, not the typed row underneath");
+    // With the filter cleared there is no text to answer with, so the typed row is not on screen.
+    for _ in 0..3 {
+        ui.press(KeyCode::Backspace);
+    }
+    assert!(!ui.shows("answer in your own words"), "the typed row is not offered with nothing typed");
 }
 
 #[tokio::test]

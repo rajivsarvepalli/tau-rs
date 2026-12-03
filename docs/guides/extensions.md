@@ -365,7 +365,7 @@ conversation, model, and statistics, and lets extensions send messages or reques
 |---|---|
 | `context.notify(text, level)` | Tell the user something. Not part of the conversation. |
 | `context.set_status(key, text)` | A status line for frontends that have a place for one. |
-| `context.ui()` | Ask the user: `select`, `confirm`, `input`. Check `is_interactive()` first; print mode has nobody to ask. |
+| `context.ui()` | Ask the user: `select`, `select_or_type` (the same list, with a typed answer allowed), `confirm`, `input`. Check `is_interactive()` first; print mode has nobody to ask. |
 | `context.session.session_id()` / `session_name()` | What this session is called, by the person or by Tau. |
 | `context.session.send_user_message(text, behavior)` | Send a prompt, or queue it if the agent is running. |
 | `context.session.session_id()` | Which session this is. An extension that keeps files of its own files them under it, so two sessions in one directory do not share them. |
@@ -387,7 +387,16 @@ keeps a checklist this way.
 
 A question waits until it is answered. To give it a time limit, put one around the call,
 for example `tokio::time::timeout(limit, ui.select(title, &options))`: when you stop waiting,
-the question leaves the screen. Questions from several extensions are shown one after the
+the question leaves the screen.
+
+A list of choices is a shortcut, not a fence, and [`UiBridge::select_or_type`] asks for one that
+lets the person say something else instead. It answers with a `Choice`: `Selected(index)` for a row
+taken, `Typed(text)` for words of their own. The default implementation falls back to `select`, so a
+frontend that cannot take typed text still answers — which is why a question asked this way costs
+nothing to ask, and why an answer in someone's own words is worth reporting as what they said
+rather than as the option it resembled.
+
+[`UiBridge::select_or_type`]: ../../crates/tau-coding/src/extensions.rs Questions from several extensions are shown one after the
 other, in the order they were asked.
 
 A question can also stop waiting. `ask_user_question` takes `timeoutSeconds`, and when it runs
