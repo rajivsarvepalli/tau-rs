@@ -94,11 +94,6 @@ impl Picker {
         self
     }
 
-    /// Whether this list takes an answer typed in place of a choice.
-    pub fn offers_typed(&self) -> bool {
-        self.other.is_some()
-    }
-
     /// Keep the typed row's text in step with the filter.
     fn sync_other(&mut self) {
         if let Some(other) = &mut self.other {
@@ -168,8 +163,10 @@ impl Picker {
     /// Flip the mark of the chosen row and return it: for lists where rows are toggled.
     pub fn toggle_selected(&mut self) -> Option<&PickerItem> {
         let index = *self.matches.get(self.selected)?;
-        self.items[index].marked = !self.items[index].marked;
-        Some(&self.items[index])
+        // The typed row lives past the end of `items`, and words have no mark to flip.
+        let item = self.items.get_mut(index)?;
+        item.marked = !item.marked;
+        Some(item)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -280,6 +277,18 @@ mod tests {
         picker.replace_items(vec![PickerItem::new("other/thing", "", "0")]);
         assert_eq!(picker.counts(), (1, 2), "the new option does not match the words typed, the words themselves do");
         assert_eq!(picker.selected().unwrap().value, TYPED, "the typed row came through the refresh");
+    }
+
+    #[test]
+    fn marking_a_typed_row_does_not_reach_for_a_row_that_is_not_in_the_list() {
+        // Space marks a favorite. The typed row is not in `items`, so a handler that flips the mark
+        // of whatever is chosen has to be told there is nothing to flip.
+        let mut picker = picker().with_other("your own words");
+        for ch in "zzz".chars() {
+            picker.type_char(ch);
+        }
+        assert_eq!(picker.selected().unwrap().value, TYPED);
+        assert!(picker.toggle_selected().is_none(), "the typed row has no mark to flip");
     }
 
     #[test]
