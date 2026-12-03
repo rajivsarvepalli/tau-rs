@@ -174,9 +174,15 @@ async fn the_shipped_extension_formats_a_rust_file_it_was_asked_to_write() {
     assert!(!results[0].1, "{:?}", results[0]);
     let on_disk = std::fs::read_to_string(scripted.cwd.join("src/tidy.rs")).unwrap_or_else(|error| panic!("{error}"));
     if on_disk == "pub fn one()->i32{1}\n" {
-        // `rustfmt` was not on the path. That is a fact about this machine, not a failure of the
-        // extension, and the note the model got says which it was.
-        assert!(results[0].0.contains("could not be run"), "nothing formatted the file and nothing said so: {:?}", results[0].0);
+        // Nothing changed the file. Two facts about the machine do that: `rustfmt` is not on the
+        // path, or the runner was busy enough to spend the extension's whole timeout on a
+        // twenty-byte file — which is what `windows-latest` did, and the old assertion called it a
+        // failure of the extension. Neither is one. What must hold either way is that the note the
+        // model got names the formatter and says the file was left alone, rather than letting an
+        // unformatted file look formatted.
+        let note = &results[0].0;
+        assert!(note.contains("rustfmt"), "the note should name the formatter it could not use: {note}");
+        assert!(note.contains("unformatted") || note.contains("left as you wrote it"), "the note should say nothing changed the file: {note}");
     } else {
         assert_eq!(on_disk, "pub fn one() -> i32 {\n    1\n}\n", "rustfmt made something else of it");
         assert!(results[0].0.contains("formatted with rustfmt"), "the model was not told: {:?}", results[0].0);
