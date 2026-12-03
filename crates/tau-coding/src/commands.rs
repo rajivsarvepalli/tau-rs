@@ -41,6 +41,13 @@ pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("new", "/new", "Start a new session.", &[], &["clear", "reset"]),
     spec_with("resume", "/resume [session-id]", "Resume a previous session.", &[], &["history", "previous", "sessions"]),
     spec_with("tree", "/tree", "Go back to an earlier point of this session.", &[], &["branch", "history", "fork"]),
+    spec_with(
+        "retry",
+        "/retry [what to do differently]",
+        "Ask the last thing again, from just before it. The answer you rejected stays in the tree.",
+        &[],
+        &["again", "regenerate", "redo"],
+    ),
     spec_with("fork", "/fork", "Copy this conversation into a new session and continue there.", &[], &["copy", "duplicate"]),
     spec_with("label", "/label [text]", "Bookmark this point of the conversation; without text, remove the bookmark.", &[], &["bookmark", "mark"]),
     spec_with("name", "/name <new name>", "Rename the current session.", &[], &["rename", "title"]),
@@ -245,6 +252,12 @@ pub enum FrontendAction {
     ShowHotkeys,
     /// Put this text on the clipboard.
     Copy(String),
+    /// The conversation moved somewhere the frontend did not ask it to, so rebuild what is on screen
+    /// from the session. `/retry` answers this way: it goes back before the last question, and the
+    /// transcript -- built from events as they arrived -- has already drawn the branch that was
+    /// left and cannot un-draw it on its own. The text, when there is one, is what to say about the
+    /// move afterwards: a screen that changes underneath someone needs a reason with it.
+    Resync(Option<String>),
     /// Put this text in the thing being typed, and leave it there: the person sends it, after
     /// changing it if they want. This is what a prompt template marked `edit: true` does with its
     /// expansion, and what `/edit` does with any template's.

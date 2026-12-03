@@ -1982,3 +1982,45 @@ documentation bug no test catches.
 
 The general shape: when a feature's natural demo turns out to be impossible, that is information
 about the feature, and the page describing it is where the finding belongs.
+
+### 50. Asking the last thing again, and a screen that would not un-draw
+
+`/retry` — the last of the "obvious" agent commands that was missing. It goes back to just before the
+last user message and says it again, with anything the person adds after the command appended as its
+own paragraph. `CodingSession::retry` turned out to be nine lines, because `branch_to` was already
+built for this — its doc comment says it hands back the text "so it can be edited and sent again". The
+missing piece was never the mechanism.
+
+**What the second attempt does to the first is the design.** Nothing is deleted: the rejected answer
+stays in the tree, off the active path. "That was wrong" is a different request from "never show it to
+me again", and a retry often produces something worse, in which case the comparison is the thing you
+need. `/undo` and `/retry` are the same operation pointed at two different objects — one goes back
+before a file changed, one before a question was asked.
+
+**Then the tests caught a screen that would not un-draw.** The transcript is built from events as they
+arrive. A command that moves the conversation backwards has already had the abandoned branch drawn,
+and no event will un-draw it. My first fix was general: record the leaf before and after each command,
+and rebuild whenever it differs. It made my test pass and **broke five existing ones** — because
+`transcript.load(messages)` also drops notices, and the leaf legitimately changes on every ordinary
+run, so the interface rebuilt itself after every turn and lost the notes in the margin.
+
+The fix was to stop being clever about detection and be honest about the request: `FrontendAction::Resync(Option<String>)`.
+A command that moves the conversation says so, and carries the reason with it — a screen that changes
+underneath someone needs an explanation attached, which is why the text is part of the action rather
+than a separate note printed before it. General detection came back as a *special case per command*,
+which is what the tree path already did (`AppMessage::Moved`): the moment I had two ways to notice a
+move, I folded them onto one function.
+
+**A wrong expectation of mine, twice over, in the same test file.** Retry starts a run and returns
+immediately, so the first draft read the conversation the instant after and asserted a state that had
+not happened yet; five tests failed looking like a retry that sent nothing. Then, after adding the
+waits, one still failed: I expected the third scripted answer where the retry consumed the second. And
+in the TUI I waited on the wrong answer text. Each time the code was right and the assertion was a
+story I had told myself about ordering. The general shape: when a test of a *started* operation asserts
+*finished* state, the bug is in the test until proven otherwise — so the tests now wait on the settle
+event, not on a delay.
+
+Verified by disconnection: skipping the branch-back (feeding `branch_to`'s result by hand) fails four
+of the seven session tests, most visibly by the conversation *growing* instead of branching —
+`["user","assistant","user","assistant","user","assistant"]`, which is what a retry that is really an
+"ask again on top" looks like.

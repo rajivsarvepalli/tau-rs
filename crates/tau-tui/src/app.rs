@@ -990,6 +990,18 @@ impl App {
                     let keys = self.keymap.describe();
                     self.note(NoticeLevel::Info, keys);
                 }
+                FrontendAction::Resync(note) => {
+                    // The conversation is on another branch now; rebuild from the session, keeping
+                    // the fold state, and leave the notices alone -- they are the interface's own.
+                    let Some(session) = &self.session else { return };
+                    let expanded = self.expanded;
+                    let renderers = Renderers::for_session(session, expanded);
+                    self.transcript.load(&session.messages(), &renderers);
+                    self.refresh_meters();
+                    if let Some(text) = note {
+                        self.note(NoticeLevel::Info, text);
+                    }
+                }
                 FrontendAction::Compose(text) => {
                     // The text goes where the person was typing, and stays there. The point of the
                     // command is that the template is a beginning, not a message: what they meant

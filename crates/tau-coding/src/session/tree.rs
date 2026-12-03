@@ -281,6 +281,40 @@ impl CodingSession {
 
     /// Copy the conversation up to an entry (or as it is now) into a new session, and switch
     /// to it. The original session is left untouched.
+    /// Send the last thing the person asked again, from the point just before it.
+    ///
+    /// Nothing is deleted: the answer that was rejected stays in the tree, reachable with `/tree`,
+    /// because "that was wrong" is not the same as "never show it to me again" -- and the second
+    /// attempt may be worse. This is the mirror image of going back to before a file changed: the
+    /// conversation moves, the record does not.
+    ///
+    /// `extra` is appended to the original text as its own paragraph, which makes a retry with
+    /// guidance (`/retry focus on the lock ordering`) the same operation as a bare retry rather than
+    /// a different one: the instruction is part of what the model is asked, not a mode the session
+    /// switches into.
+    pub async fn retry(&self, extra: &str) -> Result<String, SessionError> {
+        self.require_idle("retrying")?;
+        // The active branch, last user entry first. `line()` rather than `messages()`, because an
+        // entry is what a branch point is named by, and a message has no id to go back to.
+        let last_user = self
+            .line()
+            .into_iter()
+            .rev()
+            .find(|entry| entry.message().and_then(|message| message.as_user()).is_some())
+            .ok_or_else(|| SessionError::Invalid("There is nothing to retry: you have not asked for anything yet.".to_owned()))?;
+
+        let branch = self.branch_to(&last_user.id, false, None, false).await?;
+        let original = branch.input_prefill.ok_or_else(|| {
+            // `branch_to` hands back the text only when it went back before a user message, which is
+            // exactly what was asked for above. Reaching here means the two disagree.
+            SessionError::Invalid("The last thing you asked could not be read back. /tree shows the branch.".to_owned())
+        })?;
+        let extra = extra.trim();
+        let text = if extra.is_empty() { original } else { format!("{original}\n\n{extra}") };
+        self.prompt(&text, crate::session::PromptOptions::default()).await?;
+        Ok(text)
+    }
+
     pub async fn fork(&self, entry_id: Option<&str>) -> Result<Self, SessionError> {
         self.require_idle("forking")?;
         let (path, beneath) = {

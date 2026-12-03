@@ -1588,3 +1588,30 @@ async fn a_key_typed_while_a_list_is_up_goes_to_the_list() {
     // And the key did what the list does with a letter: it filtered.
     harness.assert_shows("x");
 }
+
+#[tokio::test]
+async fn retry_re_asks_the_last_prompt_and_leaves_the_rejected_answer_behind() {
+    let mut harness = Harness::start(vec![FakeTurn::text("the first answer"), FakeTurn::text("the second answer")], |_options, _cwd| {}).await;
+
+    harness.enter("fix the flaky test").await;
+    harness.settle().await;
+    harness.assert_shows("the first answer");
+
+    harness.enter("/retry").await;
+    // The retry starts a run from inside the command, so the settle after `enter` has nothing to
+    // wait for -- the turn begins after the note is drawn. Wait for the answer itself.
+    harness.until("the retry's answer on screen", |harness| harness.shows("the second answer")).await;
+    // The model was asked the same thing twice, and the second time it answered differently --
+    // which is what a retry is for.
+    let sent = said(&harness.provider);
+    assert_eq!(sent.len(), 2, "the retry did not reach the model: {sent:?}");
+    assert!(sent[0].contains("fix the flaky test"), "{sent:?}");
+    assert!(sent[1].contains("fix the flaky test"), "the retry changed the question: {sent:?}");
+    // What is on screen is the new branch. The rejected answer is not deleted; it is off the active
+    // path, where /tree can still find it.
+    harness.assert_shows("the second answer");
+    // The transcript follows the active branch, so the answer that was rejected is off the screen
+    // and the one the retry produced is on it. `sent` proves the model was asked twice; this proves
+    // the person is looking at the second answer. What the record keeps is the session test's job.
+    assert!(!harness.shows("the first answer"), "the rejected answer is still drawn:\n{}", harness.screen().join("\n"));
+}

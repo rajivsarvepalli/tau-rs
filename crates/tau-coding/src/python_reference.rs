@@ -290,7 +290,7 @@ fn the_slash_and_rpc_commands_are_the_python_versions_and_the_page_names_the_res
     // The other way round: a name that is only here is one the page gives.
     let mut only_here: Vec<&str> = ours.iter().copied().filter(|name| !theirs.contains(name)).collect();
     only_here.sort_unstable();
-    assert_eq!(only_here, ["?", "context", "copy", "edit", "favorites", "fork", "help", "label", "resources", "status", "think", "thinking", "trust"]);
+    assert_eq!(only_here, ["?", "context", "copy", "edit", "favorites", "fork", "help", "label", "resources", "retry", "status", "think", "thinking", "trust"]);
     for name in &only_here {
         assert!(page.contains(&format!("`/{name}`")), "docs/upstream.md does not name /{name}, which only this version has");
     }

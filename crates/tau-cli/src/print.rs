@@ -25,6 +25,8 @@ fn needs_interface(action: &FrontendAction) -> String {
         // command, so it is printed like `/copy` prints its text: print mode gives it to you and
         // your editor takes it from there.
         FrontendAction::Copy(text) | FrontendAction::Compose(text) => return text.clone(),
+        // Print mode draws nothing that needs rebuilding.
+        FrontendAction::Resync(note) => return note.clone().unwrap_or_default(),
         FrontendAction::SwitchSession(session) => return format!("Started session {}.", session.session_id()),
     };
     format!("{what}, which print mode does not have. Run `tau` without -p to use it.")

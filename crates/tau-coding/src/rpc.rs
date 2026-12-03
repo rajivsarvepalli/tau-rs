@@ -397,6 +397,9 @@ impl Server {
                 // same reason the terminal interface gets it, and a client that wants it sent can
                 // send it, which is what "in place" means here.
                 FrontendAction::Compose(text) => json!({"action": "compose", "text": text}),
+                // Nothing to rebuild here, but a client with a transcript of its own has the same
+                // problem the terminal interface does, so the move is reported.
+                FrontendAction::Resync(note) => json!({"action": "resync", "note": note}),
                 FrontendAction::Login { provider, method } => json!({"action": "login", "provider": provider, "method": method}),
                 FrontendAction::Local(_) => json!({"action": "local", "message": "Use tau local to run network operations."}),
                 FrontendAction::SetTheme(name) => json!({"action": "set_theme", "name": name}),
