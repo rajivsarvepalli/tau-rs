@@ -23,6 +23,10 @@
 //!   wrote what it wrote. So `/undo` adds a message that is not displayed but is sent: a model
 //!   that reads a file it thinks it last wrote, and finds something else, learns nothing good
 //!   from the surprise.
+//! - **`/checkpoints prune` believes the files over the listing.** A session the listing did not
+//!   show — a file it could not read this time — keeps its folder, and with the sessions tree
+//!   unreadable nothing is pruned at all. Deleting copies because a directory could not be opened
+//!   is the same mistake the index makes one level up, and bigger.
 //! - **`bash` is not checkpointed.** A command can change anything, and there is no promise to
 //!   keep. `/undo` is a command rather than a tool because it is the person's safety valve: a
 //!   model that made a bad change should say so and fix it on the record, not take it back
@@ -374,6 +378,13 @@ fn prune(paths: &tau_coding::paths::TauPaths, grace_days: i64) -> Result<String,
     if !root.is_dir() {
         return Ok("No checkpoint folders at {}.".to_owned().replace("{}", &root.display().to_string()));
     }
+    // The sessions tree is the reason a folder is kept, so it has to be there to be asked. With it
+    // missing or unreadable every id looks unknown, and unknown is what gets deleted: a prune would
+    // take the whole folder of copies as orphans because it could not read a directory.
+    let sessions = paths.sessions_dir();
+    if !sessions.is_dir() {
+        return Err(format!("{} is not a folder that can be read, so nothing was pruned.", sessions.display()));
+    }
     let manager = tau_coding::session_manager::SessionManager::new(paths.clone());
     let known: std::collections::HashSet<String> = manager.list_all().into_iter().chain(manager.list_all_archived()).map(|session| session.id).collect();
     let mut candidates = Vec::new();
@@ -387,7 +398,12 @@ fn prune(paths: &tau_coding::paths::TauPaths, grace_days: i64) -> Result<String,
         candidates.push(Candidate { id, bytes, age_days });
     }
     let doomed = prunable(&candidates, &known, grace_days);
-    let report = prune_words(&doomed, candidates.len() - doomed.len());
+    // A session whose file is on disk is a session, whatever the listing made of it: the reader
+    // skips a file it cannot parse, and skipping it here would delete copies that outlive a
+    // temporarily damaged session file. So absence is checked against the files before it is a
+    // reason to remove something.
+    let (doomed, hidden): (Vec<&Candidate>, Vec<&Candidate>) = doomed.into_iter().partition(|candidate| !manager.exists(&candidate.id));
+    let report = prune_words(&doomed, candidates.len() - doomed.len() - hidden.len(), hidden.len());
     for candidate in &doomed {
         let directory = root.join(&candidate.id);
         std::fs::remove_dir_all(&directory).map_err(|error| format!("could not remove {}: {error}", directory.display()))?;
@@ -443,13 +459,24 @@ fn measure(directory: &std::path::Path) -> (u64, i64) {
 
 /// What a prune would say about a set of folders. Split out so the decision is testable without
 /// deleting anything.
-fn prune_words(removed: &[&Candidate], skipped: usize) -> String {
+fn prune_words(removed: &[&Candidate], skipped: usize, hidden: usize) -> String {
+    // The number that would have been deleted by a listing that could not see them. It is said
+    // because a folder kept for the wrong reason looks the same as one kept for the right one.
+    let note = if hidden == 0 {
+        String::new()
+    } else {
+        format!(
+            " {hidden} folder{} belong{} to a session the listing did not show; the file is there, so it was kept.",
+            plural(hidden),
+            if hidden == 1 { "s" } else { "" }
+        )
+    };
     if removed.is_empty() {
         return if skipped == 0 {
-            "Nothing to prune: every checkpoint folder belongs to a session that still exists.".to_owned()
+            format!("Nothing to prune: every checkpoint folder belongs to a session that still exists.{note}")
         } else {
             format!(
-                "Nothing to prune. {skipped} folder{} kept because {} young or still a session.",
+                "Nothing to prune. {skipped} folder{} kept because {} young or still a session.{note}",
                 plural(skipped),
                 if skipped == 1 { "it is" } else { "they are" }
             )
@@ -471,6 +498,9 @@ fn prune_words(removed: &[&Candidate], skipped: usize) -> String {
     }
     if removed.len() > MAX_SHOWN {
         lines.push(format!("… and {} more.", removed.len() - MAX_SHOWN));
+    }
+    if !note.is_empty() {
+        lines.push(note.trim_start().to_owned());
     }
     lines.join("\n")
 }
@@ -929,15 +959,15 @@ mod tests {
     fn the_report_says_what_was_freed_rather_than_only_that_something_happened() {
         let gone = [candidate("aaaa", 4096, 40), candidate("bbbb", 8192, 60)];
         let doomed = prunable(&gone, &known(&[]), 30);
-        let words = prune_words(&doomed, 0);
+        let words = prune_words(&doomed, 0, 0);
         assert!(words.starts_with("Removed 2 checkpoint folders, freeing "), "{words}");
         assert!(words.contains("aaaa") && words.contains("bbbb"), "{words}");
         assert!(words.contains("40 days old") && words.contains("60 days old"), "{words}");
 
-        let nothing = prune_words(&[], 3);
+        let nothing = prune_words(&[], 3, 0);
         assert!(nothing.starts_with("Nothing to prune"), "{nothing}");
         // One folder kept should say so in the singular.
-        assert!(prune_words(&[], 1).contains("1 folder kept because it is"), "{}", prune_words(&[], 1));
+        assert!(prune_words(&[], 1, 0).contains("1 folder kept because it is"), "{}", prune_words(&[], 1, 0));
     }
 
     #[test]
@@ -993,5 +1023,52 @@ mod tests {
             file.set_times(std::fs::FileTimes::new().set_modified(old))?;
         }
         Ok(())
+    }
+
+    /// A TauPaths in a folder of its own, for the tests that do not need a session.
+    fn some_paths(dir: &tempfile::TempDir) -> tau_coding::paths::TauPaths {
+        tau_coding::paths::TauPaths::new(dir.path().join("tau"), dir.path().join("agents"))
+    }
+
+    /// An old checkpoint folder for `id`, backdated past the grace period.
+    fn old_folder(paths: &tau_coding::paths::TauPaths, id: &str) -> PathBuf {
+        let folder = paths.home.join("checkpoints").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("000001.before"), b"contents").unwrap();
+        filetime_set(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_session_whose_file_the_listing_cannot_read_keeps_its_checkpoints() {
+        // `known` is a listing, and the listing skips a file it cannot read. Without a second look
+        // at the files themselves, a session with damaged bytes is a deleted session, and prune
+        // removes the copies that exist precisely because that session kept changing files.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = some_paths(&dir);
+        let id = "11111111-2222-4222-8222-333333333333";
+        std::fs::create_dir_all(paths.sessions_dir().join("project")).unwrap();
+        std::fs::write(paths.sessions_dir().join("project").join(format!("{id}.jsonl")), [0xff_u8, 0xfe, 0xff]).unwrap();
+        let folder = old_folder(&paths, id);
+
+        let report = prune(&paths, 0).unwrap();
+        assert!(folder.exists(), "the copies of a session whose file is on disk were pruned: {report}");
+        assert!(!report.contains(id), "{report}");
+        assert!(report.contains("the listing did not show"), "{report}");
+    }
+
+    #[test]
+    fn nothing_is_pruned_when_the_sessions_tree_cannot_be_read() {
+        // Every id looks unknown with no sessions folder to ask, and unknown is the reason to
+        // delete. A file where the folder should be stands in for an unreadable tree on any OS.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = some_paths(&dir);
+        std::fs::create_dir_all(&paths.home).unwrap();
+        std::fs::write(paths.sessions_dir(), "not a folder").unwrap();
+        let folder = old_folder(&paths, "session-of-mine");
+
+        let result = prune(&paths, 0);
+        assert!(result.is_err(), "prune reported success without being able to see the sessions: {result:?}");
+        assert!(folder.exists(), "the folder survived a prune that could not read the tree");
     }
 }
