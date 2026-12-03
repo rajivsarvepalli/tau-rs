@@ -45,7 +45,7 @@ use tau_coding::extensions::prelude::*;
 /// A file name pattern, what such a file holds, and what a model usually wanted instead. The
 /// pattern is matched against the file's own name, case-insensitively; `*` and `?` stand for any
 /// and one characters.
-const FILES: [(&str, &str, &str); 26] = [
+const FILES: [(&str, &str, &str); 28] = [
     (".env", "settings that differ between machines", "the checked-in `.env.example`, which says which settings exist"),
     (".env.*", "settings that differ between machines", "`.env.example`, which says which settings exist and not what they are"),
     (".local.env", "settings for one machine only", "`.env.example`"),
@@ -68,6 +68,10 @@ const FILES: [(&str, &str, &str); 26] = [
     ("*-credentials.json", "credentials for a cloud account", "the project or region names"),
     ("*.tfvars", "the values a Terraform plan was given, which often include secrets", "the `.tf` files, which say which values exist"),
     (".terraform.tfvars", "the values a Terraform plan was given", "the `.tf` files"),
+    // The state is what Terraform found: it carries the values a provider returned, and providers
+    // return the database password they were handed. It is the file people forget is secret.
+    ("*.tfstate", "what Terraform created, including the values a provider returned", "`terraform output`, which shows what was exported on purpose"),
+    ("*.tfstate.*", "an older state Terraform kept, with the same values in it", "`terraform output`, which shows what was exported on purpose"),
     ("secrets.json", "secrets, by its name", "the configuration that reads it, which says which keys are expected"),
     ("secrets.toml", "secrets, by its name", "the configuration that reads it"),
     ("secrets.yml", "secrets, by its name", "the configuration that reads it"),
@@ -75,13 +79,19 @@ const FILES: [(&str, &str, &str); 26] = [
 ];
 
 /// A directory everything under belongs to, and what it holds.
-const DIRECTORIES: [(&str, &str); 8] = [
+const DIRECTORIES: [(&str, &str); 11] = [
     (".ssh", "SSH keys"),
     (".aws", "AWS credentials and configuration"),
     (".gnupg", "GPG secret keys"),
     (".azure", "an Azure login"),
     (".gcloud", "a Google Cloud login"),
     (".config/gcloud", "a Google Cloud login"),
+    // The tools that log in to a git host or a cluster keep one file with the token in it, under a
+    // directory that says what it is for. The file name alone says nothing: `hosts.yml` beside a
+    // project's own configuration is an ordinary file, and `config` is the commonest name there is.
+    (".config/gh", "the GitHub CLI's login token"),
+    (".config/hub", "the hub tool's GitHub login token"),
+    (".kube", "cluster endpoints and the tokens that reach them"),
     (".docker", "a registry login"),
     (".tau/sessions", "whole saved conversations, including the one you are in"),
 ];
@@ -531,6 +541,11 @@ mod tests {
             (".git-credentials", "logins that Git remembers"),
             ("secrets.yaml", "secrets, by its name"),
             (".terraform.tfvars", "Terraform"),
+            ("~/.config/gh/hosts.yml", "GitHub CLI"),
+            ("~/.config/hub", "GitHub login token"),
+            ("~/.kube/config", "tokens"),
+            ("infra/prod.tfstate", "what Terraform created"),
+            ("infra/prod.tfstate.backup", "an older state"),
         ];
         for (path, what) in held {
             let found = holds(Path::new(path)).unwrap_or_else(|| panic!("{path} should be held back"));
@@ -538,7 +553,23 @@ mod tests {
         }
         // Source code that shares letters with the list, and the files a project checks in on
         // purpose to show how a secret is used.
-        for path in ["credentials.rs", "src/env/mod.rs", ".env.example", "keys/id_ed25519.pub", "secrets.rs", "session.rs", "config/gcloud.yml", "Keys.md"] {
+        // A project's own file whose name appears inside someone else's store, and the manifests
+        // that describe a cluster without carrying its tokens.
+        for path in [
+            "credentials.rs",
+            "src/env/mod.rs",
+            ".env.example",
+            "keys/id_ed25519.pub",
+            "secrets.rs",
+            "session.rs",
+            "config/gcloud.yml",
+            "Keys.md",
+            "config/hosts.yml",
+            "hosts.yml",
+            "deploy/kube/app.yaml",
+            "infra/main.tf",
+            ".config/settings.json",
+        ] {
             assert_eq!(holds(Path::new(path)), None, "{path} should not be held back");
         }
     }

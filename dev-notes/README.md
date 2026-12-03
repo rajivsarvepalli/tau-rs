@@ -2237,3 +2237,37 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+
+### 65. The token files whose own names say nothing
+
+`keep-secrets` holds back "files whose names say what they hold", and it does that well: 26 name
+patterns, 8 guarded directories, the shell line read for its words. What it missed were the stores
+whose *file* has a name that proves nothing and whose *directory* says everything:
+
+```text
+/Users/x/.config/gh/hosts.yml   -> None    # the GitHub CLI's OAuth token
+/Users/x/.config/hub            -> None    # hub's GitHub token
+/Users/x/.kube/config           -> None    # cluster endpoints and their tokens
+/repo/infra/prod.tfstate        -> None    # what Terraform created, values included
+```
+
+`hosts.yml` and `config` are two of the commonest innocuous names in a project, which is presumably
+why nobody put them in `FILES` — and right not to: `config/hosts.yml` beside a project's own
+configuration must stay readable, and `deploy/kube/app.yaml` is a manifest, not a credential. The
+directory is what carries the meaning, and `holds` already matches a whole directory spelling
+(`.config/gcloud` was there all along, so this was an incomplete list rather than a missing idea).
+`*.tfstate` is the fourth and the odd case: not a login, but the output of a run — the database
+password a provider was given comes back in the state, and people read state files while debugging
+without thinking of them as secret.
+
+Held and clear in one test, because a guard's cost is the work it stops:
+
+```text
+"config/hosts.yml", "hosts.yml", "deploy/kube/app.yaml", "infra/main.tf", ".config/settings.json"
+```
+
+all stay readable. Take the four patterns out and `a_name_says_what_the_file_holds_and_a_clear_name_
+says_nothing` fails with `~/.config/gh/hosts.yml should be held back`; leave them in and the same
+test still refuses to hold `hosts.yml`. The `/secrets` description the model is given is built from
+these arrays, so it learned the four without a line written for it.
