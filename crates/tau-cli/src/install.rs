@@ -42,8 +42,30 @@ struct Installed {
 #[derive(Debug, Default)]
 struct Registry {
     extensions: Vec<Installed>,
+    /// Entries the reader could not make an extension of, kept as they were read so the next write
+    /// puts them back. One record missing a field must not cost a person the record of everything
+    /// else they installed.
+    unknown: Vec<Value>,
     /// The Tau version the installed build was made with.
     built_for: Option<String>,
+    /// There is a registry file and it cannot be read or parsed at all. This is not "nothing is
+    /// installed", and writing over it would make whatever this command adds the only extension the
+    /// person ever had.
+    unreadable: Option<String>,
+}
+
+impl Registry {
+    /// What to say about the record itself, which is a different thing from what is in it.
+    fn problem(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// The error for a record that is there and unusable. Asked before any work is done, rather
+    /// than at the write that would undo it: `tau install` clones and runs a release build, and
+    /// finding out afterwards wastes all of it to save nothing.
+    fn unusable(&self) -> Option<String> {
+        Some(format!("{} Nothing was changed: mend that file, or move it aside and install again.", self.problem()?))
+    }
 }
 
 fn registry_file(paths: &TauPaths) -> PathBuf {
@@ -55,24 +77,52 @@ fn installed_binary(paths: &TauPaths) -> PathBuf {
 }
 
 fn read_registry(paths: &TauPaths) -> Registry {
-    let Ok(text) = std::fs::read_to_string(registry_file(paths)) else { return Registry::default() };
-    let value: Value = serde_json::from_str(&text).unwrap_or_default();
+    let file = registry_file(paths);
+    let unreadable = |why: String| Registry { unreadable: Some(why), ..Default::default() };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Registry::default(),
+        Err(error) => return unreadable(format!("could not read {}: {error}", file.display())),
+    };
+    let value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(error) => return unreadable(format!("{} is not readable JSON: {error}", file.display())),
+    };
     let text_of = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    let extensions = value["extensions"]
+    // A list that is not a list is not an empty list either.
+    if let Some(entries) = value.get("extensions").filter(|entries| !entries.is_null() && !entries.is_array()) {
+        return unreadable(format!("{} names extensions as {entries}", file.display()));
+    }
+    let mut unknown = Vec::new();
+    let extensions: Vec<Installed> = value["extensions"]
         .as_array()
         .map(|list| {
             list.iter()
                 .filter_map(|item| {
-                    Some(Installed { name: text_of(item, "name")?, source: text_of(item, "source")?, path: PathBuf::from(text_of(item, "path")?) })
+                    let fields = |item: &Value| {
+                        Some(Installed { name: text_of(item, "name")?, source: text_of(item, "source")?, path: PathBuf::from(text_of(item, "path")?) })
+                    };
+                    fields(item).or_else(|| {
+                        unknown.push(item.clone());
+                        None
+                    })
                 })
                 .collect()
         })
         .unwrap_or_default();
-    Registry { extensions, built_for: text_of(&value, "builtFor") }
+    Registry { extensions, unknown, built_for: text_of(&value, "builtFor"), unreadable: None }
 }
 
 fn write_registry(paths: &TauPaths, registry: &Registry) -> Result<(), String> {
-    let extensions: Vec<Value> = registry.extensions.iter().map(|item| json!({"name": item.name, "source": item.source, "path": item.path})).collect();
+    if let Some(error) = registry.unusable() {
+        return Err(error);
+    }
+    let extensions: Vec<Value> = registry
+        .extensions
+        .iter()
+        .map(|item| json!({"name": item.name, "source": item.source, "path": item.path}))
+        .chain(registry.unknown.iter().cloned())
+        .collect();
     let text = serde_json::to_string_pretty(&json!({"extensions": extensions, "builtFor": registry.built_for})).unwrap_or_default();
     write_private_atomic(&registry_file(paths), format!("{text}\n").as_bytes())
         .map_err(|error| format!("could not write {}: {error}", registry_file(paths).display()))
@@ -487,6 +537,9 @@ fn fetch(paths: &TauPaths, source: &GitSource) -> Result<PathBuf, String> {
 
 pub fn install(paths: &TauPaths, source: Option<&str>, force: bool) -> Result<ExitCode, String> {
     let mut registry = read_registry(paths);
+    if let Some(error) = registry.unusable() {
+        return Err(error);
+    }
     let Some(source) = source else {
         if registry.extensions.is_empty() {
             return Err("nothing is installed. Give a directory or a Git URL of an extension crate".to_owned());
@@ -519,6 +572,9 @@ pub fn install(paths: &TauPaths, source: Option<&str>, force: bool) -> Result<Ex
 
 pub fn uninstall(paths: &TauPaths, name: &str) -> Result<ExitCode, String> {
     let mut registry = read_registry(paths);
+    if let Some(error) = registry.unusable() {
+        return Err(error);
+    }
     let before = registry.extensions.len();
     registry.extensions.retain(|item| item.name != name);
     if registry.extensions.len() == before {
@@ -539,7 +595,8 @@ pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], off: &[tau_codi
     if as_json {
         let installed: Vec<Value> = registry.extensions.iter().map(|item| json!({"name": item.name, "source": item.source, "path": item.path})).collect();
         let exclusions: Vec<Value> = off.iter().map(|excluded| json!({"name": excluded.name, "source": excluded.source})).collect();
-        let listed = json!({"inThisTau": running, "off": exclusions, "installed": installed, "builtFor": registry.built_for});
+        let listed =
+            json!({"inThisTau": running, "off": exclusions, "installed": installed, "builtFor": registry.built_for, "registryProblem": registry.problem()});
         say!("{}", serde_json::to_string_pretty(&listed).unwrap_or_default());
         return Ok(ExitCode::SUCCESS);
     }
@@ -551,7 +608,10 @@ pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], off: &[tau_codi
         }
         say!("  (`off` lists do not uninstall; the extension is still in this tau.)");
     }
-    if registry.extensions.is_empty() {
+    if let Some(why) = registry.problem() {
+        say!("The record of installed extensions is there and cannot be used: {why}");
+        say!("`tau install` and `tau uninstall` will change nothing until it is mended or moved aside.");
+    } else if registry.extensions.is_empty() {
         say!("Installed: none. Add one with `tau install <directory or Git URL>`.");
     } else {
         say!("Installed (built for tau {}):", registry.built_for.as_deref().unwrap_or("?"));
@@ -711,11 +771,101 @@ mod tests {
         let registry = Registry {
             extensions: vec![Installed { name: "hello-tool".into(), source: "./hello".into(), path: PathBuf::from("/x/hello") }],
             built_for: Some("0.5.0".into()),
+            ..Default::default()
         };
         write_registry(&paths, &registry).unwrap();
         let read = read_registry(&paths);
         assert_eq!(read.extensions, registry.extensions);
         assert_eq!(read.built_for.as_deref(), Some("0.5.0"));
+    }
+
+    /// The registry file as a truncated write, a bad merge or a newer tau might leave it.
+    fn registry_text(paths: &TauPaths, text: &str) {
+        std::fs::create_dir_all(paths.extensions_dir()).unwrap();
+        std::fs::write(registry_file(paths), text).unwrap();
+    }
+
+    fn search() -> Installed {
+        Installed { name: "search".into(), source: "./search".into(), path: PathBuf::from("/x/search") }
+    }
+
+    #[test]
+    fn a_registry_that_is_not_json_is_not_written_over() {
+        // The reader used to answer "nothing is installed" for a file it could not parse, and the
+        // next `tau install` wrote that answer to disk: every other extension the person had
+        // installed was forgotten, and the rebuild that follows leaves it out of the binary.
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        let truncated = r#"{"extensions": [{"name": "memory""#;
+        registry_text(&paths, truncated);
+
+        let read = read_registry(&paths);
+        assert!(read.problem().is_some(), "damage is reported, not read as an empty list");
+        let error = write_registry(&paths, &read).unwrap_err();
+        assert!(error.contains("Nothing was changed"), "{error}");
+        assert_eq!(std::fs::read_to_string(registry_file(&paths)).unwrap(), truncated, "the file is as it was");
+    }
+
+    #[test]
+    fn install_refuses_a_damaged_record_before_it_builds_anything() {
+        // `tau install` clones, inspects and runs a release build. Refusing at the write would save
+        // the record and waste every one of those, and the message would arrive after several
+        // minutes of work the person watched happen.
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        registry_text(&paths, "{ not json at all");
+        for result in [install(&paths, Some("./nowhere-that-exists"), false), uninstall(&paths, "anything")] {
+            let error = result.unwrap_err();
+            assert!(error.contains("Nothing was changed"), "{error}");
+            assert!(!error.contains("nowhere-that-exists"), "it stopped at the record, not at the source: {error}");
+        }
+        assert_eq!(std::fs::read_to_string(registry_file(&paths)).unwrap(), "{ not json at all");
+        assert!(!paths.extensions_dir().join("host").exists(), "no host crate was written");
+    }
+
+    #[test]
+    fn a_registry_that_lists_extensions_as_something_else_is_not_read_as_an_empty_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        registry_text(&paths, r#"{"extensions": "all of them"}"#);
+        let read = read_registry(&paths);
+        assert!(read.problem().is_some(), "a list that is not a list is not an empty list");
+        assert!(write_registry(&paths, &read).is_err());
+        assert_eq!(std::fs::read_to_string(registry_file(&paths)).unwrap(), r#"{"extensions": "all of them"}"#);
+    }
+
+    #[test]
+    fn an_entry_the_reader_cannot_understand_is_written_back_as_it_was() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        registry_text(
+            &paths,
+            r#"{"extensions":[{"name":"memory","source":"./memory","path":"/x/memory"},{"half":"a record from a newer tau"}],"builtFor":"0.5.0"}"#,
+        );
+        let mut read = read_registry(&paths);
+        assert_eq!(read.extensions.len(), 1, "the entry that makes sense is still there");
+        assert_eq!(read.unknown.len(), 1, "the one that does not is kept rather than dropped");
+        assert!(read.problem().is_none(), "one odd entry is not a broken file");
+
+        read.extensions.push(search());
+        write_registry(&paths, &read).unwrap();
+        let again = read_registry(&paths);
+        assert_eq!(again.extensions.len(), 2);
+        let kept = std::fs::read_to_string(registry_file(&paths)).unwrap();
+        assert!(kept.contains("\"half\""), "the entry tau could not read is still in the file: {kept}");
+    }
+
+    #[test]
+    fn no_registry_file_is_still_nothing_installed_and_writes_fine() {
+        // The other half: absence must stay ordinary, or the guard becomes a new way to break a
+        // first install.
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        let read = read_registry(&paths);
+        assert!(read.extensions.is_empty() && read.problem().is_none());
+        let registry = Registry { extensions: vec![search()], ..Default::default() };
+        write_registry(&paths, &registry).unwrap();
+        assert_eq!(read_registry(&paths).extensions, vec![search()]);
     }
 
     #[test]

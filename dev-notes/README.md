@@ -2279,3 +2279,51 @@ instant inside the spawned presser keeps a `MutexGuard` across an `await`, which
 non-`Send` and fails at `tokio::spawn`; the stamp is scoped in a block now, and the helper panics with
 "the test pressed no interrupt, so it measured nothing" rather than quietly reporting a duration of
 `Instant::now() - Instant::now()` if a future caller passes `times = 0`.
+
+### 63. The list of installed extensions that install itself deleted
+
+Third time, same mistake, biggest blast radius. `~/.tau/extensions/installed.json` names the
+extension crates that `tau install` compiled into `~/.tau/bin/tau`. Reading it was:
+
+```rust
+let Ok(text) = read_to_string(&file) else { return Registry::default() };
+let value: Value = serde_json::from_str(&text).unwrap_or_default();
+```
+
+so a truncated write, a bad merge or a field renamed by a newer tau read as **nothing installed** —
+and `install` and `uninstall` both write the registry back after building. One `tau install` of
+anything afterwards rewrote the record with that one extension in it, and the rebuild that follows
+leaves the person's other extensions out of the binary they now run. Not a lost note, not a lost
+copy: a silently smaller tau.
+
+`Registry` now carries what the reader knows about its own reading:
+
+```rust
+struct Registry { extensions: Vec<Installed>, unknown: Vec<Value>, built_for: Option<String>, unreadable: Option<String> }
+```
+
+- `unreadable` — the file is there and is not JSON, cannot be opened, or lists `extensions` as
+  something other than a list. `write_registry` refuses, and says *Nothing was changed: mend that
+  file, or move it aside and install again*. Absence still means absence: `NotFound` writes freely,
+  or the first install on a clean machine becomes an error.
+- `unknown` — an entry that is a JSON object but not a record of this shape. It is kept verbatim and
+  written back after the recognised ones, so a tau older than the file's format loses one entry's
+  meaning rather than every entry's record. `"extensions": "all of them"` is *not* an empty list, and
+  is now reported instead of installing over it.
+
+`tau extensions` used to answer `Installed: none.` for a damaged record — the same sentence as an
+empty one, in the one place a person would look to find out. It now prints why, and says that
+install and uninstall will change nothing until it is mended; the JSON gets `registryProblem`
+alongside `installed`, so a script can tell the two apart too.
+
+Five tests, four disconnected: `a_registry_that_is_not_json_is_not_written_over` and
+`a_registry_that_lists_extensions_as_something_else_is_not_read_as_an_empty_one` fail with the
+refusal removed (the second also fails with only the not-a-list guard removed);
+`an_entry_the_reader_cannot_understand_is_written_back_as_it_was` fails if `unknown` is dropped on
+the way out; and `install_refuses_a_damaged_record_before_it_builds_anything` fails while the
+early checks are missing -- it stops at the record rather than at the source it was given, and no
+`host/` crate appears; the message used to arrive only after a clone and a release build.
+`no_registry_file_is_still_nothing_installed_and_writes_fine` passes through every
+mutation, because that one is there to keep a first install working. `docs/reference/files.md` now
+states the rule for the whole home directory: damaged files a writer could replace are named, and
+the caches that are meant to be thrown away are named as the exception.
