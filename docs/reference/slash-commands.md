@@ -28,7 +28,7 @@ choose from need the interface.
 | `/compact [instructions]` | Summarize older conversation to free room. The instructions tell the summarizer what to pay attention to. |
 | `/system` | Show the active system prompt and where each part comes from. |
 | `/context [browse]` | Show the project instruction files in use. With `browse`, open their contents in the interface. |
-| `/resources` | Show how many skills, prompt templates and instruction files are loaded, and what was wrong with any that are not. |
+| `/resources` | List the skills and prompt templates that loaded, each with about what it costs and when, the instruction total, and what was wrong with any that did not load. |
 | `/reload` | Read skills, prompt templates, instruction files and extensions again. |
 | `/trust [yes\|no\|forget]` | Show or change whether this project's own files are loaded. |
 

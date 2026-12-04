@@ -2,6 +2,7 @@
 
 use super::{CodingSession, SessionError, SessionTarget};
 use crate::commands::{CommandOutcome, FrontendAction, Picker, find_builtin, help_text, parse_command, parse_export_args};
+use crate::context_window::estimate_text_tokens;
 use crate::extensions::ExtensionContext;
 use crate::login::{login_aliases, resolve_login_name};
 use crate::prompt_templates::expand_prompt_template;
@@ -281,13 +282,29 @@ impl CodingSession {
                 message(lines.join("\n"))
             }
             "resources" => {
+                // The counts alone answer "did it load". What people ask next is which ones, and
+                // whether a thing costs the context now or only when it is used: that is the
+                // difference between a skill folder with forty files in it and a problem.
                 let resources = self.resources();
-                let mut lines = vec![
-                    format!("Skills: {}", resources.skills.len()),
-                    format!("Prompt templates: {}", resources.prompt_templates.len()),
-                    format!("Instruction files: {}", resources.context_files.len()),
-                    String::new(),
-                ];
+                let mut lines = Vec::new();
+                let skills = &resources.skills;
+                let offered = skills.iter().filter(|skill| !skill.disable_model_invocation).count();
+                lines.push(format!("Skills: {} ({offered} offered to the model)", skills.len()));
+                listed(&mut lines, skills.iter().map(|skill| resource_line(&skill.name, estimate_text_tokens(&skill.content), &skill_cost(skill))).collect());
+                let templates = &resources.prompt_templates;
+                lines.push(format!("\nPrompt templates: {} (nothing is sent until one is used)", templates.len()));
+                listed(
+                    &mut lines,
+                    templates.iter().map(|template| resource_line(&template.name, estimate_text_tokens(&template.content), "tokens when expanded")).collect(),
+                );
+                let files = &resources.context_files;
+                let instruction_tokens: u64 = files.iter().map(|file| estimate_text_tokens(&file.content)).sum();
+                lines.push(format!(
+                    "\nInstruction files: {} (about {} of context, sent with every turn; /context lists them)",
+                    files.len(),
+                    format_tokens(instruction_tokens)
+                ));
+                lines.push(String::new());
                 lines.extend(self.diagnostics_text(None));
                 message(lines.join("\n"))
             }
@@ -367,5 +384,31 @@ impl CodingSession {
             "logout" => message(self.logout(args)?),
             _ => CommandOutcome::NotACommand,
         })
+    }
+}
+
+/// One line of `/resources`: the name, what it costs, and when that cost is paid.
+fn resource_line(name: &str, tokens: u64, when: &str) -> String {
+    format!("- {name} (about {} {when})", format_tokens(tokens))
+}
+
+/// How a skill's body is paid for, said as part of its line. An invocation costs the body, and a
+/// skill the model is not offered costs nothing until someone names it -- which is the fact a
+/// `disable-model-invocation` file exists to express, and one the counts alone never showed.
+fn skill_cost(skill: &crate::skills::Skill) -> String {
+    match skill.disable_model_invocation {
+        true => "tokens when used, and the model is not offered it".to_owned(),
+        false => "tokens when used".to_owned(),
+    }
+}
+
+/// The rows under a heading, with a last line when there are more than fit. A folder of sixty
+/// skills is a fact about the machine, not a page to read at the prompt.
+fn listed(lines: &mut Vec<String>, rows: Vec<String>) {
+    const LISTED: usize = 20;
+    let more = rows.len().saturating_sub(LISTED);
+    lines.extend(rows.into_iter().take(LISTED));
+    if more > 0 {
+        lines.push(format!("- … and {more} more"));
     }
 }

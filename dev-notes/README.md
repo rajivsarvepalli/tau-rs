@@ -2237,3 +2237,25 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 74. /resources names what loaded and when it costs
+
+`/resources` printed three counts. That answers "did my file load" and nothing else, and the next
+three questions are all about money: which ones loaded, how big is each, and does it cost the
+context now or only when it is used. A skill folder with sixty files in it and a skill folder with a
+problem look identical in a count.
+
+Each one is now a row, with its body's estimate and the sentence that says when the cost is paid —
+`tokens when used`, `tokens when expanded` — and a skill whose own file says
+`disable-model-invocation: true` says so on its row, because that flag's whole point is invisible in
+a count. Instruction files get a total rather than rows: they *are* the text that goes with every
+turn, their paths are `/context`'s business, and a person comparing two directories does not want the
+same list twice in two formats.
+
+Twenty rows per heading, then `- … and 3 more`. The bound is deliberate: an answer that dumps a
+folder turns the interface into `cat`, and the count above the rows is the fact a wall of names was
+never going to add.
+
+The estimates are `estimate_text_tokens`, the same bytes-over-four approximation `/context`, the
+sidebar and the compaction trigger use. Anything else would make two numbers about one file
+disagree, which is worse than either of them being rough.
