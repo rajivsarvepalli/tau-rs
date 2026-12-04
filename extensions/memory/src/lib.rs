@@ -52,6 +52,40 @@ enum Reading {
     Unreadable(String),
 }
 
+/// What `forget` made of the words it was given. Decided inside the change, under the file's
+/// lock, so the answer cannot be about a different file from the removal.
+#[derive(Default)]
+enum Forget {
+    /// Nothing matched.
+    #[default]
+    Nothing,
+    /// The note that went, written as it was written.
+    Removed(String),
+    /// More than one note could be the one meant. Nothing went, and the candidates are what to say.
+    Unclear(Vec<String>),
+}
+
+impl Forget {
+    /// Exact text first, then the start of a note when only one note starts that way. A note that
+    /// merely *contains* the words is never removed on its own: quoting part of a sentence is how
+    /// someone asks for one note and how they would lose another.
+    fn apply(&mut self, notes: &mut Vec<String>, wanted: &str) {
+        if let Some(position) = notes.iter().position(|note| note == wanted) {
+            *self = Forget::Removed(notes.remove(position));
+            return;
+        }
+        let starts: Vec<usize> = notes.iter().enumerate().filter(|(_, note)| note.starts_with(wanted)).map(|(position, _)| position).collect();
+        *self = match starts.as_slice() {
+            [] => {
+                let containing: Vec<String> = notes.iter().filter(|note| note.contains(wanted)).take(4).cloned().collect();
+                if containing.is_empty() { Self::Nothing } else { Self::Unclear(containing) }
+            }
+            [only] => Self::Removed(notes.remove(*only)),
+            several => Self::Unclear(several.iter().take(4).map(|position| notes[*position].clone()).collect()),
+        };
+    }
+}
+
 /// What one change left behind: the notes that remain, and any the cap gave up. Kept apart from
 /// the notes themselves so a caller cannot report a save it actually evicted.
 #[derive(Debug, Default)]
@@ -285,8 +319,8 @@ impl Extension for MemoryExtension {
         api.register_tool(
             AgentTool::new(
                 "forget",
-                "Remove a remembered line by its text, or list them when the text matches none.",
-                json!({"type": "object", "properties": {"note": {"type": "string", "description": "The exact remembered line to remove."}}, "required": ["note"]}),
+                "Remove a remembered line by its exact text, or by its start when only one line begins that way. Names the candidates and removes nothing when it cannot tell.",
+                json!({"type": "object", "properties": {"note": {"type": "string", "description": "The remembered line, or enough of its start to name one line."}}, "required": ["note"]}),
                 move |arguments: JsonObject, _context: ToolContext| {
                     let paths = forget_paths.clone();
                     async move {
@@ -294,22 +328,24 @@ impl Extension for MemoryExtension {
                         if wanted.is_empty() {
                             return Err(ToolError::new("Name the note to forget."));
                         }
-                        let mut removed = false;
-                        let saved = Memory::update(&paths, |notes| {
-                            let before = notes.len();
-                            notes.retain(|note| note != &wanted);
-                            removed = notes.len() != before;
-                        })
-                        .map_err(ToolError::new)?;
-                        let message = match removed {
-                            true => format!("Forgot: {wanted}"),
-                            false => "No remembered line matched. Use list_memories to see them.".to_owned(),
+                        let mut outcome = Forget::default();
+                        let saved = Memory::update(&paths, |notes| outcome.apply(notes, &wanted)).map_err(ToolError::new)?;
+                        let message = match outcome {
+                            Forget::Removed(note) => format!("Forgot: {note}"),
+                            Forget::Unclear(candidates) => {
+                                let named = candidates.iter().map(|note| format!("`{note}`")).collect::<Vec<_>>().join(", ");
+                                format!(
+                                    "That could be {} of the remembered notes, so nothing was removed: {named}. Name more of the one you mean.",
+                                    candidates.len()
+                                )
+                            }
+                            Forget::Nothing => "No remembered line matched. Use list_memories to see them.".to_owned(),
                         };
                         Ok(Memory::memory_result(&saved.notes, message))
                     }
                 },
             )
-            .with_prompt_snippet("Remove a remembered line."),
+            .with_prompt_snippet("Remove a remembered line, by its exact text or a start that names one."),
         );
 
         api.register_tool(
@@ -518,6 +554,72 @@ mod tests {
         scripted.ask("remember nothing").await?;
         assert!(scripted.tool_results()[0].1, "a blank note is an error");
         Ok(())
+    }
+
+    /// The file as a person's would be: these notes, in this order.
+    fn seed(paths: &TauPaths, notes: &[&str]) {
+        std::fs::create_dir_all(&paths.home).unwrap();
+        let text = notes.iter().map(|note| format!("{note}\n")).collect::<String>();
+        std::fs::write(memory_path(paths), text).unwrap();
+    }
+
+    /// Ask for one note to be forgotten and report what the file says afterwards, what the tool
+    /// said, and whether it said it as a failure.
+    async fn forgetting(seeds: &[&str], wanted: &str) -> (Vec<String>, String, bool) {
+        let turns = vec![FakeTurn::tool_call("forget", json!({"note": wanted})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await.expect("session");
+        seed(scripted.session.paths(), seeds);
+        scripted.ask("forget one of these").await.expect("ask");
+        let (message, failed) = scripted.tool_results().into_iter().next().expect("one result");
+        (Memory::load(scripted.session.paths()).notes, message, failed)
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_exact_text_removes_that_one_note() {
+        let (notes, message, failed) = forgetting(&["keep answers short", "use nextest"], "use nextest").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["keep answers short"]);
+        assert!(message.contains("Forgot: use nextest"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn the_start_of_one_note_is_enough_when_no_other_note_starts_that_way() {
+        // The reason this exists: a note is up to 400 characters, and a caller who means one wants
+        // to say which by pointing at the front of it, not by reproducing all of it.
+        let seeds = ["tau-rs: always gate merges on cargo test --workspace, whole and parallel", "tau-coding: the harness is the reusable part"];
+        let (notes, message, failed) = forgetting(&seeds, "tau-rs: always gate").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, [seeds[1]], "the one note that began that way went");
+        assert!(message.contains(&format!("Forgot: {}", seeds[0])), "the message names the whole note, not the fragment: {message}");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fits_two_notes_removes_neither_and_says_which_it_could_be() {
+        let (notes, message, failed) = forgetting(&["alpha one", "alpha two", "beta"], "alpha").await;
+        assert!(!failed, "an unclear name is an answer, not a failure: {message}");
+        assert_eq!(notes, ["alpha one", "alpha two", "beta"], "nothing was removed");
+        assert!(message.contains("could be 2 of the remembered notes"), "{message}");
+        assert!(message.contains("`alpha one`") && message.contains("`alpha two`"), "{message}");
+        assert!(message.contains("Name more"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_note_that_merely_contains_the_words_is_shown_and_kept() {
+        // Quoting the middle of a note is how you ask for it and how you would lose it, so the
+        // containing note is offered as a candidate rather than taken as a match.
+        let (notes, message, failed) = forgetting(&["the note about nextest is here"], "nextest").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["the note about nextest is here"]);
+        assert!(message.contains("could be 1 of the remembered notes"), "{message}");
+        assert!(message.contains("`the note about nextest is here`"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn words_that_match_nothing_say_so_without_inventing_a_candidate() {
+        let (notes, message, failed) = forgetting(&["keep answers short"], "postgres").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["keep answers short"]);
+        assert!(message.starts_with("No remembered line matched"), "{message}");
     }
 
     /// A file already at its cap, so the next note has to make room somewhere.
