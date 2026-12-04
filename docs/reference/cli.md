@@ -28,7 +28,7 @@ input or output is not a terminal, it runs the prompt and exits
 | Option | Meaning |
 |---|---|
 | `-c`, `--continue` | Continue the most recent session of this directory. |
-| `-r`, `--resume <SESSION>` | Resume a session by id, unique id prefix, or path to its file. Something with a `/` in it, or that ends in `.jsonl`, is a path; anything else is an id, also when a file of that name is in the current directory. `--session` is the same. |
+| `-r`, `--resume <SESSION>` | Resume a session by id, unique id prefix, or the name it was given, or path to its file. Something with a `/` in it, or that ends in `.jsonl`, is a path; anything else is tried as an id first and then as a name, so a session called `Payments retry` opens without looking up its id. `--session` is the same. |
 | `--no-session` | Do not save this session. |
 | `--session-id <ID>` | The id for the new session, for a script that needs to know it: letters, digits, `-`, `_` and `.`. The session's file is created at once, and it is an error if a session with this id exists, in any project. Not with `--no-session`: nothing holds the id of a session that is not saved. |
 | `--new-session` | Start a new session. That is what happens anyway; the option is for scripts that say so. |

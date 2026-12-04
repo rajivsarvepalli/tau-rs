@@ -24,6 +24,7 @@ which lets two Tau processes use one session without writing over each other.
 ```bash
 tau -c                 # continue the most recent session of this directory
 tau -r 0b6d            # resume by id; a unique prefix is enough
+tau -r "Payments retry"  # or by the name it was given, which no id can hold
 tau -r path/to/session.jsonl
 tau sessions           # list the sessions of this directory
 tau sessions --all     # every project
@@ -39,6 +40,11 @@ is no quoting, no negation and no pattern. What a command printed counts too, bu
 the words were said is listed before one where they only scrolled past, and each row says where its
 match was found. It reads the session files rather than the listing's cache, so it costs more than
 listing, in proportion to how many sessions there are.
+
+A name is tried only after the id rules have had their turn, so a session whose id begins like
+another's name still opens by id, and `/rename`d sessions never shadow one another. Whoever typed
+`tau -r 0b6d` gets the same session they always did. A name that fits two sessions decides nothing:
+both ids are printed and you pick, which is how an ambiguous id prefix is answered already.
 
 In the interface, `/resume` (or Ctrl+R) opens the current project's sessions. **Tab** toggles
 all projects; type to filter by name, model or directory. **F2** toggles active and archived
