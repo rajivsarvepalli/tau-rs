@@ -41,19 +41,18 @@ impl Sandbox {
         self.root.path().join("user/.tau")
     }
 
-    /// `tau` in the project, with the model's scripted turns, not started yet.
-    fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
-        let script = self.root.path().join("script.json");
-        let turns: Vec<Value> = answers.iter().map(|text| serde_json::json!({"text": text})).collect();
-        let text = serde_json::to_string(&turns).unwrap();
+    /// `tau` in the project, driven by a script given as JSON: what a test wants the provider to
+    /// have *reported* (usage, a stop reason) cannot be said with a list of answer texts.
+    fn command_with_script(&self, script: &str, arguments: &[&str]) -> Command {
+        let path = self.root.path().join("script.json");
         // Write only when the file does not already say this. A test that spawns several programs
         // builds their commands in turn, and each `write` truncates the one path before refilling it
         // -- so a child that starts between two of them can read an empty file and die with
         // `invalid fake provider script: EOF while parsing a value at line 1 column 0`, which is a
         // story about the test harness and not about the thing under test. `ubuntu-latest` found it;
         // a machine fast enough to finish each write before the next spawn never does.
-        if std::fs::read_to_string(&script).ok().as_deref() != Some(text.as_str()) {
-            std::fs::write(&script, text).unwrap();
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(script) {
+            std::fs::write(&path, script).unwrap();
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
         command
@@ -64,8 +63,14 @@ impl Sandbox {
             .env("HOME", self.root.path().join("user"))
             .env("TAU_HOME", self.root.path().join("user/.tau"))
             .env("TAU_NO_HANDOVER", "1")
-            .env("TAU_FAKE_PROVIDER", &script);
+            .env("TAU_FAKE_PROVIDER", &path);
         command
+    }
+
+    /// `tau` in the project, with the model's scripted turns, not started yet.
+    fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
+        let turns: Vec<Value> = answers.iter().map(|text| serde_json::json!({"text": text})).collect();
+        self.command_with_script(&serde_json::to_string(&turns).unwrap(), arguments)
     }
 
     /// Run `tau` in the project. `answers` are the model's scripted turns; `piped` is
@@ -85,11 +90,94 @@ impl Sandbox {
         }
     }
 
+    /// Run `tau` with a script of JSON turns, so the figures a provider reported are the test's.
+    fn tau_scripted(&self, script: &str, arguments: &[&str]) -> Run {
+        let output = self.command_with_script(script, arguments).stdin(Stdio::null()).output().unwrap();
+        Run {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
     fn sessions(&self) -> Vec<Value> {
         let listed = self.tau(&[], &["sessions", "--json"], None);
         assert_eq!(listed.status, 0, "{}", listed.stderr);
         serde_json::from_str(&listed.stdout).unwrap()
     }
+}
+
+#[test]
+fn a_prompt_option_that_names_a_missing_file_says_it_used_the_text() {
+    // The option takes text or the path of a file, and reading a file is opportunistic: a typo is
+    // not an error, the value becomes prompt text. That is the rule, and it is also almost always a
+    // mistake, so the swap is said rather than left for someone to find in a one-line prompt that
+    // reads like a path.
+    let sandbox = Sandbox::new();
+    let missed = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "./nope.md", "/system"], None);
+    assert_eq!(missed.status, 0, "{}", missed.stderr);
+    assert!(missed.stderr.contains("./nope.md is not a file"), "{:?}", missed.stderr);
+    assert!(missed.stderr.contains("prompt text itself"), "{:?}", missed.stderr);
+    assert!(missed.stdout.contains("./nope.md"), "the text was used, as said: {}", missed.stdout);
+
+    // The other flag of the same shape names itself, not this one.
+    let appended = sandbox.tau(&["the answer"], &["-p", "--append-system-prompt", "./nope.md", "/system"], None);
+    assert!(appended.stderr.contains("--append-system-prompt ./nope.md is not a file"), "{:?}", appended.stderr);
+
+    // Prompt text that mentions a path is text, and gets nothing said about it.
+    let quiet = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "read docs/guides/tui.md first", "/system"], None);
+    assert_eq!(quiet.status, 0, "{}", quiet.stderr);
+    assert!(quiet.stderr.is_empty(), "no warning for text that merely mentions a path: {:?}", quiet.stderr);
+
+    // A file that is there is read, and silently.
+    std::fs::write(sandbox.project().join("prompt.md"), "From the file: always answer in haiku.").unwrap();
+    let read = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "prompt.md", "/system"], None);
+    assert!(read.stderr.is_empty(), "{:?}", read.stderr);
+    assert!(read.stdout.contains("always answer in haiku"), "{}", read.stdout);
+}
+
+#[test]
+fn doctor_names_the_files_it_refuses_to_write_over() {
+    // The writers stop rather than replace a file they cannot read, which is right once and wrong
+    // to keep to oneself: otherwise the person finds out when an install or a login stops.
+    let sandbox = Sandbox::new();
+    let home = sandbox.tau_home();
+    std::fs::create_dir_all(home.join("extensions")).unwrap();
+    std::fs::write(home.join("extensions/installed.json"), "{ not json at all").unwrap();
+    std::fs::write(home.join("providers.json"), r#"{"version": 99, "providers": []}"#).unwrap();
+    let report = sandbox.tau(&[], &["doctor"], None);
+    assert_eq!(report.status, 1, "{}", report.stdout);
+    assert!(report.stdout.contains("There and unusable"), "{}", report.stdout);
+    assert!(report.stdout.contains("installed.json"), "{}", report.stdout);
+    assert!(report.stdout.contains("providers.json"), "{}", report.stdout);
+    assert_eq!(report.stdout.matches("There and unusable").count(), 2, "{}", report.stdout);
+    // The file is left exactly as it was, which is the whole point of the report.
+    assert_eq!(std::fs::read_to_string(home.join("extensions/installed.json")).unwrap(), "{ not json at all");
+}
+
+#[test]
+fn doctor_says_when_the_sessions_folder_cannot_be_read_instead_of_counting_none() {
+    // `list_all` answers an empty list for a folder it cannot open, and the count line used to
+    // print that empty list as though the person had no sessions.
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(sandbox.tau_home().join("sessions"), "not a folder").unwrap();
+    let report = sandbox.tau(&[], &["doctor"], None);
+    assert_eq!(report.status, 1, "{}", report.stdout);
+    assert!(report.stdout.contains("is not a folder"), "{}", report.stdout);
+    assert!(!report.stdout.contains("0 in this directory"), "the count was not a count: {}", report.stdout);
+}
+
+#[test]
+fn doctor_says_nothing_about_files_that_are_simply_not_there() {
+    // A first run has no providers file, no sessions folder and no extensions record. Crying wolf
+    // about those would make the one line that matters look like the rest of the noise.
+    let sandbox = Sandbox::new();
+    let report = sandbox.tau(&[], &["doctor"], None);
+    assert!(!report.stdout.contains("There and unusable"), "{}", report.stdout);
+    assert!(!report.stdout.contains("is not a folder"), "{}", report.stdout);
+    assert!(!report.stdout.contains("cannot be read"), "{}", report.stdout);
+    assert!(report.stdout.contains("Sessions: 0 in this directory, 0 in all"), "{}", report.stdout);
 }
 
 #[test]
@@ -168,6 +256,92 @@ fn a_session_is_found_by_what_was_said_in_it() {
     for key in ["id", "path", "messageCount", "createdAt", "updatedAt"] {
         assert!(all[0].get(key).is_some(), "a search result is a session row first, so it keeps {key}");
     }
+}
+
+/// What a model costs when the person says so. Two answers of 1.25k prompt and 100 output
+/// tokens, at `input = 3, output = 15` per million, are 0.009 dollars.
+#[test]
+fn usage_prices_the_answers_with_the_catalog_the_command_reads() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(
+        sandbox.tau_home().join("config.toml"),
+        r#"
+[[providers]]
+name = "fake"
+kind = "openai-compatible"
+base_url = "http://localhost:1"
+models = ["fake-model"]
+
+[providers.model_metadata.fake-model]
+cost = { input = 3, output = 15 }
+"#,
+    )
+    .unwrap();
+    let turn = serde_json::json!({"text": "done", "usage": {"input": 1_000, "output": 100, "cacheRead": 250}});
+    let script = format!("[{turn}]");
+    for prompt in ["one", "two"] {
+        let run = sandbox.tau_scripted(&script, &["-p", prompt]);
+        assert_eq!(run.status, 0, "{}", run.stderr);
+    }
+    let table = sandbox.tau(&[], &["usage"], None);
+    assert_eq!(table.status, 0, "{}", table.stderr);
+    let row = table.stdout.lines().find(|line| line.starts_with("fake/fake-model")).unwrap_or_else(|| panic!("no row for the model:\n{}", table.stdout));
+    assert!(row.contains("$0.0090"), "two answers at the prices written down: {row}");
+    assert!(!table.stdout.contains("no price in the catalog"), "nothing was left unpriced:\n{}", table.stdout);
+}
+
+/// What a model costs when nobody says so, and what the addition covers.
+#[test]
+fn usage_adds_up_the_answers_a_project_has_paid_for() {
+    let sandbox = Sandbox::new();
+    let turn = serde_json::json!({"text": "done", "usage": {"input": 1_000, "output": 100, "cacheRead": 250}});
+    let script = format!("[{turn}]");
+    for prompt in ["one task", "two task"] {
+        let run = sandbox.tau_scripted(&script, &["-p", prompt]);
+        assert_eq!(run.status, 0, "{}", run.stderr);
+    }
+
+    let table = sandbox.tau(&[], &["usage"], None);
+    assert_eq!(table.status, 0, "{}", table.stderr);
+    let row = table.stdout.lines().find(|line| line.starts_with("fake/fake-model")).unwrap_or_else(|| panic!("no row for the model:\n{}", table.stdout));
+    // Prompt tokens are fresh input plus what the cache served, so 1.25k an answer.
+    assert!(row.contains("2") && row.contains("2.5k") && row.contains("200"), "one row, both answers: {row}");
+    assert!(row.contains("20%"), "a fifth of the prompt was a cache read: {row}");
+    assert!(row.contains("unknown"), "this model is on nobody's price list: {row}");
+    assert!(table.stdout.contains("no price in the catalog"), "and the table says why:\n{}", table.stdout);
+
+    // The same answer as data, for a script.
+    let json = sandbox.tau(&[], &["usage", "--json"], None);
+    let report: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(report["groupBy"], "model");
+    assert_eq!(report["total"]["responses"], 2);
+    assert_eq!(report["total"]["inputTokens"], 2_500);
+    assert_eq!(report["total"]["cachedInputTokens"], 500);
+    assert_eq!(report["total"]["estimatedCost"], Value::Null, "an unknown price is null, not 0");
+    assert_eq!(report["total"]["unpriced"], true);
+
+    // Grouped by day, both answers are from today, and a scope of one day keeps them.
+    let daily = sandbox.tau(&[], &["usage", "--by", "day", "--days", "1", "--json"], None);
+    let report: Value = serde_json::from_str(&daily.stdout).unwrap();
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "one day, one row: {rows:?}");
+    assert_eq!(rows[0]["responses"], 2);
+
+    // `--days` counts whole days, and 0 is a day of nothing.
+    let none = sandbox.tau(&[], &["usage", "--days", "0"], None);
+    assert_eq!(none.status, 1, "{}", none.stdout);
+    assert!(none.stderr.contains("at least 1"), "{}", none.stderr);
+
+    // An archived session is out of the ordinary scope and in the archived one, which is the same
+    // rule `tau sessions` has: the figures follow the list, not the other way round.
+    let ids = sandbox.sessions();
+    let archived = sandbox.tau(&[], &["archive", ids[0]["id"].as_str().unwrap()], None);
+    assert_eq!(archived.status, 0, "{}", archived.stderr);
+    let kept: Value = serde_json::from_str(&sandbox.tau(&[], &["usage", "--json"], None).stdout).unwrap();
+    assert_eq!(kept["total"]["responses"], 1, "the archived answer is not in this scope");
+    let hidden: Value = serde_json::from_str(&sandbox.tau(&[], &["usage", "--archived", "--json"], None).stdout).unwrap();
+    assert_eq!(hidden["total"]["responses"], 1, "and it is in the archived one");
 }
 
 /// Move a session file's last change into the past, so a rule about age has something old to

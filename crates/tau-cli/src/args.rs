@@ -17,6 +17,17 @@ pub enum Mode {
     Rpc,
 }
 
+/// What one row of `tau usage` stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum UsageGroup {
+    /// One row per provider and model that answered.
+    Model,
+    /// One row per local calendar date, oldest first.
+    Day,
+    /// One row per project directory.
+    Project,
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "tau",
@@ -163,6 +174,23 @@ pub enum Command {
         /// Only sessions whose file last changed more than this many whole days ago. At least 1.
         #[arg(long, value_name = "DAYS")]
         older_than: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add up what the saved sessions spent: tokens and cost by model, day or project.
+    Usage {
+        /// Every project, not just this directory.
+        #[arg(long)]
+        all: bool,
+        /// The archived sessions of this directory.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+        /// Only answers from the last whole days. At least 1.
+        #[arg(long, value_name = "DAYS")]
+        days: Option<i64>,
+        /// One row per model, per local day, or per project.
+        #[arg(long, value_name = "WHAT", default_value = "model")]
+        by: UsageGroup,
         #[arg(long)]
         json: bool,
     },
