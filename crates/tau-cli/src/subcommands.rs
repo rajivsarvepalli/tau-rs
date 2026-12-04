@@ -1,7 +1,7 @@
 //! The commands that do not open a session: listing, exporting, credentials, trust, checks.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -53,32 +53,117 @@ fn print_json(value: &serde_json::Value) {
     say!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
 }
 
-/// Delete one session's file, having said clearly which one it is.
+/// Delete what was named: one session, or the group older than a number of days.
+///
+/// The two are refused together rather than mixed, because `tau delete 0b6d --older-than 30` reads
+/// like it might mean "and also the old ones", and no deletion should be that easy to ask for by
+/// accident.
 ///
 /// Archiving is the ordinary answer to "this is finished"; deleting is the answer to "this is
 /// gone". So the command shows what is about to be lost, and asks — unless `--yes` was typed, or
 /// there is nobody to ask, in which case it refuses rather than guessing. A script that means it
 /// says `--yes`; a person who does not have a terminal in front of them is not being helped by a
 /// prompt that reads an empty line as consent.
-async fn remove(paths: &TauPaths, wanted: &str, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
+async fn remove(paths: &TauPaths, wanted: Option<&str>, older_than: Option<i64>, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
-    let wanted = wanted.trim();
+    match (wanted.map(str::trim), older_than) {
+        (Some(wanted), None) => remove_named(&manager, &cwd, wanted, yes, also_archived).await,
+        (None, Some(days)) => remove_older_than(&manager, &cwd, days, yes, also_archived).await,
+        (None, None) => Err("Name a session, or say `--older-than <DAYS>` to delete a group of them.".to_owned()),
+        (Some(_), Some(_)) => Err("`--older-than` chooses the sessions itself; name one session or none.".to_owned()),
+    }
+}
+
+/// Delete every session of this directory whose file last changed more than `days` whole days ago.
+///
+/// A group is too much to ask about one at a time, and too much to do on a guess. So the single
+/// `tau delete` asks, and this shows: without `--yes` it prints what would go and stops, which is
+/// the half of a retention rule a person wants to check before they run it in a cron job.
+async fn remove_older_than(manager: &SessionManager, cwd: &Path, days: i64, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
+    if days < 1 {
+        return Err("`--older-than` counts whole days, so it is at least 1.".to_owned());
+    }
+    let mut candidates = manager.list(cwd);
+    if also_archived {
+        candidates.extend(manager.list_archived(cwd));
+    }
+    let old = tau_coding::session_manager::older_than(&candidates, days, tau_ai::now_ms());
+    let when = format!("more than {} day{} ago", days, if days == 1 { "" } else { "s" });
+    if old.is_empty() {
+        say!("No session of {} was last changed {}. Nothing was deleted.", scope(false, also_archived), when);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = old
+        .iter()
+        .map(|session| {
+            vec![
+                session.id.clone(),
+                format_time(session.updated_at),
+                format!("{} msgs", session.message_count),
+                if session.archived { "archived".to_owned() } else { String::new() },
+                session.title().to_owned(),
+            ]
+        })
+        .collect();
+    print_table(&rows);
+    if !yes {
+        say!("\nNothing was deleted. Add --yes to delete these {} session(s).", old.len());
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Each one goes the way a single one goes: its own lock, its own file, its own answer. A
+    // session that cannot be removed is named and the rest of the group still goes, because a
+    // retention rule that stopped at the first oddity would quietly never finish.
+    let (mut deleted, mut freed) = (0usize, 0u64);
+    let (mut refused, mut left_alone) = (Vec::new(), Vec::new());
+    for session in &old {
+        // A session the Python version wrote is not this program's to remove -- that version keeps
+        // its own index of the folder and would go on listing a file that is not there. It is not a
+        // failure of the rule, so it is said and kept out of the exit code: a job that returns 1
+        // every time because one old file belongs to another program teaches whoever ran it to stop
+        // reading its output. Something that could not be removed *is* a failure, and does return 1.
+        if session.python_format {
+            left_alone.push(session.id.clone());
+            continue;
+        }
+        match manager.delete(session) {
+            Ok(bytes) => {
+                deleted += 1;
+                freed += bytes;
+            }
+            Err(error) => refused.push(error),
+        }
+    }
+    say!("Deleted {deleted} session(s) of {} last changed {} and freed {}.", scope(false, also_archived), when, format_size(freed));
+    for id in left_alone {
+        say!("Left alone: {id} was written by the Python version of Tau, which keeps its own index of this folder. Remove it with that version.");
+    }
+    for error in &refused {
+        say!("Not deleted: {error}");
+    }
+    Ok(match refused.is_empty() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
+}
+
+/// One session named by id, id prefix or path.
+async fn remove_named(manager: &SessionManager, cwd: &Path, wanted: &str, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
     // A path first, and before any id rule: a path is a fair way to name a session and an invalid
     // way to spell an id, so checking the id rules over it would refuse the thing the person typed
     // while holding the file in front of them. `tau export` resolves a path the same way.
     if crate::names_a_file(wanted) {
         let path = tau_coding::paths::expand_user(wanted);
         let info = manager.info_of(&path).ok_or_else(|| format!("{} holds no session.", path.display()))?;
-        return remove_one(&manager, &info, yes).await;
+        return remove_one(manager, &info, yes).await;
     }
     tau_coding::session_manager::validate_session_id(wanted)?;
     // The saved sessions, and the archived ones when asked for — `--archived` because an archived
     // session is the usual thing to be finished with, and being told to bring it back first in
     // order to delete it would be a joke.
-    let mut candidates = manager.list(&cwd);
+    let mut candidates = manager.list(cwd);
     if also_archived {
-        candidates.extend(manager.list_archived(&cwd));
+        candidates.extend(manager.list_archived(cwd));
     }
     // The whole id of a session in another project is never taken for the beginning of one here.
     if candidates.iter().all(|session| session.id != wanted)
@@ -92,7 +177,7 @@ async fn remove(paths: &TauPaths, wanted: &str, yes: bool, also_archived: bool) 
         .map_err(|error| error.to_string())?
         .or_else(|| manager.list_all().into_iter().find(|session| session.id == wanted))
         .ok_or_else(|| format!("No session of this directory has an id that is, or begins with, {wanted}."))?;
-    remove_one(&manager, &session, yes).await
+    remove_one(manager, &session, yes).await
 }
 
 /// The shown line, the asking, and the removal of one resolved session.
@@ -160,7 +245,10 @@ fn print_table_with_notes(rows: &[Vec<String>], notes: &[Vec<String>]) {
     }
 }
 
-fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: Option<&str>) -> Result<ExitCode, String> {
+fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: Option<&str>, older_than: Option<i64>) -> Result<ExitCode, String> {
+    if older_than.is_some_and(|days| days < 1) {
+        return Err("`--older-than` counts whole days, so it is at least 1.".to_owned());
+    }
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
     let listed: Vec<SessionInfo> = if all {
@@ -169,6 +257,13 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
         manager.list_archived(&cwd)
     } else {
         manager.list(&cwd)
+    };
+    // Age is asked of the listing before anything reads a file: it is a fact about when the file
+    // last changed, which the listing already has. What is left is what the search and the print
+    // would see, so `--older-than 30 --query words` means "the old sessions that say the words".
+    let listed = match older_than {
+        Some(days) => tau_coding::session_manager::older_than(&listed, days, tau_ai::now_ms()).into_iter().cloned().collect(),
+        None => listed,
     };
     // A query narrows the list to the sessions that say the words, and costs a read of every
     // file in the scope. That is the right trade: the scope is one project's folder, and the
@@ -184,9 +279,19 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
     if hits.is_empty() {
         say!(
             "{}",
-            match query {
-                Some(query) => format!("No session of {} says \"{query}\".", scope(all, archived)),
-                None => format!("No sessions{}.{}", if all { "" } else { " for this directory" }, if all { "" } else { " Use --all to see every project" }),
+            match (query, older_than) {
+                (Some(query), _) => format!("No session of {} says \"{query}\".", scope(all, archived)),
+                // The sessions may well be there and simply younger than the rule. Saying "no
+                // sessions" would be a lie about the directory rather than about the filter.
+                (None, Some(days)) => format!(
+                    "No session of {} was last changed more than {} day{} ago.{}",
+                    scope(all, archived),
+                    days,
+                    if days == 1 { "" } else { "s" },
+                    if all { "" } else { " Use --all to look at every project" }
+                ),
+                (None, None) =>
+                    format!("No sessions{}.{}", if all { "" } else { " for this directory" }, if all { "" } else { " Use --all to see every project" }),
             }
         );
         return Ok(ExitCode::SUCCESS);
@@ -715,10 +820,10 @@ async fn local(paths: &TauPaths, action: Option<String>, target: Vec<String>, ye
 
 pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     match command {
-        Command::Sessions { all, archived, json, query } => sessions(paths, all, archived, json, query.as_deref()),
+        Command::Sessions { all, archived, json, query, older_than } => sessions(paths, all, archived, json, query.as_deref(), older_than),
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
-        Command::Delete { session, yes, archived } => remove(paths, &session, yes, archived).await,
+        Command::Delete { session, older_than, yes, archived } => remove(paths, session.as_deref(), older_than, yes, archived).await,
         Command::Rename { session, name } => rename(paths, &session, &name).await,
         Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,
         Command::Models { provider, all, probe, json } => models(paths, provider, all, json, probe).await,

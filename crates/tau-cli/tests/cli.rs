@@ -170,6 +170,106 @@ fn a_session_is_found_by_what_was_said_in_it() {
     }
 }
 
+/// Move a session file's last change into the past, so a rule about age has something old to
+/// bite on. The standard library cannot set a modification time, so this asks the machine, and
+/// asks it for a fixed date rather than a relative one: nothing about the test's clock should
+/// matter as long as it is after 2020 and before 2100.
+fn backdate(path: &Path) {
+    #[cfg(unix)]
+    let (program, arguments): (&str, Vec<String>) = ("touch", vec!["-t".to_owned(), "202001010000.00".to_owned(), path.to_string_lossy().into_owned()]);
+    #[cfg(windows)]
+    let (program, arguments): (&str, Vec<String>) =
+        ("powershell", vec!["-NoProfile".to_owned(), "-Command".to_owned(), format!("(Get-Item '{}').LastWriteTime = Get-Date '2020-01-01'", path.display())]);
+    let done = Command::new(program).args(&arguments).output().unwrap();
+    assert!(done.status.success(), "could not move {} into the past: {}", path.display(), String::from_utf8_lossy(&done.stderr));
+}
+
+/// The whole point of the flag: the old ones are listed, and only go when `--yes` says so.
+#[test]
+fn an_old_group_of_sessions_is_listed_and_then_deleted() {
+    let sandbox = Sandbox::new();
+    for prompt in ["keep me", "drop me", "drop me too"] {
+        let made = sandbox.tau(&["an answer"], &["-p", prompt], None);
+        assert_eq!(made.status, 0, "{}", made.stderr);
+    }
+    let listed = sandbox.sessions();
+    assert_eq!(listed.len(), 3);
+    let directory = PathBuf::from(listed[0]["path"].as_str().unwrap()).parent().unwrap().to_path_buf();
+    for session in listed.iter().filter(|session| session["firstMessage"].as_str().unwrap().starts_with("drop")) {
+        backdate(Path::new(session["path"].as_str().unwrap()));
+    }
+
+    // A session the Python version wrote sits in the same folder and must not be removed by this
+    // one, which keeps its own index of the directory. It is old, it is in the group, and the
+    // group still finishes: it is refused by name while the others go.
+    std::fs::write(directory.join("py-old.jsonl"), include_str!("../../tau-agent/tests/fixtures/python_tau_compaction.jsonl")).unwrap();
+    std::fs::write(
+        directory.join("index.jsonl"),
+        "{\"id\":\"py-old\",\"path\":\"py-old.jsonl\",\"cwd\":\"/w\",\"model\":\"m\",\"created_at\":1.0,\"updated_at\":2.0}\n",
+    )
+    .unwrap();
+    backdate(&directory.join("py-old.jsonl"));
+
+    let dry = sandbox.tau(&[], &["delete", "--older-than", "30"], None);
+    assert_eq!(dry.status, 0, "{}", dry.stderr);
+    assert!(dry.stdout.contains("drop me") && dry.stdout.contains("py-old"), "the old ones are shown:\n{}", dry.stdout);
+    assert!(!dry.stdout.contains("keep me"), "the young one is not:\n{}", dry.stdout);
+    assert!(dry.stdout.contains("Nothing was deleted. Add --yes"), "{}", dry.stdout);
+    assert_eq!(sandbox.sessions().len(), 4, "the dry run touched nothing");
+
+    let gone = sandbox.tau(&[], &["delete", "--older-than", "30", "--yes"], None);
+    assert_eq!(gone.status, 0, "{}", gone.stderr);
+    assert!(gone.stdout.contains("Deleted 2 session(s)"), "{}", gone.stdout);
+    assert!(gone.stdout.contains("freed"), "and it says what that cost to store:\n{}", gone.stdout);
+    assert!(gone.stdout.contains("Left alone: py-old"), "the one it must not touch is named, and is not a failure:\n{}", gone.stdout);
+    assert!(exists(&directory.join("py-old.jsonl")), "refused means left alone");
+    let kept = sandbox.sessions();
+    assert_eq!(kept.len(), 2, "the session from now, and the Python one: {kept:?}");
+    assert!(kept.iter().any(|session| session["firstMessage"] == "keep me"));
+    // Its lock file went with it, which is the part an orphaned `.lock` would leave behind.
+    let dropped = listed.iter().find(|session| session["firstMessage"] == "drop me").unwrap();
+    let dropped_path = PathBuf::from(dropped["path"].as_str().unwrap());
+    assert!(!exists(&dropped_path));
+    assert!(!exists(&directory.join(format!(".{}.lock", dropped_path.file_name().unwrap().to_str().unwrap()))));
+}
+
+/// `--older-than` on both commands, and the guards around a delete that names no session.
+#[test]
+fn a_group_of_sessions_is_listed_before_it_is_deleted() {
+    let sandbox = Sandbox::new();
+    let made = sandbox.tau(&["first"], &["-p", "one task"], None);
+    assert_eq!(made.status, 0, "{}", made.stderr);
+
+    // Nothing named and no days given: the command refuses to guess what to remove.
+    let none = sandbox.tau(&[], &["delete"], None);
+    assert_eq!(none.status, 1, "{}", none.stdout);
+    assert!(none.stderr.contains("Name a session"), "{}", none.stderr);
+
+    // A day count below 1 is refused by both commands that take one, because 0 would mean
+    // "everything" to a rule that was probably meant to mean "nearly everything".
+    for command in ["delete", "sessions"] {
+        let zero = sandbox.tau(&[], &[command, "--older-than", "0"], None);
+        assert_eq!(zero.status, 1, "{command} accepted 0 days");
+        assert!(zero.stderr.contains("at least 1"), "{command}: {}", zero.stderr);
+    }
+
+    // Naming one session and asking for a group are refused together.
+    let both = sandbox.tau(&[], &["delete", "abcd", "--older-than", "30"], None);
+    assert_eq!(both.status, 1, "{}", both.stdout);
+    assert!(both.stderr.contains("name one session or none"), "{}", both.stderr);
+
+    // A session from a moment ago is younger than any of these rules, so both commands say so
+    // without touching it -- and say it as "nothing this old", not as "no sessions".
+    let dry = sandbox.tau(&[], &["delete", "--older-than", "30"], None);
+    assert_eq!(dry.status, 0, "{}", dry.stderr);
+    assert!(dry.stdout.contains("No session of this directory was last changed more than 30 days ago"), "{}", dry.stdout);
+    let listed = sandbox.tau(&[], &["sessions", "--older-than", "1"], None);
+    assert!(listed.stdout.contains("No session of this directory was last changed more than 1 day ago"), "{}", listed.stdout);
+    let as_json = sandbox.tau(&[], &["sessions", "--older-than", "30", "--json"], None);
+    assert_eq!(serde_json::from_str::<Vec<Value>>(&as_json.stdout).unwrap().len(), 0);
+    assert_eq!(sandbox.sessions().len(), 1, "nothing was deleted on the way");
+}
+
 #[test]
 fn a_session_is_deleted_only_when_the_command_says_so() {
     let sandbox = Sandbox::new();

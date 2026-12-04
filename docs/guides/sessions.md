@@ -153,6 +153,25 @@ the path of a file, like `tau export` does. `--archived` lets it find one of the
 of this directory, because an archived session is the usual thing to be finished with, and being
 told to bring it back first in order to delete it would be a joke.
 
+### A group at a time
+
+```bash
+tau sessions --older-than 90        # what has not been touched in three months
+tau delete --older-than 90          # list them and change nothing
+tau delete --older-than 90 --yes    # and then mean it
+```
+
+Age is when a session's file last changed, not when the conversation started: a session opened once
+and left is what a retention rule is for, and one you worked in yesterday is not. A group is shown
+rather than asked about one at a time, because a prompt in front of forty files gets a yes that
+means nothing — so `--older-than` without `--yes` is the dry run, and `--yes` is the decision. Each
+session then goes exactly the way a single one goes: its lock taken, its file and its lock file
+removed, its bytes counted in the line that says how much was freed. A session written by the Python
+version is refused by name and the rest of the group still goes, so a rule that met something it
+must not touch does not stop half-done. A session the Python version wrote is left alone and named,
+and that is not a failure of the run; a session that could not be removed is, and the command exits
+1 for it so a script notices.
+
 ## Sessions of the Python version
 
 If the Python version of Tau has used the same `~/.tau`, its sessions are in the lists too,

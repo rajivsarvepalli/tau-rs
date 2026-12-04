@@ -160,6 +160,9 @@ pub enum Command {
         /// name. Reads the sessions, so it is slower than listing them.
         #[arg(long, value_name = "WORDS")]
         query: Option<String>,
+        /// Only sessions whose file last changed more than this many whole days ago. At least 1.
+        #[arg(long, value_name = "DAYS")]
+        older_than: Option<i64>,
         #[arg(long)]
         json: bool,
     },
@@ -175,8 +178,13 @@ pub enum Command {
     },
     /// Delete a session's file for good. Archiving hides one; this removes it.
     Delete {
-        /// A session id, unique id prefix, or path to a session file.
-        session: String,
+        /// A session id, unique id prefix, or path to a session file. Left out with
+        /// `--older-than`, which chooses the sessions itself.
+        session: Option<String>,
+        /// Every session of this directory whose file last changed more than this many whole days
+        /// ago. Without `--yes` these are listed and nothing is deleted.
+        #[arg(long, value_name = "DAYS")]
+        older_than: Option<i64>,
         /// Delete without being asked. Required when there is no terminal to ask in.
         #[arg(long)]
         yes: bool,
