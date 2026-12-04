@@ -20,6 +20,7 @@ input or output is not a terminal, it runs the prompt and exits
 | `--mode <MODE>` | Run without the interface: `text` (only the final answer), `json` (every event as a JSON line), `transcript` (the answer as it streams, tool calls on standard error), `rpc` ([commands on standard input](rpc.md)). |
 | `--cwd <DIR>` | The working directory for the session and its tools. Default: the current directory. |
 | `--max-turns <N>` | Stop the agent after this many model requests in one run. At least 1. |
+| `--timeout <SECONDS>` | Stop the run after this many whole seconds: what the agent had done is saved, the line says the limit was reached, and the status is 124 — the one `timeout(1)` gives a command that outlived its limit, so a script can tell "too slow" from "Ctrl+C" (130). Print mode only: the interface has no deadline, and RPC mode keeps a session its client is still using. |
 | `--export <SESSION>` | Export a session and exit, as `tau export` does. A path after it is where to write. |
 | `--auto-compact-threshold <TOKENS>` | Summarize older conversation once the context is above this many tokens, for this run. See [context](../guides/context.md). |
 

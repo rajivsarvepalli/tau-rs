@@ -254,6 +254,36 @@ fn a_session_opens_by_the_name_it_was_given() {
     assert!(missing.stderr.contains("name it was given"), "the refusal lists what it could have been: {}", missing.stderr);
 }
 
+/// A run that outlives `--timeout` stops the way a stopped run stops, and says it was the clock.
+#[test]
+fn a_run_that_outlives_its_timeout_ends_at_124_with_its_work_saved() {
+    let sandbox = Sandbox::new();
+    // A turn that streams nothing and waits: nothing but a deadline ends this run.
+    let hung = sandbox.tau_scripted(r#"[{"hang": true}]"#, &["-p", "think about it forever", "--timeout", "1"]);
+    assert_eq!(hung.status, 124, "stdout:{}\nstderr:{}", hung.stdout, hung.stderr);
+    assert!(hung.stderr.contains("reached its limit of 1 second"), "{}", hung.stderr);
+    assert!(hung.stderr.contains("saved"), "and it says the work was kept: {}", hung.stderr);
+    // The session holds what was asked, which is the difference between stopping and killing.
+    let sessions = sandbox.sessions();
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    let found = sandbox.tau(&[], &["sessions", "--query", "think about it forever"], None);
+    assert!(found.stdout.contains("think about it forever"), "{}", found.stdout);
+
+    // A run that finishes well inside its limit is the run it always was.
+    let quick = sandbox.tau_scripted(r#"[{"text": "short and done"}]"#, &["-p", "say something brief", "--timeout", "60"]);
+    assert_eq!(quick.status, 0, "{}", quick.stderr);
+    assert!(quick.stdout.contains("short and done"), "{}", quick.stdout);
+    assert!(!quick.stderr.contains("limit"), "no mention of a deadline it never neared: {}", quick.stderr);
+
+    // 0 is not a limit of anything, and RPC mode has no run of its own to bound.
+    let zero = sandbox.tau(&[], &["-p", "hi", "--timeout", "0"], None);
+    assert_eq!(zero.status, 2, "{}", zero.stdout);
+    assert!(zero.stderr.contains("invalid value '0'"), "{}", zero.stderr);
+    let rpc = sandbox.tau(&[], &["--mode", "rpc", "--timeout", "5"], None);
+    assert_eq!(rpc.status, 1, "{}", rpc.stdout);
+    assert!(rpc.stderr.contains("RPC mode keeps the session open"), "{}", rpc.stderr);
+}
+
 #[test]
 fn a_session_is_found_by_what_was_said_in_it() {
     let sandbox = Sandbox::new();

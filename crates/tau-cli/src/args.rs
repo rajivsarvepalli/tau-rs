@@ -148,6 +148,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_turns: Option<u32>,
 
+    /// Stop a run that is taking too long, after this many seconds. Print mode only: what the
+    /// agent had done when the time ran out is saved, and the status is 124, the one `timeout(1)`
+    /// gives a command that outlived its limit.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: Option<u64>,
+
     /// Summarize older conversation once the context is above this many tokens, for this run.
     #[arg(long, value_name = "TOKENS")]
     pub auto_compact_threshold: Option<u64>,
