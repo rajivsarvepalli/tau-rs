@@ -28,14 +28,19 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tau_ai::CancellationToken;
 use tau_coding::extensions::prelude::*;
 use tau_coding::session::{PromptOptions, SessionOptions, SessionTarget};
+use tau_coding::state::ModelRef;
 use tau_coding::stats::{format_cost, format_tokens};
 
 /// What the model calls, and what the answer is labelled with.
 const TOOL: &str = "subagent";
+/// The entry type each run is saved as, and the tool name it shares.
+const ENTRY: &str = "subagent";
+/// The command that reads the runs back. Plural, because it lists them; the tool asks for one.
+const COMMAND: &str = "subagents";
 
 /// What a child may use when the caller says nothing: it can look, and it can run what it needs to
 /// find out, and it cannot change a file it was only asked about.
@@ -135,6 +140,173 @@ impl Extension for SubagentExtension {
                 "Write the task as a complete brief. The child sees no conversation, no project instructions and no memory.",
             ]),
         );
+
+        api.register_tool_renderer(TOOL, SubagentRenderer);
+        api.register_command_with_details(
+            COMMAND,
+            "What this session asked a second session, and what each question cost.",
+            "/subagents",
+            &[],
+            move |arguments: String, context: ExtensionContext| async move { Ok(Some(report(&context.session, arguments.trim()))) },
+        );
+    }
+}
+
+/// What the person sees in the transcript for one child's call and its answer.
+///
+/// Public so its own tests can build the views and ask it what it would draw; `tau install` needs
+/// only [`extension`].
+#[derive(Debug)]
+pub struct SubagentRenderer;
+
+impl ToolRenderer for SubagentRenderer {
+    /// The question, quoted, with the bounds that will bite. The model's own line shows the tool
+    /// name; what a person scanning the transcript wants is *which* question this was and whether it
+    /// was told to stop early.
+    fn render_call(&self, call: &ToolCallView) -> Option<String> {
+        let task = call.arguments.get("task").and_then(Value::as_str)?;
+        let mut line = format!("{TOOL} {}", quoted(ellipsis(task, 70)));
+        if let Some(tools) = call.arguments.get("tools").and_then(Value::as_array).filter(|tools| !tools.is_empty()) {
+            let names: Vec<&str> = tools.iter().filter_map(Value::as_str).collect();
+            line.push_str(&format!(" · {}", names.join(", ")));
+        }
+        if let Some(seconds) = call.arguments.get("timeoutSeconds").and_then(Value::as_u64) {
+            line.push_str(&format!(" · {seconds}s limit"));
+        }
+        if let Some(turns) = call.arguments.get("maxTurns").and_then(Value::as_u64) {
+            line.push_str(&format!(" · {turns} turns"));
+        }
+        Some(line)
+    }
+
+    /// The header the answer carries, and the start of it. The whole text is still what the model
+    /// was sent, and opening the fold shows every line of it.
+    fn render_result(&self, result: &ToolResultView) -> Option<String> {
+        if result.expanded {
+            return None;
+        }
+        // A refusal is short and every word of it is the point. Folding it into a summary would hide
+        // exactly what the parent has to change.
+        if result.is_error {
+            return None;
+        }
+        let mut lines = result.text.lines().filter(|line| !line.trim().is_empty());
+        let header = lines.next()?;
+        match lines.next() {
+            Some(start) => Some(format!("{header}\n  → {}", ellipsis(start, 120))),
+            None => Some(header.to_owned()),
+        }
+    }
+}
+
+/// What `/subagents` answers.
+fn report(session: &ExtensionSession, arguments: &str) -> String {
+    if !arguments.is_empty() {
+        return format!("/subagents takes no arguments. It lists what this session asked of a second session.\n{USAGE_NOTE}");
+    }
+    let runs: Vec<Run> = session.custom_entries(ENTRY).into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect();
+    if runs.is_empty() {
+        return "No subagent has been asked anything in this session. The model asks one with the `subagent` tool; `/hotkeys` and `/tools` show whether it has it.".to_owned();
+    }
+    let mut lines = vec![format!("Subagents asked in this session: {}", runs.len())];
+    for (index, run) in runs.iter().enumerate() {
+        lines.push(format!("  {}. {} · {} · {} · {}", index + 1, run.outcome, quoted(ellipsis(&run.task, 60)), run.model, run.figures()));
+        if !run.not_given.is_empty() {
+            lines.push(format!("     not given to the child: {}", run.not_given.join(", ")));
+        }
+        if !run.closed_cleanly {
+            lines.push("     it did not come to rest when it was closed; the figures may be short.".to_owned());
+        }
+    }
+    // The totals follow the same rule as everywhere else in Tau: an unpriced answer takes the cost
+    // off the line rather than being counted as free.
+    let unpriced = runs.iter().any(|run| run.estimated_cost.is_none());
+    let totals = Run {
+        task: String::new(),
+        outcome: "total".to_owned(),
+        model: String::new(),
+        responses: runs.iter().map(|run| run.responses).sum(),
+        tool_calls: runs.iter().map(|run| run.tool_calls).sum(),
+        input_tokens: runs.iter().map(|run| run.input_tokens).sum(),
+        output_tokens: runs.iter().map(|run| run.output_tokens).sum(),
+        estimated_cost: match unpriced {
+            true => None,
+            false => Some(runs.iter().filter_map(|run| run.estimated_cost).sum()),
+        },
+        limit_seconds: 0,
+        limit_turns: 0,
+        tools: Vec::new(),
+        not_given: Vec::new(),
+        closed_cleanly: true,
+    };
+    lines.push(format!("  total: {}", totals.figures()));
+    lines.push(String::new());
+    lines.push(USAGE_NOTE.to_owned());
+    lines.join("\n")
+}
+
+/// The sentence that says where these numbers are, and where they are not.
+const USAGE_NOTE: &str = "A child's own session is not saved: this is what the session you are in kept about it. `/session` and `tau usage` count the sessions on disk, so neither includes these figures.";
+
+/// A phrase cut to fit one line, on a character boundary, with the cut marked.
+fn ellipsis(text: &str, limit: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= limit {
+        return collapsed;
+    }
+    let cut: String = collapsed.chars().take(limit).collect();
+    format!("{cut}…")
+}
+
+/// Quotes a phrase that may already hold quotes of its own.
+fn quoted(text: String) -> String {
+    let fence = "\"";
+    if text.contains(fence) {
+        return format!("‘{text}’");
+    }
+    format!("{fence}{text}{fence}")
+}
+
+/// What one child's run asked, cost, and ended as.
+///
+/// It is both the tool's `details` and a custom entry in the *parent's* session, which is the only
+/// place a child's spend is written down anywhere. The child is never saved, and Tau's own totals are
+/// read out of a session file, so without this a day of questions asked elsewhere would be invisible
+/// in `/session`, in the sidebar and in `tau usage` — a cost the person paid with no record of it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Run {
+    /// The brief the child was given, so `tau sessions --query` and `/recall` can find the question
+    /// again even though the session that answered it no longer exists.
+    task: String,
+    outcome: String,
+    model: String,
+    responses: u64,
+    tool_calls: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    /// US dollars, or `None` when the model has no price in the catalog. `None` is never read as 0.
+    estimated_cost: Option<f64>,
+    limit_seconds: u64,
+    limit_turns: u32,
+    tools: Vec<String>,
+    not_given: Vec<String>,
+    /// Whether the child came to rest when it was closed. A child that did not is dropped with a run
+    /// still inside it, which is worth knowing when the figures look short.
+    closed_cleanly: bool,
+}
+
+impl Run {
+    /// The figures as one line, for `/subagents` and for a collapsed transcript.
+    fn figures(&self) -> String {
+        let cost = self.estimated_cost.map(format_cost).unwrap_or_else(|| "cost unknown".to_owned());
+        format!(
+            "{} responses, {} tool calls, {} in / {} out ({cost})",
+            self.responses,
+            self.tool_calls,
+            format_tokens(self.input_tokens),
+            format_tokens(self.output_tokens)
+        )
     }
 }
 
@@ -276,22 +448,27 @@ async fn ask(handle: SessionHandle, arguments: Arguments, signal: &CancellationT
             built_in.join(", ")
         ));
     }
-    let details = json!({
-        "outcome": outcome,
-        "model": model.key(),
-        "responses": stats.assistant_message_count,
-        "toolCalls": stats.tool_call_count,
-        "inputTokens": stats.input_tokens,
-        "outputTokens": stats.output_tokens,
-        "estimatedCost": stats.estimated_cost,
-        "limitSeconds": seconds,
-        "limitTurns": turns,
-        "tools": given,
-        "notGiven": refused,
-        // Whether the child came to rest when it was closed. A child that did not is dropped with a
-        // run still inside it, which is worth knowing when the figures look short.
-        "closedCleanly": closed,
-    });
+    let run = Run {
+        task: task.to_owned(),
+        outcome: outcome.to_owned(),
+        model: ModelRef::key(&model),
+        responses: stats.assistant_message_count,
+        tool_calls: stats.tool_call_count,
+        input_tokens: stats.input_tokens,
+        output_tokens: stats.output_tokens,
+        estimated_cost: stats.estimated_cost,
+        limit_seconds: seconds,
+        limit_turns: turns,
+        tools: given,
+        not_given: refused,
+        closed_cleanly: closed,
+    };
+    // Written into the parent's session before the answer is handed over: the figures are of no use
+    // afterwards if nothing keeps them, and the answer is the part the parent already has.
+    if let Err(error) = parent.append_custom_entry(ENTRY, serde_json::to_value(&run).map_err(|error| ToolError::new(error.to_string()))?).await {
+        text.push_str(&format!("\n\n(The record of this run could not be saved, so /subagents will not show it: {error})"));
+    }
+    let details = serde_json::to_value(&run).unwrap_or(Value::Null);
     Ok(AgentToolResult::text(text).with_details(details))
 }
 
