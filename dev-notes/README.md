@@ -2237,3 +2237,34 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 81. A typo is answered with the name it resembled
+
+`tau -m anthropic/claudio-sonnet-4-5` answered, until now:
+
+```text
+Model claudio-sonnet-4-5 is not configured for provider anthropic. Available models:
+claude-2.1, claude-2.1:1, claude-3-5-…, … 63 more
+```
+
+A wall to read at the one person who has already made a mistake, with the answer somewhere inside it.
+`unknown_provider` and the bare-name path had the same shape.
+
+Now they are answered with what they resembled. Two decisions worth keeping:
+
+**A bound, not a score.** Candidates are those within `len/3 + 1` single-character edits, or a stem of
+the name either way round — `sonnet` for `claude-sonnet-4-5`, and `gpt-4o` for `gpt-4o-mini`, which is
+what someone typing the short form usually means. Below the bound nothing is said rather than
+guessing; above it a "suggestion" is a name the person did not type, confidently presented. Three at
+most, nearest first, ties broken by the name so the output is stable.
+
+**The key is measured as well as the model.** The first version compared a bare name to model names
+only, and `antropic/claude-sonnet-4-5` — one character from a key that exists — was answered with
+`openrouter/anthropic/claude-sonnet-4.5`, because a gateway sells the same model with a dot and
+distance-to-model-name ranked it higher. Distance is now the minimum of "how like the model" and "how
+like the whole key", which puts the thing the person can actually ask for first. It reads better in
+prose than it tested: the test names the exact ranking, because I found the wrong one by hand.
+
+`edits` counts characters, not bytes (`é` against `e` plus a combining acute is two, not the three its
+five bytes would say), and the whole comparison is lowercase because no model id in the catalog
+distinguishes case in a way anyone wants to think about at a typo.

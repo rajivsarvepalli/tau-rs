@@ -37,6 +37,20 @@ tau --model claude-sonnet-5                # a bare id: a provider that is ready
 In the interface, `/model` opens the list and `/model <provider/model>` switches directly. The
 switch applies from the next model request, even in the middle of a run.
 
+A name typed from memory that matches nothing is answered with the names it resembled:
+
+```text
+tau: Model claudio-sonnet-4-5 is not configured for provider anthropic.
+     Did you mean `claude-sonnet-4-5` or `claude-sonnet-4-6`?
+```
+
+At most three are offered, and only when they are close — within one edit per three characters typed,
+or a stem of the name either way round. A bare name is compared against model names *and* against
+`provider/model` keys, so mistyping the provider does not hide the model that exists:
+`antropic/claude-sonnet-4-5` leads with `anthropic/claude-sonnet-4-5`, not with a gateway's
+differently spelled cousin. When nothing is close, it says so and points at `tau models` rather than
+guessing, and a provider with many models stops printing its entire list at you.
+
 With no flags, Tau picks, in this order:
 
 1. the model the session was using, when you resume one;
