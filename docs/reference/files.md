@@ -48,6 +48,14 @@ running.
 Deleting `state.json` loses nothing but those conveniences. Deleting a session's file deletes
 the session.
 
+A file that cannot be read is not the same as a file that is empty, and the writers say which they
+found. `state.json`, `credentials.json` and `extensions/installed.json` are **not** written over
+when they are damaged: the command stops, names the file and what is wrong with it, and changes
+nothing — for `installed.json` that means `tau install` will not forget the extensions already
+recorded. `memory.md` is read as no notes when it cannot be understood and is never written over in
+that state. Caches (`public-models.json`, `local-models.json`) are the exception on purpose: they
+are rebuilt from the network, so a damaged one is simply replaced.
+
 Outside the home there is one kind of file: when a command of the `bash` tool prints more
 than a tool result keeps, the whole output goes to `tau-bash-<id>.log` in the system's
 temporary directory, readable by you only, and the result names it. Tau does not delete
