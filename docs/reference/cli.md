@@ -25,6 +25,7 @@ input or output is not a terminal, it runs the prompt and exits
 | `-o`, `--output <PATH>` | Write the answer to this file instead of to standard output. Print mode only. The file is created; one that already exists is left alone and the run does not happen, so a rerun cannot quietly replace notes — `--force` says it may. A directory that is not there is answered before the model is asked anything. |
 | `--force` | Let `--output` replace a file that already exists. |
 | `--auto-compact-threshold <TOKENS>` | Summarize older conversation once the context is above this many tokens, for this run. See [context](../guides/context.md). |
+| `--no-auto-compact` | Do not summarize older conversation during this run, however full the context gets; `/session` says `Automatic compaction: off`. A run that fills up then stops rather than quietly losing detail, and `/compact` still works when you decide what to keep. Cannot be combined with `--auto-compact-threshold`, which says something else about the same pressure. |
 
 ### Which session
 

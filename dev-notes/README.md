@@ -3161,3 +3161,28 @@ marker on line 151 of a `read` the transcript had collapsed to six lines is foun
 itself, and two words held by two different things said do not match while one thing saying both does.
 `an_excerpt_is_the_line_that_said_it_and_not_the_start_of_the_item` covers the cutting, including that
 the cut is marked at both ends.
+
+### 80. One run can refuse to be summarized
+
+`auto_compact = false` exists in the configuration, and `--auto-compact-threshold <N>` exists for one
+run, so a script that must not have its context quietly rewritten had… the choice of changing
+`~/.tau/config.toml` around the run, or moving the threshold somewhere it would never bite. Both are
+workarounds for a switch the program already has.
+
+`--no-auto-compact` is the switch, per run. Two things about it:
+
+**It cannot be combined with `--auto-compact-threshold`, and clap says so.** `--no-auto-compact
+--auto-compact-threshold 50000` is not a narrow margin; it is two different answers to what should
+happen when the context fills, and the second one winning because of argument order is the kind of
+thing a script only discovers when it has already lost the detail it was trying to keep.
+
+**It is the setting, not a far-away number.** The flag sets `config.auto_compact = false` rather than
+a threshold of `u64::MAX`, because `/session` reads that switch to say what it will do: with a far-away
+threshold the session reports `Automatic compaction: above 18446744073709551k tokens`, which is a
+number, not an answer. With the flag it says `Automatic compaction: off`, which is what the next
+person to open the transcript needs to know.
+
+Refusing *automatic* compaction is not refusing compaction: `/compact` and the recovery after an
+overflow still work, because those are decisions the person or the failure made rather than the
+scheduler. The test checks that too — a session too small to compact says so, and does not say
+anything is off.
