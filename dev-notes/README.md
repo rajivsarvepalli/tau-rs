@@ -2976,3 +2976,50 @@ first `torn.jsonl` was written as `{"id":"a","type":"session_info","name":"torn"
 and doctor reported it as empty — the truth about the file, and not what the test meant to build.
 The test now appends the damaged line to a session that was written properly, so it measures one
 skipped line in a file that reads.
+
+### 76. A question can be asked in a context of its own
+
+The context is the expensive thing about a session. Asking "how does the retry loop actually work"
+halfway through a refactor puts forty reads and greps about code that is not what the rest of the day
+is about into the context, where they sit until compaction throws something away to make room.
+`extensions/subagents` adds a `subagent` tool that asks a *second* session — same model, same
+directory, its own context — and hands back only what it concluded.
+
+The child is a clean room, and each part of that is a decision rather than an omission:
+
+- **not saved** (`SessionTarget::Ephemeral`): it appears in no list and leaves nothing to clean up;
+- **no project instructions, no skills, no memory, no other extensions**: its task string is its
+  whole brief, which is what makes its cost knowable before it starts, and what keeps a child from
+  being able to ask the person a question nobody can see — a tool call waiting on a prompt with no
+  interface behind it is a deadlock, not a question;
+- **only the four tools built into Tau**, and by default only `read` and `bash`: "go and find out"
+  does not mean "change something";
+- **never another `subagent`**: one question cannot become a tree of sessions nobody asked for.
+
+Two things had to be added underneath to make the extension honest.
+
+`ExtensionSession::provider_override` — a child has to answer through the provider the person is
+already talking to, including one the session was *handed* rather than built from the catalog.
+Without it, a subagent extension could not be tested at all (the child would go to the network where
+the parent goes to a scripted provider) and would be wrong for anyone behind a proxy.
+
+`tools::built_in_tool_names`, pinned against `coding_tools` by a test that compares the two, so the
+list a child is confined to cannot quietly fall out of date when a fifth tool is ever added.
+
+Three bugs came out of writing the tests, which is what they are for:
+
+- asking for `tools: ["read", "edit", "subagent"]` made the *whole child* fail to start, because
+  `allowed_tools` validates its names and `subagent` is not one a child can have. Names are now
+  partitioned into what was given and what was refused, and the answer says both — a parent that
+  asked for a skill's tool is told to rephrase rather than left to guess why nothing ran.
+- the partition itself was written wrong at first (`filter` before `partition`), which left the
+  "given" list always empty; the test caught it because a child with no tools is an obvious failure.
+- a child that stops on its limit used to answer "(nothing to report: answered)", which is true and
+  useless. It now carries the run's own words — `Agent stopped after max_turns=1` — so the parent can
+  raise the bound instead of concluding that nothing was there to find.
+
+`max_turns` was found, on the way, to be *not* broken: one turn is one model request, counted before
+the request and starting at 1, which is what the CLI documents. The test that appeared to disprove it
+was reading the shared script wrong — after the child stopped, the *parent* went on consuming the
+remaining scripted turns, so counting all requests measured the wrong session. It counts requests
+whose system prompt carries the subagent brief instead.
