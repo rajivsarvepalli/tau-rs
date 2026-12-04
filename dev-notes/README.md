@@ -2577,3 +2577,45 @@ early checks are missing -- it stops at the record rather than at the source it 
 mutation, because that one is there to keep a first install working. `docs/reference/files.md` now
 states the rule for the whole home directory: damaged files a writer could replace are named, and
 the caches that are meant to be thrown away are named as the exception.
+
+### 64. The report that says what the writers refused
+
+`tau doctor` checks paths, configuration, credentials, sessions, extensions and exits 1 when
+something needs attention. It did not check the three places this session changed behaviour:
+`extensions/installed.json`, `providers.json`, and the `sessions/` folder itself. Each of those can
+be present and unreadable, and Tau now *stops* rather than writing over them — which is the right
+thing to do once and the wrong thing to keep to yourself. The person found out by trying to install
+something.
+
+So `doctor` has a section for it, and two small readers to make it possible:
+
+```rust
+pub fn registry_problem(paths: &TauPaths) -> Option<String>          // tau-cli
+pub fn problem(paths: &TauPaths) -> Option<String>                   // ManagedProviders
+```
+
+Both ask the same reader the commands use, so the report cannot drift from the refusal. The output
+is one line per file, naming it once — my first version printed the path from `doctor` *and* from the
+reader's message, and pasted install-specific advice into a general report:
+
+```text
+There and unusable: ~/.tau/extensions/installed.json is not readable JSON: key must be a string at line 1 column 3
+There and unusable: ~/.tau/providers.json was written by a newer Tau
+  Tau will not write over these files. Mend them, or move them aside and let Tau write new ones.
+```
+
+The `sessions/` line is the same mistake in a different register. `list_all` answers an empty list for
+a folder it cannot open, so doctor printed **"Sessions: 0 in this directory, 0 in all"** over a tree
+that had simply not been readable — an assertion about the person's history derived from a failure to
+look. It now says what could not be read, counts nothing, and needs attention. `unreadable_folder`
+treats *absence* as ordinary, because that is what a home looks like before the first session; a
+report that cries wolf about a fresh install is worse than no report, since the one line that matters
+arrives in the same shape as the noise.
+
+Three tests. `doctor_names_the_files_it_refuses_to_write_over` asserts both lines appear, that they
+appear exactly twice and not three times (the doubled-path version failed that), and that the damaged
+file is still byte-identical afterwards. `doctor_says_when_the_sessions_folder_cannot_be_read_instead_
+of_counting_none` fails if the guard is made to always answer "fine".
+`doctor_says_nothing_about_files_that_are_simply_not_there` passes under every mutation on purpose: it
+is the one that keeps a clean machine reading "Sessions: 0 in this directory, 0 in all", which is
+true there.

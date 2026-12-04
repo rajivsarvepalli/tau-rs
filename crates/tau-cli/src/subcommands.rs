@@ -1,7 +1,7 @@
 //! The commands that do not open a session: listing, exporting, credentials, trust, checks.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -539,6 +539,21 @@ fn trust(paths: &TauPaths, decision: Option<String>, cwd: Option<PathBuf>) -> Re
 /// settings are in `config.toml`.
 const PYTHON_SETTINGS: [&str; 4] = ["providers.json", "catalog.toml", "settings.json", "tui.json"];
 
+/// A folder that is there and cannot be listed, in the words `tau doctor` prints. A folder that is
+/// not there at all is not a problem: that is what a home looks like before the first session.
+fn unreadable_folder(path: &Path) -> Option<String> {
+    if !path.exists() {
+        return None;
+    }
+    if !path.is_dir() {
+        return Some(format!("{} exists and is not a folder", path.display()));
+    }
+    match std::fs::read_dir(path) {
+        Ok(_) => None,
+        Err(error) => Some(format!("{} cannot be read: {error}", path.display())),
+    }
+}
+
 fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     let mut problems = 0;
     say!("tau {}", env!("CARGO_PKG_VERSION"));
@@ -604,7 +619,15 @@ fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCod
 
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
-    say!("Sessions: {} in this directory, {} in all ({})", manager.list(&cwd).len(), manager.list_all().len(), paths.sessions_dir().display());
+    // The listing answers "none" for a folder it cannot open, and a doctor that repeats that number
+    // has just told a person they have no sessions because a directory was unreadable.
+    match unreadable_folder(&paths.sessions_dir()) {
+        None => say!("Sessions: {} in this directory, {} in all ({})", manager.list(&cwd).len(), manager.list_all().len(), paths.sessions_dir().display()),
+        Some(why) => {
+            problems += 1;
+            say!("Sessions: {why}, so none are counted. Nothing is deleted or written there until it can be read.");
+        }
+    }
     let resources = detect_protected_resources(paths, &cwd);
     match TrustStore::new(paths.trust_file()).nearest(&resources.cwd) {
         Ok(Some((_, TrustDecision::Trusted))) => say!("This project: trusted ({})", resources.describe()),
@@ -618,6 +641,25 @@ fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCod
     }
     let names: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
     say!("Extensions in this build: {}", if names.is_empty() { "none".to_owned() } else { names.join(", ") });
+
+    // A file that is there and cannot be read is refused by the writers rather than replaced. That
+    // is right once, and wrong to leave unsaid: as things stand a person finds out when an install
+    // or a login stops, weeks after the file went.
+    let mut unusable = Vec::new();
+    // Each reason already names its own file, because the reader is the one that found it.
+    if let Some(why) = crate::install::registry_problem(paths) {
+        unusable.push(why);
+    }
+    if let Some(why) = tau_coding::managed_providers::ManagedProviders::problem(paths) {
+        unusable.push(why);
+    }
+    for line in &unusable {
+        say!("There and unusable: {line}");
+    }
+    if !unusable.is_empty() {
+        say!("  Tau will not write over these files. Mend them, or move them aside and let Tau write new ones.");
+        problems += unusable.len();
+    }
     say!("{}", if problems == 0 { "Everything looks fine.".to_owned() } else { format!("{problems} thing(s) need attention.") });
     Ok(if problems == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
