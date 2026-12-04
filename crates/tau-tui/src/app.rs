@@ -58,6 +58,9 @@ const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 const QUESTION_GUARD: Duration = Duration::from_millis(600);
 /// How long leaving waits for the session to close.
 pub(crate) const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+/// How many `/find` matches are offered. Past this the list is a wall, and the answer is to type
+/// another word: the filter narrows what was already found rather than searching again.
+const MAX_FOUND: usize = 300;
 /// How many failures inside Tau are shown. An extension that fails on every event would
 /// otherwise bury the conversation.
 const FAILURES_SHOWN: usize = 3;
@@ -94,6 +97,8 @@ pub enum Purpose {
         model: String,
     },
     Resources(PickerKind),
+    /// A `/find` match: choosing it scrolls the transcript to the item that says it.
+    Find,
     Themes,
     Login,
     LoginMethod(String),
@@ -218,6 +223,10 @@ pub struct App {
     pub(crate) statuses: BTreeMap<(String, String), String>,
     pub(crate) meters: Meters,
     pub(crate) running: bool,
+    /// Calls the interface has asked of the session and not yet been answered. A command runs on
+    /// its own task, so while one is out the interface is not idle: the tab says busy, the spinner
+    /// turns, and an offer to quit is held until the answer has been drawn.
+    submitting: usize,
     pub(crate) run_started: Option<Instant>,
     pub(crate) spinner: usize,
     /// The session's name, or the folder it is in, as the tab title shows it.
@@ -432,6 +441,7 @@ impl App {
             statuses: BTreeMap::new(),
             meters: Meters::default(),
             running: false,
+            submitting: 0,
             run_started: None,
             spinner: 0,
             // The folder the session is being opened in, until there is a name to show instead. The
@@ -661,10 +671,22 @@ impl App {
     }
 
     /// Whether the interface is the kind of busy that a person in another tab would want told: a run
-    /// going, or a session still opening. A question on screen is not this; it asks to be answered,
-    /// and says so in the tab by holding still.
+    /// going, a call still out with the session, or a session still opening.
+    ///
+    /// A question on screen is not this by itself: it asks to be answered, and says so in the tab by
+    /// holding still. What is this is the call waiting to be answered, which the interface cannot
+    /// tell from its own drawing — the answer arrives as a message, and `submitting` counts them.
     fn busy(&self) -> bool {
-        self.running || self.opening
+        self.running || self.opening || self.submitting > 0
+    }
+
+    /// Whether a call this interface asked of the session is still out with it. A frontend loop
+    /// cannot tell "nothing is happening" from "the answer has not arrived yet" by looking at what
+    /// is drawn, so it asks this instead of guessing; the test harness uses it for the same reason.
+    /// A session that is opening is not included: that is a state with a question in it, and a
+    /// question is waited on by answering it, not by doing nothing.
+    pub fn awaiting_submission(&self) -> bool {
+        self.submitting > 0
     }
 
     /// Ask the terminal for the title this state calls for, when it is not already what the last one
@@ -776,6 +798,11 @@ impl App {
 
     pub fn on_message(&mut self, message: AppMessage) {
         self.dirty = true;
+        // The wait ends when the answer arrives, whatever the answer is: the arms below draw it,
+        // refuse it, or hand it to the frontend, and all three mean it is no longer outstanding.
+        if matches!(message, AppMessage::Submitted(_)) {
+            self.submitting = self.submitting.saturating_sub(1);
+        }
         match message {
             AppMessage::Ask(question) => self.ask(question),
             AppMessage::Note(level, text) => self.note(level, text),
@@ -1002,6 +1029,7 @@ impl App {
                     let keys = self.keymap.describe();
                     self.note(NoticeLevel::Info, keys);
                 }
+                FrontendAction::Find(words) => self.open_find(&words),
                 FrontendAction::Resync(note) => {
                     // The conversation is on another branch now; rebuild from the session, keeping
                     // the fold state, and leave the notices alone -- they are the interface's own.
@@ -1063,6 +1091,49 @@ impl App {
 
     fn credentials(&self) -> CredentialStore {
         CredentialStore::new(self.options.paths.credentials_file())
+    }
+
+    /// `/find`: everything in this conversation that says the words, with a way to go to one.
+    ///
+    /// The list is built from the transcript's items rather than the lines on screen, so a match
+    /// inside a collapsed tool output or a piece of thinking is found, and named as what it was.
+    /// Choosing a row moves the view and nothing else: the conversation is not re-folded, re-sorted
+    /// or marked up, because what scrolled past is the record of what happened.
+    fn open_find(&mut self, words: &str) {
+        let query: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        // A search that finds nothing follows the conversation again, because the person is done
+        // looking at the top of the transcript and wants the end of it back.
+        self.scroll = 0;
+        if query.is_empty() {
+            return self.note(NoticeLevel::Info, "Ask for something to look for: `/find rate limiter`. Words are matched one at a time, and a row is a match when every one of them is in the same thing said.");
+        }
+        let found = self.transcript.says(&query, MAX_FOUND);
+        if found.is_empty() {
+            return self.note(NoticeLevel::Info, format!("Nothing in this conversation says \"{}\".", words.trim()));
+        }
+        let items: Vec<PickerItem> = found.iter().map(|hit| item(&hit.excerpt, &hit.kind, hit.item.to_string())).collect();
+        let mut picker =
+            Picker::new(format!("Find: {}", words.trim()), items).with_hint("Type to narrow · Enter puts it at the top of the transcript · Esc comes back");
+        // The words already typed are the filter, so narrowing starts from here rather than being
+        // asked for twice.
+        for ch in words.trim().chars() {
+            picker.type_char(ch);
+        }
+        self.show(Modal::Picker { picker, purpose: Purpose::Find });
+    }
+
+    /// Scroll so the item chosen from a `/find` list sits at the top of the view.
+    ///
+    /// This repeats the frame's own arithmetic (`start = max_scroll - scroll`, view.rs), because the
+    /// answer to "where is that line" is only meaningful in the frame that is drawn now: resizing the
+    /// window re-wraps everything, and the list a person is choosing from was built before that
+    /// happened. The item index is what travels between the two, so the line is looked up here.
+    fn goto_found(&mut self, value: &str) {
+        let Ok(index) = value.parse::<usize>() else { return };
+        let start = self.transcript.offset_of(index);
+        let max_scroll = self.last_total.saturating_sub(self.viewport.max(1));
+        self.scroll = max_scroll.saturating_sub(start);
+        self.dirty = true;
     }
 
     pub(crate) fn open_picker(&mut self, kind: PickerKind) {
@@ -1222,7 +1293,14 @@ impl App {
         // the message waits its turn instead of being refused.
         let behavior = if follow_up { StreamingBehavior::FollowUp } else { StreamingBehavior::Steer };
         let options = prompt_options(&session, &text, behavior);
-        self.spawn(async move { AppMessage::Submitted(session.submit(&text, options).await.map_err(|error| error.to_string())) });
+        // Counted before the task exists: the wait starts when the person pressed Enter, not when a
+        // runtime gets round to the work. `spawn_or` rather than `spawn`, because a call that broke
+        // has to answer all the same — the interface is holding its breath for this message, and a
+        // command that panics and sends nothing would hold it for good.
+        self.submitting += 1;
+        self.spawn_or(AppMessage::Submitted(Err("Tau failed while running that.".to_owned())), async move {
+            AppMessage::Submitted(session.submit(&text, options).await.map_err(|error| error.to_string()))
+        });
     }
 
     /// Send what was entered before the session was open, in the order it was entered: the
@@ -1802,6 +1880,7 @@ impl App {
                 let _ = reply.send(choice);
             }
             (Purpose::Themes, _) => self.set_theme(&chosen.value),
+            (Purpose::Find, _) => self.goto_found(&chosen.value),
             (Purpose::Login, _) => self.begin_login(&chosen.value, None),
             (Purpose::LoginMethod(provider), _) => self.begin_login(&provider, Some(&chosen.value)),
             (Purpose::Local { endpoint, snapshot }, _) => self.choose_local(endpoint, snapshot, &chosen.value),

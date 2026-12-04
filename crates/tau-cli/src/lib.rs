@@ -26,6 +26,7 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use tau_ai::providers::fake::FakeProvider;
@@ -121,12 +122,36 @@ pub(crate) fn names_a_file(value: &str) -> bool {
 }
 
 /// The value of an option that takes text or the path of a file holding the text.
-fn text_or_file(value: &str) -> Result<String, String> {
+///
+/// Reading a file is opportunistic, so a typo is not an error: the value becomes prompt text. That
+/// is the option's meaning, and it is also almost always a mistake, so the swap is said out loud
+/// rather than left as a session running on a one-line prompt that reads like a path.
+fn text_or_file(value: &str, flag: &str) -> Result<String, String> {
     let path = Path::new(value);
-    if value.len() < 4096 && !value.contains('\n') && path.is_file() {
-        return std::fs::read_to_string(path).map_err(|error| format!("could not read {value}: {error}"));
+    if value.len() < 4096 && !value.contains('\n') {
+        if path.is_file() {
+            return std::fs::read_to_string(path).map_err(|error| format!("could not read {value}: {error}"));
+        }
+        if reads_as_a_path(value) {
+            eprintln!("tau: {flag} {value} is not a file, so it is used as the prompt text itself.");
+        }
     }
     Ok(value.to_owned())
+}
+
+/// Whether a value reads as a file someone meant rather than text they typed: a path that starts
+/// where paths start, or a bare name with an extension prompts are kept in. Plain text that happens
+/// to mention a path ("read docs/guides/tui.md first") is not this, and neither is anything with two
+/// words in it: a warning nobody asked for is noise that trains people to ignore warnings.
+fn reads_as_a_path(value: &str) -> bool {
+    const EXTENSIONS: [&str; 6] = [".md", ".markdown", ".txt", ".text", ".prompt", ".toml"];
+    let lowered = value.to_ascii_lowercase();
+    if value.split_whitespace().count() > 1 {
+        return false;
+    }
+    let rooted = value.starts_with('/') || value.starts_with("./") || value.starts_with("../") || value.starts_with("~/");
+    let drive = value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && value.get(1..3).is_some_and(|rest| rest.starts_with(':'));
+    rooted || drive || EXTENSIONS.iter().any(|extension| lowered.ends_with(extension))
 }
 
 fn session_target(args: &RunArgs) -> Result<SessionTarget, String> {
@@ -156,8 +181,8 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
     if let Some(level) = &args.thinking {
         options.thinking = Some(level.parse::<ThinkingLevel>().map_err(|error| error.to_string())?);
     }
-    options.system_prompt = args.system_prompt.as_deref().map(text_or_file).transpose()?;
-    let appended: Vec<String> = args.append_system_prompt.iter().map(|value| text_or_file(value)).collect::<Result<_, _>>()?;
+    options.system_prompt = args.system_prompt.as_deref().map(|value| text_or_file(value, "--system-prompt")).transpose()?;
+    let appended: Vec<String> = args.append_system_prompt.iter().map(|value| text_or_file(value, "--append-system-prompt")).collect::<Result<_, _>>()?;
     options.append_system_prompt = Some(appended.join("\n\n")).filter(|text| !text.trim().is_empty());
     options.allowed_tools = match (&args.tools, args.no_tools) {
         (_, true) => Some(Vec::new()),
@@ -227,6 +252,16 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
         if !args.prompt.is_empty() {
             return Err("RPC mode takes its prompts as commands on standard input, not as arguments".to_owned());
         }
+        if args.timeout.is_some() {
+            // A deadline would end the session its client is still using. RPC mode runs until the
+            // client closes it, and says so rather than ignoring a flag that was typed.
+            return Err("`--timeout` stops a run that ends on its own; RPC mode keeps the session open until its client closes it".to_owned());
+        }
+        if args.output.is_some() {
+            // RPC mode has no one answer to write: its client takes each of them as they come, on
+            // the standard output this would have taken over.
+            return Err("`--output` writes the answer of one run; RPC mode streams events for its client to read".to_owned());
+        }
         let session = CodingSession::open(options).await.map_err(|error| error.to_string())?;
         let input = tokio::io::BufReader::new(tokio::io::stdin());
         tau_coding::rpc::serve(session, input, tokio::io::stdout()).await.map_err(|error| error.to_string())?;
@@ -235,6 +270,12 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
 
     let interactive_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let headless = args.print || args.mode.is_some() || !interactive_terminal;
+    if args.timeout.is_some() && !headless {
+        return Err("`--timeout` stops a print-mode run. The interface has no deadline: Ctrl+C stops a run there, and what had happened is saved".to_owned());
+    }
+    if args.output.is_some() && !headless {
+        return Err("`--output` writes a print-mode answer to a file. The interface prints nothing to leave: the conversation is on your screen and saved in the session".to_owned());
+    }
     if headless {
         options.config.offline = Some(true);
         let mode = match args.mode {
@@ -251,7 +292,7 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
                 "the interactive interface needs a terminal. Use -p with a prompt to run without one".to_owned()
             });
         }
-        return print::run(options, &prompt, piped.as_deref(), mode).await;
+        return print::run(options, &prompt, piped.as_deref(), mode, args.timeout.map(Duration::from_secs), args.output.as_deref(), args.force).await;
     }
     let prompt = Some(args.prompt.join(" ")).filter(|prompt| !prompt.trim().is_empty());
     let left = tau_tui::run(options, prompt).await?;
@@ -264,4 +305,21 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
     }
     // Asked to end by a signal: the status a shell gives a program that a signal ended.
     Ok(left.signal.map_or(ExitCode::SUCCESS, |signal| ExitCode::from(u8::try_from(128 + signal).unwrap_or(1))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reads_as_a_path;
+
+    #[test]
+    fn a_value_reads_as_a_path_when_only_a_path_would() {
+        // These get the warning when the file is not there.
+        for path in ["./a.md", "../a.md", "/tmp/a.txt", "~/a.prompt", "C:\\prompts\\a.md", "review.md", "a.toml"] {
+            assert!(reads_as_a_path(path), "{path} reads as a path");
+        }
+        // These are text, and a warning about them is noise that trains people to ignore warnings.
+        for text in ["Answer in rhyme.", "read docs/guides/tui.md first", "keep it short", "yes/no", "a/b/c", "3 - 5 bullets", ""] {
+            assert!(!reads_as_a_path(text), "{text} does not read as a path");
+        }
+    }
 }

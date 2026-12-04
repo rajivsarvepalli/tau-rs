@@ -96,6 +96,49 @@ pub enum Item {
     },
 }
 
+/// One thing `/find` matched.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Found {
+    /// The item that says it. A jump goes to the line this starts on, which is only known once the
+    /// frame has been laid out, and which changes when the window is resized — the item does not.
+    pub(crate) item: usize,
+    /// What kind of thing said it: `you`, `answer`, `tool output`, `thinking`. The words being inside
+    /// a test's failure rather than in an answer is the difference between an answer and a clue.
+    pub(crate) kind: String,
+    /// One line of where they were said, with the words inside it rather than the start of it.
+    pub(crate) excerpt: String,
+}
+
+/// Where the words were said, as one line that holds them.
+///
+/// The line holding the *first word* is quoted, not the start of the item: a two-hundred-line tool
+/// output reported by its first ninety characters is a row about something else, and the person has
+/// to open it to find out. When the words do not share a line — a phrase matched across a line
+/// break — the whole of it is collapsed to one line rather than pretending a line was chosen.
+fn excerpt_with(text: &str, word: &str) -> String {
+    const CHARS: usize = 110;
+    let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chosen = text.lines().map(collapse).find(|line| line.to_lowercase().contains(word)).unwrap_or_else(|| collapse(text));
+    if chosen.chars().count() <= CHARS {
+        return chosen;
+    }
+    // Cut around the word, marking both ends: the match has to survive the cut, and a row that reads
+    // as a whole line when it is not would be a small lie told many times.
+    let at = chosen.to_lowercase().find(word).unwrap_or(0);
+    let start = chosen[..at].chars().count();
+    let chars: Vec<char> = chosen.chars().collect();
+    let from = start.saturating_sub(CHARS / 3).min(chars.len().saturating_sub(1));
+    let to = (from + CHARS).min(chars.len());
+    let mut cut: String = chars[from..to].iter().collect();
+    if from > 0 {
+        cut.insert(0, '…');
+    }
+    if to < chars.len() {
+        cut.push('…');
+    }
+    cut
+}
+
 /// Renderers with no opinions, for the tests in this file that build a context by hand. A frame
 /// with no session builds `Renderers::default()` where it needs one, which keeps this out of a
 /// build that is not testing.
@@ -352,6 +395,42 @@ impl Item {
 
     /// Whether an empty line separates this item from the one before it. Tool calls of one
     /// turn stay together.
+    /// What a person would call this kind of item, and the text to search in it.
+    ///
+    /// Everything the transcript holds is searched, thinking and tool output included, because the
+    /// question `/find` answers is "where did this come up" and not "where did the model say it out
+    /// loud". The kind comes back with the match so the row can say which it was: the words inside a
+    /// test's failure output are a different answer from the words in an answer.
+    fn said(&self) -> Option<(&'static str, &str)> {
+        match self {
+            Self::User { text, .. } => Some(("you", text)),
+            Self::Thinking { text } => Some(("thinking", text)),
+            Self::Assistant { text } => Some(("answer", text)),
+            Self::Failure { text, .. } => Some(("failed answer", text)),
+            Self::ToolGroup { summary, .. } => Some(("tools asked for", summary)),
+            // A call that has answered is searched by its output, which is the part nobody can read
+            // once it has scrolled past; before that, by the title it was drawn under.
+            Self::Tool { title, output, .. } => match output.trim().is_empty() {
+                true => Some(("tool call", title.as_str())),
+                false => Some(("tool output", output.as_str())),
+            },
+            Self::Shell { command, output, private, .. } => match (output.trim().is_empty(), private) {
+                (true, _) => Some(("command", command.as_str())),
+                (false, true) => Some(("command output, kept out of the model's context", output.as_str())),
+                (false, false) => Some(("command output", output.as_str())),
+            },
+            Self::Note { text, .. } => Some(("notice", text)),
+            Self::Summary { title, text } => match text.trim().is_empty() {
+                true => Some(("summary", title.as_str())),
+                false => Some(("summary", text.as_str())),
+            },
+            Self::Custom { label, text } => match text.trim().is_empty() {
+                true => Some(("extension", label.as_str())),
+                false => Some(("extension", text.as_str())),
+            },
+        }
+    }
+
     fn gap_after(&self, next: &Item) -> bool {
         // A headline and the calls under it, and the calls with each other, are one block.
         let together = matches!(self, Self::Tool { .. } | Self::ToolGroup { .. }) && matches!(next, Self::Tool { .. });
@@ -611,6 +690,39 @@ impl Transcript {
             }
             _ => {}
         }
+    }
+
+    /// The items whose own text says every word of `words`, in the order they were said.
+    ///
+    /// Asked of the items and not of the rendered lines: rendering depends on the width of the frame
+    /// and on what is folded, so a search of drawn text would find different things in a narrow
+    /// window than in a wide one, and would miss whatever a collapsed tool output is not showing.
+    /// This is a search of the conversation, and each answer carries the item that said it, which is
+    /// what a jump needs — the line an item starts on moves when the frame is resized; the item does
+    /// not.
+    pub(crate) fn says(&self, words: &[String], limit: usize) -> Vec<Found> {
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        for (index, item) in self.items.iter().enumerate() {
+            let Some((kind, text)) = item.said() else { continue };
+            let lower = text.to_lowercase();
+            if !words.iter().all(|word| lower.contains(word)) {
+                continue;
+            }
+            found.push(Found { item: index, kind: kind.to_owned(), excerpt: excerpt_with(text, &words[0]) });
+            if found.len() == limit {
+                break;
+            }
+        }
+        found
+    }
+
+    /// The line an item starts on. [`layout`](Self::layout) has to have run for this frame, which it
+    /// has: nothing can be found that was never drawn.
+    pub(crate) fn offset_of(&self, item: usize) -> usize {
+        self.offsets.get(item).copied().unwrap_or_else(|| self.total.saturating_sub(1))
     }
 
     /// Render what changed and return the height of the whole transcript in lines.
@@ -987,5 +1099,24 @@ mod tests {
                 "· Retrying provider request 2/3 after HTTP 529 in 1.5s.",
             ]
         );
+    }
+
+    #[test]
+    fn an_excerpt_is_the_line_that_said_it_and_not_the_start_of_the_item() {
+        // A tool output of two hundred lines reported as "the first ninety characters" is a row
+        // about something else, and the person would have to open it to find out.
+        let text = (0..200).map(|index| format!("filler line {index}")).collect::<Vec<_>>().join("\n")
+            + "\nthe vault schedule is rotated on the first of each month\nand more after it";
+        assert_eq!(excerpt_with(&text, "rotated"), "the vault schedule is rotated on the first of each month");
+        // A long line that holds the words is cut around them, with the cut marked at both ends so
+        // nobody reads it as the whole line.
+        let long = format!("{} needle {}", "wall ".repeat(80), "and the rest of a very long line of output indeed".repeat(3));
+        let cut = excerpt_with(&long, "needle");
+        assert!(cut.contains("needle"), "{cut}");
+        assert!(cut.starts_with('…') && cut.ends_with('…'), "the cut is shown: {cut}");
+        // The first line stands in for text that has no line holding the word: a phrase matched
+        // across lines has nowhere to point.
+        assert_eq!(excerpt_with("one\ntwo", "one two"), "one two");
+        assert_eq!(excerpt_with("  spaced   out  ", "spaced"), "spaced out");
     }
 }

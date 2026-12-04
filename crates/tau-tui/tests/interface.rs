@@ -125,14 +125,23 @@ impl Harness {
     }
 
     /// Handle everything that happens until the interface and the session are quiet.
+    ///
+    /// Quiet means *nothing is outstanding*: a run going, or a call the interface asked of the
+    /// session and has not been answered. It does not mean "eighty milliseconds went by", which is
+    /// what it used to mean, and which a loaded runner can spend inside a rename: the answer to
+    /// `/name` had been written to the session file and had not reached the transcript yet, so the
+    /// test concluded there was nothing more coming. `main` failed that way on Windows twice.
     async fn settle(&mut self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             match tokio::time::timeout(Duration::from_millis(80), self.app.next()).await {
                 Ok(Incoming::Message(message)) => self.app.on_message(message),
                 Ok(Incoming::Event(event)) => self.app.on_session_event(*event),
-                Err(_) if self.app.session().is_some_and(|session| session.is_running()) => {}
+                Err(_) if self.app.awaiting_submission() || self.app.session().is_some_and(|session| session.is_running()) => {}
                 Err(_) => break,
             }
+            // A wait with no bound is a hung test, which is a worse report than a failed one.
+            assert!(tokio::time::Instant::now() < deadline, "the interface never came to rest:\n{}", self.screen().join("\n"));
         }
     }
 
@@ -237,6 +246,119 @@ async fn commands_complete_as_they_are_typed_and_run_in_the_session() {
     ui.assert_shows("Parser work ·");
     ui.enter("/hotkeys").await;
     ui.assert_shows("show or hide thinking");
+}
+
+/// What the harness's own quiet depends on: a command that has been asked and not answered is not
+/// an idle interface. This is the invariant `settle` waits on, so it is checked rather than trusted
+/// — the race it replaces failed `"Session renamed: Parser work" is not on screen` twice on
+/// `windows-latest` and once on `ubuntu-latest`, on a machine that spent the eighty milliseconds of
+/// quiet the test used to call "done" inside the rename.
+#[tokio::test]
+async fn a_command_still_out_with_the_session_is_not_idle() {
+    let mut ui = Harness::start(Vec::new(), |_, _| {}).await;
+    assert!(!ui.app.awaiting_submission(), "a settled interface is waiting for nothing");
+    ui.type_text("/name Parser work");
+    ui.press(KeyCode::Enter);
+    // Nothing has answered yet: the call is out with the session, and the tab says so.
+    assert!(ui.app.awaiting_submission(), "Enter asked, and no answer has come");
+    assert!(!ui.app.tab_title().starts_with("tau"), "a tab in another window shows work: {:?}", ui.app.tab_title());
+    ui.settle().await;
+    assert!(!ui.app.awaiting_submission(), "the answer was handled, so the wait is over");
+    ui.assert_shows("Session renamed: Parser work");
+    assert!(ui.app.tab_title().starts_with("tau"), "idle again: {:?}", ui.app.tab_title());
+}
+
+/// `/find` answers "what scrolled past", so it is asked of the conversation and not of the lines
+/// still on screen: the answer must be reachable after it has gone, and a match inside a collapsed
+/// tool output must be found where the transcript itself is not showing it.
+#[tokio::test]
+async fn find_goes_back_to_a_thing_that_scrolled_past() {
+    let filler = |which: &str| {
+        (0..40).map(|index| format!("{which} line {index}, long enough on its own to take a row of the frame and then some")).collect::<Vec<_>>().join("\n\n")
+    };
+    let mut ui = Harness::start(
+        vec![
+            FakeTurn::text(format!("the rate limiter watches the queue\n\n{}", filler("first"))),
+            FakeTurn::text(format!("the weather is fine here\n\n{}", filler("second"))),
+        ],
+        |_, _| {},
+    )
+    .await;
+    ui.enter("explain the module").await;
+    ui.enter("and now briefly?").await;
+    ui.assert_shows("second line 39");
+    // The fixture has to overflow the frame, or it is testing nothing.
+    assert!(!ui.shows("rate limiter watches the queue"), "the first answer should have scrolled off:\n{}", ui.screen().join("\n"));
+
+    ui.type_text("/find rate limiter");
+    ui.press(KeyCode::Enter);
+    ui.until("the find picker", |ui| ui.app.has_modal() && ui.shows("Find: rate limiter")).await;
+    // The row says what kind of thing said it, so a match inside a test failure is not mistaken for
+    // an answer, and the words typed are already the filter: narrowing starts from here.
+    ui.assert_shows("answer");
+    ui.assert_shows("the rate limiter watches the queue");
+    ui.press(KeyCode::Enter);
+    ui.settle().await;
+    assert!(!ui.app.has_modal(), "the choice closes the list");
+    ui.assert_shows("the rate limiter watches the queue");
+    // The end of the conversation is no longer what is on screen, which is what going back means.
+    assert!(!ui.shows("second line 39"), "the view moved to the match:\n{}", ui.screen().join("\n"));
+}
+
+#[tokio::test]
+async fn find_reaches_inside_a_collapsed_tool_output() {
+    // The marker is deep in what `read` returned, past the lines the transcript draws collapsed. A
+    // search of the screen would miss it; this is a search of the conversation, and it says so by
+    // naming the match as a tool's output rather than as something the model said.
+    let mut lines = (0..200).map(|index| format!("filler line {index}")).collect::<Vec<_>>();
+    lines[150] = "the vault schedule is rotated on the first of each month".to_owned();
+    let content = lines.join("\n");
+    let mut ui = Harness::start(vec![FakeTurn::tool_call("read", json!({"path": "notes.txt"})), FakeTurn::text("noted")], |_, cwd| {
+        std::fs::write(cwd.join("notes.txt"), &content).unwrap();
+    })
+    .await;
+    ui.enter("read the notes").await;
+    ui.assert_shows("noted");
+    assert!(!ui.shows("rotated on the first"), "the output is collapsed on screen, as it should be:\n{}", ui.screen().join("\n"));
+
+    ui.type_text("/find rotated");
+    ui.press(KeyCode::Enter);
+    ui.until("the find picker", |ui| ui.app.has_modal() && ui.shows("Find: rotated")).await;
+    ui.assert_shows("tool output");
+    ui.assert_shows("the vault schedule is rotated on the first of each month");
+}
+
+#[tokio::test]
+async fn a_search_that_finds_something_says_so() {
+    let mut ui = Harness::start(vec![FakeTurn::text("the answer is twelve")], |_, _| {}).await;
+    ui.enter("how many?").await;
+    ui.type_text("/find purple otter");
+    ui.press(KeyCode::Enter);
+    ui.settle().await;
+    assert!(!ui.app.has_modal(), "no list to choose from when there is nothing to choose: {:?}", ui.screen());
+    ui.assert_shows("Nothing in this conversation says \"purple otter\"");
+    // And asking with no words says what to type, rather than opening an empty list.
+    ui.enter("/find").await;
+    ui.assert_shows("Ask for something to look for");
+}
+
+#[tokio::test]
+async fn find_wants_every_word_in_the_same_thing_said() {
+    // The rule `tau sessions --query` uses, so the two do not mean different things by the same
+    // shape of question.
+    let mut ui = Harness::start(vec![FakeTurn::text("the limiter is generous"), FakeTurn::text("the weather is fine")], |_, _| {}).await;
+    ui.enter("ask about the rate and the weather").await;
+    ui.type_text("/find limiter weather");
+    ui.press(KeyCode::Enter);
+    ui.settle().await;
+    ui.assert_shows("Nothing in this conversation says \"limiter weather\"");
+
+    let mut again = Harness::start(vec![FakeTurn::text("the rate limiter watches the weather closely")], |_, _| {}).await;
+    again.enter("one thing says both").await;
+    again.type_text("/find limiter weather");
+    again.press(KeyCode::Enter);
+    again.until("the picker", |ui| ui.app.has_modal()).await;
+    again.assert_shows("the rate limiter watches the weather closely");
 }
 
 #[tokio::test]
@@ -996,6 +1118,9 @@ async fn a_question_with_choices_also_takes_the_answer_typed_in_stead() {
     let color = tokio::spawn(async move { bridge.select_or_type("Which color?", &["red".to_owned(), "green".to_owned()]).await });
     ui.until("the question", |ui| ui.shows("Which color?")).await;
     ui.clock.keyboard_goes_quiet();
+    // Two options and nothing typed: the count says 2. It said "2 of 3" while the typed row was
+    // counted in the total before there was any text to put in it.
+    assert!(!ui.shows("of 3"), "the help line does not offer a row that is not there:\n{}", ui.screen().join("\n"));
     // Typing still filters, and the words themselves are offered underneath what they match.
     ui.type_text("purple");
     ui.assert_shows("purple");
