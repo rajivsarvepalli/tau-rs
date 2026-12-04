@@ -2238,6 +2238,79 @@ text, disappearing without it, and surviving `replace_items`. The extension's co
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
 
+### 56. A file Tau would not read, and then wrote over
+
+The memory extension has always refused to read `~/.tau/memory.md` past 256 KB — `load_at` answers
+`Vec::new()` for a missing file, an unreadable one and an oversized one, all three, because opening a
+session must not fail over a notes file. That is right for a prompt. It was also the only reader, and
+the writer used it:
+
+```rust
+let mut notes = Self::load_at(&path);   // "no notes" — from a file of 262 KB
+change(&mut notes);
+write_private_atomic(&path, ...);       // 11 bytes on disk
+```
+
+So a person whose notes grew past the cap lost all of them the moment the agent remembered one more
+thing, and the tool said `Remembered:`. Reproduced before touching it:
+
+```text
+before: 262168 bytes, has fact: true
+update said: Ok(Saved { notes: ["a new note"], evicted: [] })
+after: 11 bytes, fact still there: false
+```
+
+**The fix is a distinction, not a check**: `read_at` answers `Absent`, `Notes` or `Unreadable(why)`,
+`load_at` collapses that for the prompt exactly as before, and `update` refuses to write on
+`Unreadable`. Three states rather than one, because "there is nothing here" and "I cannot tell what is
+here" are different facts and only one of them licenses overwriting.
+
+That is the rule the rest of Tau already follows — `config.rs` maps `NotFound` to defaults and every
+other read error to `ConfigError`, `state.rs` returns `StateError::Invalid` rather than a fresh state,
+`credentials.rs` refuses to parse a damaged store into an empty one. The extension had drifted from it
+because the drift was free at read time and only expensive at write time.
+
+`list_memories` got the same treatment: it used to answer `Nothing remembered yet.` for an oversized
+file, which is the worst sentence this tool can produce — it reads as though the notes had never been
+worth keeping, exactly when they are all still on the disk and unreachable.
+
+Four tests, each verified by putting the old line back: `a_file_too_big_to_read_is_left_alone_rather_
+than_replaced`, `a_file_that_is_not_text_is_left_alone_too` and `forgetting_into_an_unreadable_file_
+refuses_as_well` all fail against `Self::load_at(&path)`, and
+`listing_says_what_is_wrong_rather_than_that_nothing_is_remembered` fails against `Memory::load`. They
+assert on the bytes as well as the message: the file must be byte for byte what it was.
+
+### 57. "2 of 3", for a third choice that was not there
+
+The typed answer row in #62 lives past the end of `Picker::items` and joins `matches` only while
+there is text typed. I made `counts()` say so the other way round:
+
+```rust
+(self.matches.len(), self.items.len() + usize::from(self.other.is_some()))
+```
+
+which is "the row exists in principle", where the number on the screen means "rows you could
+choose". A question with two options and an empty filter drew:
+
+```text
+↑↓ move · Enter chooses · Esc closes · type to filter · 2 of 3
+```
+
+The third choice is nowhere on that screen. It appears when you type something and disappears when
+you delete it, so the honest formula is the one that counts it only while it is in `matches` —
+the same condition that puts it on the screen, read from the same field.
+
+**I wrote a test that asserted the wrong thing, and it was the bug's accomplice**:
+`the_typed_row_is_there_only_while_there_is_text` opened with
+`assert_eq!(picker.counts(), (4, 5), "the typed row is a row you could choose, even while nothing is
+typed to put in it")` — a sentence that argues with itself. I was asserting my own comment rather
+than the screen, and the screen was available: the interface harness draws the frame. So the fix
+comes with `assert!(!ui.shows("of 3"), …)` in the question test, which fails against the old formula
+for the reason a person would notice, and the unit assertion now says what the number means.
+
+Both halves verified by disconnection: the old `counts()` fails the interface test and the picker
+unit test; the restored code passes 72 lib, 60 interface and 2 docs tests in `tau-tui`.
+
 ### 58. The option that takes text or a file, and never says which it took
 
 `--system-prompt` and `--append-system-prompt` take "text, or the contents of a file", and the file
