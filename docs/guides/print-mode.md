@@ -111,8 +111,17 @@ tau -p --thinking high "..."                       # choose the thinking level
 tau -p --tools read,bash "..."                     # allow only these tools; an unknown name is an error
 tau -p --no-tools "..."                            # no tools at all
 tau -p --max-turns 20 "..."                        # stop after 20 model requests
+tau -p -o answer.md "..."                              # write the answer to a file instead of printing it
+tau -p -o answer.md --force "..."                      # ...replacing it if it is already there
 tau -p --system-prompt prompt.md "..."             # replace the system prompt
 tau -p --append-system-prompt "Answer in French." "..."
 ```
+
+`-o`, `--output <PATH>` sends the answer where standard output would have gone, which for `--mode json`
+is the whole event stream. Two things it does deliberately: a file that already exists is left
+alone, and the run does not happen then either — replacing something is what `--force` is for, and
+a command that discovered halfway through that it would have overwritten your notes has already
+wasted your turn. A path whose directory is missing is answered before the model is asked.
+The line saying where it wrote goes to standard error, so the file holds the answer and nothing else.
 
 All flags are in the [command line reference](../reference/cli.md).

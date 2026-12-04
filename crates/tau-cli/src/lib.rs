@@ -222,6 +222,11 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
         if !args.prompt.is_empty() {
             return Err("RPC mode takes its prompts as commands on standard input, not as arguments".to_owned());
         }
+        if args.output.is_some() {
+            // RPC mode has no one answer to write: its client takes each of them as they come, on
+            // the standard output this would have taken over.
+            return Err("`--output` writes the answer of one run; RPC mode streams events for its client to read".to_owned());
+        }
         let session = CodingSession::open(options).await.map_err(|error| error.to_string())?;
         let input = tokio::io::BufReader::new(tokio::io::stdin());
         tau_coding::rpc::serve(session, input, tokio::io::stdout()).await.map_err(|error| error.to_string())?;
@@ -230,6 +235,9 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
 
     let interactive_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let headless = args.print || args.mode.is_some() || !interactive_terminal;
+    if args.output.is_some() && !headless {
+        return Err("`--output` writes a print-mode answer to a file. The interface prints nothing to leave: the conversation is on your screen and saved in the session".to_owned());
+    }
     if headless {
         options.config.offline = Some(true);
         let mode = match args.mode {
@@ -246,7 +254,7 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
                 "the interactive interface needs a terminal. Use -p with a prompt to run without one".to_owned()
             });
         }
-        return print::run(options, &prompt, piped.as_deref(), mode).await;
+        return print::run(options, &prompt, piped.as_deref(), mode, args.output.as_deref(), args.force).await;
     }
     let prompt = Some(args.prompt.join(" ")).filter(|prompt| !prompt.trim().is_empty());
     let left = tau_tui::run(options, prompt).await?;

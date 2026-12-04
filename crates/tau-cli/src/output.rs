@@ -13,7 +13,7 @@
 use std::io::Write;
 
 /// The exit status of a program that was writing into a pipe nobody reads any more.
-const CLOSED_PIPE: i32 = 141;
+pub(crate) const CLOSED_PIPE: i32 = 141;
 
 /// Write one line to standard output. When nobody reads it any more, leave.
 pub(crate) fn line(text: std::fmt::Arguments<'_>) {

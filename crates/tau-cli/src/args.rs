@@ -137,6 +137,15 @@ pub struct RunArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_turns: Option<u32>,
 
+    /// Where to write the answer instead of printing it. Print mode only. The file is created;
+    /// one that already exists is left alone, so say `--force` to replace it.
+    #[arg(short = 'o', long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Let `--output` replace a file that is already there.
+    #[arg(long)]
+    pub force: bool,
+
     /// Summarize older conversation once the context is above this many tokens, for this run.
     #[arg(long, value_name = "TOKENS")]
     pub auto_compact_threshold: Option<u64>,

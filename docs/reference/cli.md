@@ -21,6 +21,8 @@ input or output is not a terminal, it runs the prompt and exits
 | `--cwd <DIR>` | The working directory for the session and its tools. Default: the current directory. |
 | `--max-turns <N>` | Stop the agent after this many model requests in one run. At least 1. |
 | `--export <SESSION>` | Export a session and exit, as `tau export` does. A path after it is where to write. |
+| `-o`, `--output <PATH>` | Write the answer to this file instead of to standard output. Print mode only. The file is created; one that already exists is left alone and the run does not happen, so a rerun cannot quietly replace notes — `--force` says it may. A directory that is not there is answered before the model is asked anything. |
+| `--force` | Let `--output` replace a file that already exists. |
 | `--auto-compact-threshold <TOKENS>` | Summarize older conversation once the context is above this many tokens, for this run. See [context](../guides/context.md). |
 
 ### Which session
