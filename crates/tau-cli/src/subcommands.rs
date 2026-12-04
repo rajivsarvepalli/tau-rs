@@ -1,7 +1,7 @@
 //! The commands that do not open a session: listing, exporting, credentials, trust, checks.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -19,10 +19,11 @@ use tau_coding::provider_runtime::{AuthStatus, auth_status};
 use tau_coding::session_manager::{SessionInfo, SessionManager, format_time};
 use tau_coding::session_search::SessionHit;
 use tau_coding::state::State;
-use tau_coding::stats::format_tokens;
+use tau_coding::stats::{format_cost, format_tokens};
 use tau_coding::trust::{TrustDecision, TrustStore, detect_protected_resources};
+use tau_coding::usage::{GroupBy, UsageRow};
 
-use crate::args::Command;
+use crate::args::{Command, UsageGroup};
 use crate::{install, login};
 
 use crate::output::say;
@@ -53,32 +54,117 @@ fn print_json(value: &serde_json::Value) {
     say!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
 }
 
-/// Delete one session's file, having said clearly which one it is.
+/// Delete what was named: one session, or the group older than a number of days.
+///
+/// The two are refused together rather than mixed, because `tau delete 0b6d --older-than 30` reads
+/// like it might mean "and also the old ones", and no deletion should be that easy to ask for by
+/// accident.
 ///
 /// Archiving is the ordinary answer to "this is finished"; deleting is the answer to "this is
 /// gone". So the command shows what is about to be lost, and asks — unless `--yes` was typed, or
 /// there is nobody to ask, in which case it refuses rather than guessing. A script that means it
 /// says `--yes`; a person who does not have a terminal in front of them is not being helped by a
 /// prompt that reads an empty line as consent.
-async fn remove(paths: &TauPaths, wanted: &str, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
+async fn remove(paths: &TauPaths, wanted: Option<&str>, older_than: Option<i64>, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
-    let wanted = wanted.trim();
+    match (wanted.map(str::trim), older_than) {
+        (Some(wanted), None) => remove_named(&manager, &cwd, wanted, yes, also_archived).await,
+        (None, Some(days)) => remove_older_than(&manager, &cwd, days, yes, also_archived).await,
+        (None, None) => Err("Name a session, or say `--older-than <DAYS>` to delete a group of them.".to_owned()),
+        (Some(_), Some(_)) => Err("`--older-than` chooses the sessions itself; name one session or none.".to_owned()),
+    }
+}
+
+/// Delete every session of this directory whose file last changed more than `days` whole days ago.
+///
+/// A group is too much to ask about one at a time, and too much to do on a guess. So the single
+/// `tau delete` asks, and this shows: without `--yes` it prints what would go and stops, which is
+/// the half of a retention rule a person wants to check before they run it in a cron job.
+async fn remove_older_than(manager: &SessionManager, cwd: &Path, days: i64, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
+    if days < 1 {
+        return Err("`--older-than` counts whole days, so it is at least 1.".to_owned());
+    }
+    let mut candidates = manager.list(cwd);
+    if also_archived {
+        candidates.extend(manager.list_archived(cwd));
+    }
+    let old = tau_coding::session_manager::older_than(&candidates, days, tau_ai::now_ms());
+    let when = format!("more than {} day{} ago", days, if days == 1 { "" } else { "s" });
+    if old.is_empty() {
+        say!("No session of {} was last changed {}. Nothing was deleted.", scope(false, also_archived), when);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = old
+        .iter()
+        .map(|session| {
+            vec![
+                session.id.clone(),
+                format_time(session.updated_at),
+                format!("{} msgs", session.message_count),
+                if session.archived { "archived".to_owned() } else { String::new() },
+                session.title().to_owned(),
+            ]
+        })
+        .collect();
+    print_table(&rows);
+    if !yes {
+        say!("\nNothing was deleted. Add --yes to delete these {} session(s).", old.len());
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Each one goes the way a single one goes: its own lock, its own file, its own answer. A
+    // session that cannot be removed is named and the rest of the group still goes, because a
+    // retention rule that stopped at the first oddity would quietly never finish.
+    let (mut deleted, mut freed) = (0usize, 0u64);
+    let (mut refused, mut left_alone) = (Vec::new(), Vec::new());
+    for session in &old {
+        // A session the Python version wrote is not this program's to remove -- that version keeps
+        // its own index of the folder and would go on listing a file that is not there. It is not a
+        // failure of the rule, so it is said and kept out of the exit code: a job that returns 1
+        // every time because one old file belongs to another program teaches whoever ran it to stop
+        // reading its output. Something that could not be removed *is* a failure, and does return 1.
+        if session.python_format {
+            left_alone.push(session.id.clone());
+            continue;
+        }
+        match manager.delete(session) {
+            Ok(bytes) => {
+                deleted += 1;
+                freed += bytes;
+            }
+            Err(error) => refused.push(error),
+        }
+    }
+    say!("Deleted {deleted} session(s) of {} last changed {} and freed {}.", scope(false, also_archived), when, format_size(freed));
+    for id in left_alone {
+        say!("Left alone: {id} was written by the Python version of Tau, which keeps its own index of this folder. Remove it with that version.");
+    }
+    for error in &refused {
+        say!("Not deleted: {error}");
+    }
+    Ok(match refused.is_empty() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
+}
+
+/// One session named by id, id prefix or path.
+async fn remove_named(manager: &SessionManager, cwd: &Path, wanted: &str, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
     // A path first, and before any id rule: a path is a fair way to name a session and an invalid
     // way to spell an id, so checking the id rules over it would refuse the thing the person typed
     // while holding the file in front of them. `tau export` resolves a path the same way.
     if crate::names_a_file(wanted) {
         let path = tau_coding::paths::expand_user(wanted);
         let info = manager.info_of(&path).ok_or_else(|| format!("{} holds no session.", path.display()))?;
-        return remove_one(&manager, &info, yes).await;
+        return remove_one(manager, &info, yes).await;
     }
     tau_coding::session_manager::validate_session_id(wanted)?;
     // The saved sessions, and the archived ones when asked for — `--archived` because an archived
     // session is the usual thing to be finished with, and being told to bring it back first in
     // order to delete it would be a joke.
-    let mut candidates = manager.list(&cwd);
+    let mut candidates = manager.list(cwd);
     if also_archived {
-        candidates.extend(manager.list_archived(&cwd));
+        candidates.extend(manager.list_archived(cwd));
     }
     // The whole id of a session in another project is never taken for the beginning of one here.
     if candidates.iter().all(|session| session.id != wanted)
@@ -92,7 +178,7 @@ async fn remove(paths: &TauPaths, wanted: &str, yes: bool, also_archived: bool) 
         .map_err(|error| error.to_string())?
         .or_else(|| manager.list_all().into_iter().find(|session| session.id == wanted))
         .ok_or_else(|| format!("No session of this directory has an id that is, or begins with, {wanted}."))?;
-    remove_one(&manager, &session, yes).await
+    remove_one(manager, &session, yes).await
 }
 
 /// The shown line, the asking, and the removal of one resolved session.
@@ -160,7 +246,10 @@ fn print_table_with_notes(rows: &[Vec<String>], notes: &[Vec<String>]) {
     }
 }
 
-fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: Option<&str>) -> Result<ExitCode, String> {
+fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: Option<&str>, older_than: Option<i64>) -> Result<ExitCode, String> {
+    if older_than.is_some_and(|days| days < 1) {
+        return Err("`--older-than` counts whole days, so it is at least 1.".to_owned());
+    }
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
     let listed: Vec<SessionInfo> = if all {
@@ -169,6 +258,13 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
         manager.list_archived(&cwd)
     } else {
         manager.list(&cwd)
+    };
+    // Age is asked of the listing before anything reads a file: it is a fact about when the file
+    // last changed, which the listing already has. What is left is what the search and the print
+    // would see, so `--older-than 30 --query words` means "the old sessions that say the words".
+    let listed = match older_than {
+        Some(days) => tau_coding::session_manager::older_than(&listed, days, tau_ai::now_ms()).into_iter().cloned().collect(),
+        None => listed,
     };
     // A query narrows the list to the sessions that say the words, and costs a read of every
     // file in the scope. That is the right trade: the scope is one project's folder, and the
@@ -184,9 +280,19 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
     if hits.is_empty() {
         say!(
             "{}",
-            match query {
-                Some(query) => format!("No session of {} says \"{query}\".", scope(all, archived)),
-                None => format!("No sessions{}.{}", if all { "" } else { " for this directory" }, if all { "" } else { " Use --all to see every project" }),
+            match (query, older_than) {
+                (Some(query), _) => format!("No session of {} says \"{query}\".", scope(all, archived)),
+                // The sessions may well be there and simply younger than the rule. Saying "no
+                // sessions" would be a lie about the directory rather than about the filter.
+                (None, Some(days)) => format!(
+                    "No session of {} was last changed more than {} day{} ago.{}",
+                    scope(all, archived),
+                    days,
+                    if days == 1 { "" } else { "s" },
+                    if all { "" } else { " Use --all to look at every project" }
+                ),
+                (None, None) =>
+                    format!("No sessions{}.{}", if all { "" } else { " for this directory" }, if all { "" } else { " Use --all to see every project" }),
             }
         );
         return Ok(ExitCode::SUCCESS);
@@ -227,6 +333,109 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
         }
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// Add up what the saved sessions spent, and say what the addition had to leave out.
+///
+/// The figures come from the session files and not from a service: what each provider reported
+/// for an answer, priced with the catalog this `tau` has. That is also why a fork is not billed
+/// twice -- `/fork` copies its parent's entries with their ids, and the walk counts each id once.
+fn usage(paths: &TauPaths, all: bool, archived: bool, days: Option<i64>, by: UsageGroup, as_json: bool) -> Result<ExitCode, String> {
+    if days.is_some_and(|days| days < 1) {
+        return Err("`--days` counts whole days of answers, so it is at least 1.".to_owned());
+    }
+    let (_, catalog) = load_catalog(paths)?;
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    let listed: Vec<SessionInfo> = if all {
+        manager.list_all()
+    } else if archived {
+        manager.list_archived(&cwd)
+    } else {
+        manager.list(&cwd)
+    };
+    const DAY_MS: i64 = 86_400_000;
+    let since = days.map(|days| tau_ai::now_ms() - days.saturating_mul(DAY_MS));
+    let group = match by {
+        UsageGroup::Model => GroupBy::Model,
+        UsageGroup::Day => GroupBy::Day,
+        UsageGroup::Project => GroupBy::Project,
+    };
+    // The same pricing a session would have used, so that this table and the figures in `/session`
+    // are two ways of adding the same thing rather than two ways of guessing.
+    let pricing = |provider: &str, model: &str, prompt_tokens: u64| catalog.provider(provider).and_then(|entry| entry.cost_for(model, prompt_tokens));
+    let report = tau_coding::usage::usage_over(&listed, group, since, &pricing);
+    if as_json {
+        print_json(&json!(report));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if report.rows.is_empty() {
+        let when = match days {
+            Some(days) => format!(" in the last {days} day{}", if days == 1 { "" } else { "s" }),
+            None => String::new(),
+        };
+        say!("No answers recorded in {}{when}.", scope(all, archived));
+        if !all {
+            say!("Use --all to add up every project.");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let heading = match by {
+        UsageGroup::Model => "Model",
+        UsageGroup::Day => "Day",
+        UsageGroup::Project => "Project",
+    };
+    let mut rows: Vec<Vec<String>> =
+        vec![vec![heading.to_owned(), "Answers".to_owned(), "In".to_owned(), "Out".to_owned(), "Cached".to_owned(), "Est. cost".to_owned()]];
+    rows.extend(report.rows.iter().map(usage_cells));
+    rows.push(usage_cells(&report.total));
+    print_table(&rows);
+    // Each of these is a way the total is smaller than it looks, so each is said.
+    let mut notes = Vec::new();
+    if report.shared_responses > 0 {
+        notes.push(format!(
+            "{} answers are carried by more than one file -- a fork and what it was forked from -- and are counted once.",
+            report.shared_responses
+        ));
+    }
+    if report.files_unread > 0 {
+        notes.push(format!("{} session file(s) were listed but could not be read, so nothing in them is in these figures.", report.files_unread));
+    }
+    if report.lines_skipped > 0 {
+        notes.push(format!("{} line(s) in those files are not entries this Tau can read.", report.lines_skipped));
+    }
+    if report.total.unpriced {
+        notes.push(
+            "Some answers have no price in the catalog: their rows show `unknown` and the total shows no figure rather than one that leaves them out."
+                .to_owned(),
+        );
+    }
+    for note in notes {
+        say!("\n{note}");
+    }
+    say!(
+        "\n{} session(s) of {} were read{}. Figures are what each provider reported; /session shows the same for one session.",
+        report.sessions_read,
+        scope(all, archived),
+        match days {
+            Some(days) => format!(", keeping the last {} day{}", days, if days == 1 { "" } else { "s" }),
+            None => String::new(),
+        }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One row as a person reads it. The last row of the table is the total, which is why `total` is
+/// not treated specially here: it is the same addition with more in it.
+fn usage_cells(row: &UsageRow) -> Vec<String> {
+    let cached =
+        if row.input_tokens > 0 && row.cached_input_tokens > 0 { format!("{}%", (100 * row.cached_input_tokens) / row.input_tokens) } else { "-".to_owned() };
+    let cost = match row.estimated_cost {
+        Some(cost) => format_cost(cost),
+        None if row.unpriced => "unknown".to_owned(),
+        None => "-".to_owned(),
+    };
+    vec![row.key.clone(), format!("{}", row.responses), format_tokens(row.input_tokens), format_tokens(row.output_tokens), cached, cost]
 }
 
 /// How a listing was scoped, for the sentence that says it found nothing.
@@ -539,6 +748,21 @@ fn trust(paths: &TauPaths, decision: Option<String>, cwd: Option<PathBuf>) -> Re
 /// settings are in `config.toml`.
 const PYTHON_SETTINGS: [&str; 4] = ["providers.json", "catalog.toml", "settings.json", "tui.json"];
 
+/// A folder that is there and cannot be listed, in the words `tau doctor` prints. A folder that is
+/// not there at all is not a problem: that is what a home looks like before the first session.
+fn unreadable_folder(path: &Path) -> Option<String> {
+    if !path.exists() {
+        return None;
+    }
+    if !path.is_dir() {
+        return Some(format!("{} exists and is not a folder", path.display()));
+    }
+    match std::fs::read_dir(path) {
+        Ok(_) => None,
+        Err(error) => Some(format!("{} cannot be read: {error}", path.display())),
+    }
+}
+
 fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     let mut problems = 0;
     say!("tau {}", env!("CARGO_PKG_VERSION"));
@@ -604,7 +828,40 @@ fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCod
 
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
-    say!("Sessions: {} in this directory, {} in all ({})", manager.list(&cwd).len(), manager.list_all().len(), paths.sessions_dir().display());
+    // The listing answers "none" for a folder it cannot open, and a doctor that repeats that number
+    // has just told a person they have no sessions because a directory was unreadable.
+    match unreadable_folder(&paths.sessions_dir()) {
+        None => {
+            let here = manager.list(&cwd);
+            let everywhere = manager.list_all();
+            say!("Sessions: {} in this directory, {} in all ({})", here.len(), everywhere.len(), paths.sessions_dir().display());
+            // The listing counts files; this reads them. A session that cannot be opened is otherwise
+            // only found at the moment someone tries to resume it, which is the worst time to learn
+            // it. Archived sessions are read too: "your old conversations are damaged" is worth
+            // knowing before the run that tries to bring one back.
+            let health = tau_coding::session_manager::check_sessions(&manager.session_files());
+            if health.has_problems() {
+                problems += 1;
+                let which = match (health.unread, health.empty) {
+                    (unread, 0) => format!("{unread} of them cannot be opened at all"),
+                    (0, empty) => format!("{empty} of them hold no entries"),
+                    (unread, empty) => format!("{unread} of them cannot be opened and {empty} hold no entries"),
+                };
+                say!("  Sessions to look at: {which}: {}. `tau sessions --all --json` shows each file's path.", health.named.join(", "));
+            }
+            if health.files_with_skipped > 0 {
+                say!(
+                    "  {} line(s) across {} file(s) are not entries this Tau reads, and were skipped. One of them may be an interrupted write; a session of the Python version has lines like this by design.",
+                    health.lines_skipped,
+                    health.files_with_skipped
+                );
+            }
+        }
+        Some(why) => {
+            problems += 1;
+            say!("Sessions: {why}, so none are counted. Nothing is deleted or written there until it can be read.");
+        }
+    }
     let resources = detect_protected_resources(paths, &cwd);
     match TrustStore::new(paths.trust_file()).nearest(&resources.cwd) {
         Ok(Some((_, TrustDecision::Trusted))) => say!("This project: trusted ({})", resources.describe()),
@@ -618,6 +875,25 @@ fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCod
     }
     let names: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
     say!("Extensions in this build: {}", if names.is_empty() { "none".to_owned() } else { names.join(", ") });
+
+    // A file that is there and cannot be read is refused by the writers rather than replaced. That
+    // is right once, and wrong to leave unsaid: as things stand a person finds out when an install
+    // or a login stops, weeks after the file went.
+    let mut unusable = Vec::new();
+    // Each reason already names its own file, because the reader is the one that found it.
+    if let Some(why) = crate::install::registry_problem(paths) {
+        unusable.push(why);
+    }
+    if let Some(why) = tau_coding::managed_providers::ManagedProviders::problem(paths) {
+        unusable.push(why);
+    }
+    for line in &unusable {
+        say!("There and unusable: {line}");
+    }
+    if !unusable.is_empty() {
+        say!("  Tau will not write over these files. Mend them, or move them aside and let Tau write new ones.");
+        problems += unusable.len();
+    }
     say!("{}", if problems == 0 { "Everything looks fine.".to_owned() } else { format!("{problems} thing(s) need attention.") });
     Ok(if problems == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
@@ -715,10 +991,11 @@ async fn local(paths: &TauPaths, action: Option<String>, target: Vec<String>, ye
 
 pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     match command {
-        Command::Sessions { all, archived, json, query } => sessions(paths, all, archived, json, query.as_deref()),
+        Command::Sessions { all, archived, json, query, older_than } => sessions(paths, all, archived, json, query.as_deref(), older_than),
+        Command::Usage { all, archived, days, by, json } => usage(paths, all, archived, days, by, json),
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
-        Command::Delete { session, yes, archived } => remove(paths, &session, yes, archived).await,
+        Command::Delete { session, older_than, yes, archived } => remove(paths, session.as_deref(), older_than, yes, archived).await,
         Command::Rename { session, name } => rename(paths, &session, &name).await,
         Command::Export { session, destination, format, output, include_jsonl } => export(paths, &session, format, output.or(destination), include_jsonl).await,
         Command::Models { provider, all, probe, json } => models(paths, provider, all, json, probe).await,

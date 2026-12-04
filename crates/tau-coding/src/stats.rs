@@ -146,6 +146,60 @@ pub fn calculate_session_stats(path: &[SessionEntry], pricing: &dyn Fn(&str, &st
     stats
 }
 
+/// One response a session paid for, as its file recorded it.
+///
+/// The provider and model travel with the tokens rather than sitting on the session because a
+/// session answers its own question about them: `/model` in the middle of a conversation changes
+/// what is answering, and a compaction may name a model of its own. A total over a whole project
+/// therefore has nothing else to group by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageRecord {
+    /// The entry the usage was written in.
+    ///
+    /// This is the field that lets a total across several files count one response once. `/fork`
+    /// copies its parent's entries with their ids, so the same response sits in two files; adding
+    /// the files together without this would bill the shared history twice.
+    pub entry_id: String,
+    /// Unix milliseconds, from the entry that carries the usage.
+    pub timestamp: i64,
+    pub provider: String,
+    pub model: String,
+    pub usage: Usage,
+}
+
+/// Every response a branch paid for, in the order its file recorded them.
+///
+/// This walks the same entries [`calculate_session_stats`] adds up, and the two agree by test: a
+/// change to what counts as a billed response has to show in both. The difference is shape --
+/// the one returns a sum for a branch, this returns the parts, so a caller can add them up by
+/// model, by day, or by project instead of by conversation.
+pub fn usage_records(path: &[SessionEntry]) -> Vec<UsageRecord> {
+    let mut records = Vec::new();
+    let (mut provider, mut model) = ("unknown".to_owned(), "unknown".to_owned());
+    for entry in path {
+        let (usage, used_provider, used_model) = match &entry.kind {
+            EntryKind::Message { message } => match message.as_ref() {
+                AgentMessage::Assistant(assistant) => {
+                    provider.clone_from(&assistant.provider);
+                    model.clone_from(&assistant.model);
+                    (assistant.usage, provider.clone(), model.clone())
+                }
+                _ => continue,
+            },
+            EntryKind::Compaction { usage: Some(usage), provider: used, model: used_model, .. }
+            | EntryKind::BranchSummary { usage: Some(usage), provider: used, model: used_model, .. } => {
+                // A summary request is billed like any other, and may name the model that ran it.
+                provider = used.clone().unwrap_or_else(|| provider.clone());
+                model = used_model.clone().unwrap_or_else(|| model.clone());
+                (*usage, provider.clone(), model.clone())
+            }
+            _ => continue,
+        };
+        records.push(UsageRecord { entry_id: entry.id.clone(), timestamp: entry.timestamp, provider: used_provider, model: used_model, usage });
+    }
+    records
+}
+
 /// `1234567` as `1.2M`, `45300` as `45.3k`.
 pub fn format_tokens(value: u64) -> String {
     match value {
