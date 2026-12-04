@@ -2442,3 +2442,48 @@ has "No checkpoints yet" — and all four are disconnected from the fix:
 `only_the_newest_fifty_are_held_and_their_snapshots_with_them` passes under every one of them, which
 is the point: pruning a healthy index is the feature, and this change must only stop it from
 guessing.
+
+### 61. Deleting a folder because the listing could not see the session
+
+Phase 60 was one file deep; this is the same mistake one level up, in the same extension's most
+destructive command. `/checkpoints prune` removes the folders of sessions that no longer exist, and
+"no longer exists" was decided by one membership test:
+
+```rust
+let known: HashSet<String> = manager.list_all().chain(manager.list_all_archived()).map(|s| s.id).collect();
+candidates.iter().filter(|c| !known.contains(&c.id) && c.age_days >= grace_days)
+```
+
+`known` is a *listing*, and the listing skips what it cannot read: `list_directory` does `let Ok(text) =
+read_to_string(&path) else { continue }`, and a file whose first lines do not scan is dropped the same
+way. So a session with a damaged or briefly unreadable file is, to this code, a deleted session — and
+its copies go after the grace period, with the report saying "freed 12.3 MB".
+
+The larger version is worse. If `sessions/` itself cannot be read, `project_dirs()` answers empty,
+`known` is empty, and **every** folder older than the grace period is prunable. Nothing in the
+command noticed that the reason to keep a folder was a set built from a directory it had just failed
+to open.
+
+Two checks, both of which ask the files rather than the listing:
+
+```rust
+let sessions = paths.sessions_dir();
+if !sessions.is_dir() {
+    return Err(format!("{} is not a folder that can be read, so nothing was pruned.", sessions.display()));
+}
+…
+let (doomed, hidden) = doomed.into_iter().partition(|candidate| !manager.exists(&candidate.id));
+```
+
+`SessionManager::exists` already looked at the files on disk — `<project>/<id>.jsonl` and the
+`archive/` beside it — rather than at parsed listings, which is exactly the second opinion this
+needed; the command simply had not asked it. A folder kept by the second check is counted in the
+report ("N folder(s) belong to a session the listing did not show; the file is there, so it was
+kept"), because a folder kept for the right reason and one kept by luck look identical otherwise.
+
+Two tests, each disconnected: a session file of `[0xff, 0xfe, 0xff]` — invalid UTF-8, so the listing
+skips it while the file is plainly there — keeps its folder only while the `exists` partition is in
+place; and a regular file where `sessions/` should be makes `prune` return an error and leaves the
+folder alone, which fails without the guard. `prune_removes_a_folder_whose_session_was_deleted`
+passes under both mutations on purpose: a session with no file anywhere is still genuinely gone, and
+the command's reason to exist survives this.
