@@ -21,7 +21,9 @@ fn needs_interface(action: &FrontendAction) -> String {
         FrontendAction::Local(_) => "Local model management is done with `tau local`",
         FrontendAction::Open(_) => "This command opens a list to choose from",
         FrontendAction::Login { .. } => "Logging in is done with `tau login`",
-        FrontendAction::SetTheme(_) | FrontendAction::ToggleSidebar | FrontendAction::ShowHotkeys => "This command changes the interactive interface",
+        FrontendAction::SetTheme(_) | FrontendAction::ToggleSidebar | FrontendAction::ShowHotkeys | FrontendAction::Find(_) => {
+            "This command changes or searches the interactive interface"
+        }
         // Nothing here can hold a half-written message, but the text is the useful part of the
         // command, so it is printed like `/copy` prints its text: print mode gives it to you and
         // your editor takes it from there.

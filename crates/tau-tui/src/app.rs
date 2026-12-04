@@ -58,6 +58,9 @@ const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 const QUESTION_GUARD: Duration = Duration::from_millis(600);
 /// How long leaving waits for the session to close.
 pub(crate) const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+/// How many `/find` matches are offered. Past this the list is a wall, and the answer is to type
+/// another word: the filter narrows what was already found rather than searching again.
+const MAX_FOUND: usize = 300;
 /// How many failures inside Tau are shown. An extension that fails on every event would
 /// otherwise bury the conversation.
 const FAILURES_SHOWN: usize = 3;
@@ -94,6 +97,8 @@ pub enum Purpose {
         model: String,
     },
     Resources(PickerKind),
+    /// A `/find` match: choosing it scrolls the transcript to the item that says it.
+    Find,
     Themes,
     Login,
     LoginMethod(String),
@@ -1024,6 +1029,7 @@ impl App {
                     let keys = self.keymap.describe();
                     self.note(NoticeLevel::Info, keys);
                 }
+                FrontendAction::Find(words) => self.open_find(&words),
                 FrontendAction::Resync(note) => {
                     // The conversation is on another branch now; rebuild from the session, keeping
                     // the fold state, and leave the notices alone -- they are the interface's own.
@@ -1085,6 +1091,49 @@ impl App {
 
     fn credentials(&self) -> CredentialStore {
         CredentialStore::new(self.options.paths.credentials_file())
+    }
+
+    /// `/find`: everything in this conversation that says the words, with a way to go to one.
+    ///
+    /// The list is built from the transcript's items rather than the lines on screen, so a match
+    /// inside a collapsed tool output or a piece of thinking is found, and named as what it was.
+    /// Choosing a row moves the view and nothing else: the conversation is not re-folded, re-sorted
+    /// or marked up, because what scrolled past is the record of what happened.
+    fn open_find(&mut self, words: &str) {
+        let query: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        // A search that finds nothing follows the conversation again, because the person is done
+        // looking at the top of the transcript and wants the end of it back.
+        self.scroll = 0;
+        if query.is_empty() {
+            return self.note(NoticeLevel::Info, "Ask for something to look for: `/find rate limiter`. Words are matched one at a time, and a row is a match when every one of them is in the same thing said.");
+        }
+        let found = self.transcript.says(&query, MAX_FOUND);
+        if found.is_empty() {
+            return self.note(NoticeLevel::Info, format!("Nothing in this conversation says \"{}\".", words.trim()));
+        }
+        let items: Vec<PickerItem> = found.iter().map(|hit| item(&hit.excerpt, &hit.kind, hit.item.to_string())).collect();
+        let mut picker =
+            Picker::new(format!("Find: {}", words.trim()), items).with_hint("Type to narrow · Enter puts it at the top of the transcript · Esc comes back");
+        // The words already typed are the filter, so narrowing starts from here rather than being
+        // asked for twice.
+        for ch in words.trim().chars() {
+            picker.type_char(ch);
+        }
+        self.show(Modal::Picker { picker, purpose: Purpose::Find });
+    }
+
+    /// Scroll so the item chosen from a `/find` list sits at the top of the view.
+    ///
+    /// This repeats the frame's own arithmetic (`start = max_scroll - scroll`, view.rs), because the
+    /// answer to "where is that line" is only meaningful in the frame that is drawn now: resizing the
+    /// window re-wraps everything, and the list a person is choosing from was built before that
+    /// happened. The item index is what travels between the two, so the line is looked up here.
+    fn goto_found(&mut self, value: &str) {
+        let Ok(index) = value.parse::<usize>() else { return };
+        let start = self.transcript.offset_of(index);
+        let max_scroll = self.last_total.saturating_sub(self.viewport.max(1));
+        self.scroll = max_scroll.saturating_sub(start);
+        self.dirty = true;
     }
 
     pub(crate) fn open_picker(&mut self, kind: PickerKind) {
@@ -1831,6 +1880,7 @@ impl App {
                 let _ = reply.send(choice);
             }
             (Purpose::Themes, _) => self.set_theme(&chosen.value),
+            (Purpose::Find, _) => self.goto_found(&chosen.value),
             (Purpose::Login, _) => self.begin_login(&chosen.value, None),
             (Purpose::LoginMethod(provider), _) => self.begin_login(&provider, Some(&chosen.value)),
             (Purpose::Local { endpoint, snapshot }, _) => self.choose_local(endpoint, snapshot, &chosen.value),

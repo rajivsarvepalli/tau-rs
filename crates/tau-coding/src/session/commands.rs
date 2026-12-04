@@ -352,6 +352,9 @@ impl CodingSession {
             "theme" => CommandOutcome::Frontend(FrontendAction::SetTheme(args.to_owned())),
             "sidebar" => CommandOutcome::Frontend(FrontendAction::ToggleSidebar),
             "hotkeys" => CommandOutcome::Frontend(FrontendAction::ShowHotkeys),
+            // Only the frontend has the transcript, so it is asked: it knows what was drawn, how wide
+            // the frame was, and where a thing scrolled to.
+            "find" => CommandOutcome::Frontend(FrontendAction::Find(args.trim().to_owned())),
             "copy" => {
                 let last = self
                     .messages()
