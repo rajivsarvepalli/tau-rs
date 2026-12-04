@@ -41,6 +41,51 @@ pub struct Memory {
     pub notes: Vec<String>,
 }
 
+/// What reading the notes file found, in the three ways that differ.
+enum Reading {
+    /// No file yet, which is an empty memory and safe to write over.
+    Absent,
+    /// Notes, as read.
+    Notes(Vec<String>),
+    /// A file is there and Tau cannot make sense of it: too big, not text, not readable. Writing
+    /// then would replace someone's notes with this session's, so it is refused.
+    Unreadable(String),
+}
+
+/// What `forget` made of the words it was given. Decided inside the change, under the file's
+/// lock, so the answer cannot be about a different file from the removal.
+#[derive(Default)]
+enum Forget {
+    /// Nothing matched.
+    #[default]
+    Nothing,
+    /// The note that went, written as it was written.
+    Removed(String),
+    /// More than one note could be the one meant. Nothing went, and the candidates are what to say.
+    Unclear(Vec<String>),
+}
+
+impl Forget {
+    /// Exact text first, then the start of a note when only one note starts that way. A note that
+    /// merely *contains* the words is never removed on its own: quoting part of a sentence is how
+    /// someone asks for one note and how they would lose another.
+    fn apply(&mut self, notes: &mut Vec<String>, wanted: &str) {
+        if let Some(position) = notes.iter().position(|note| note == wanted) {
+            *self = Forget::Removed(notes.remove(position));
+            return;
+        }
+        let starts: Vec<usize> = notes.iter().enumerate().filter(|(_, note)| note.starts_with(wanted)).map(|(position, _)| position).collect();
+        *self = match starts.as_slice() {
+            [] => {
+                let containing: Vec<String> = notes.iter().filter(|note| note.contains(wanted)).take(4).cloned().collect();
+                if containing.is_empty() { Self::Nothing } else { Self::Unclear(containing) }
+            }
+            [only] => Self::Removed(notes.remove(*only)),
+            several => Self::Unclear(several.iter().take(4).map(|position| notes[*position].clone()).collect()),
+        };
+    }
+}
+
 /// What one change left behind: the notes that remain, and any the cap gave up. Kept apart from
 /// the notes themselves so a caller cannot report a save it actually evicted.
 #[derive(Debug, Default)]
@@ -107,12 +152,36 @@ impl Memory {
     }
 
     fn load_at(path: &Path) -> Vec<String> {
-        match std::fs::metadata(path) {
-            Ok(meta) if meta.len() > MAX_FILE_BYTES => return Vec::new(),
-            Err(_) => return Vec::new(),
-            Ok(_) => {}
+        match Self::read_at(path) {
+            Reading::Notes(notes) => notes,
+            // Reading is never fatal: opening a session must not fail because of this file.
+            Reading::Absent | Reading::Unreadable(_) => Vec::new(),
         }
-        std::fs::read_to_string(path).map(|text| parse(&text)).unwrap_or_default()
+    }
+
+    /// Read the file and say *how* it went. `load_at` folds that into notes, which is right for a
+    /// prompt and wrong for a write: a file Tau could not understand is not an empty one, and
+    /// replacing it with the few notes of this session is how 262 KB of remembered notes came to
+    /// leave the disk as eleven bytes. `state.rs` and `credentials.rs` keep the same distinction
+    /// for their own files.
+    fn read_at(path: &Path) -> Reading {
+        let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        if size > MAX_FILE_BYTES {
+            return Reading::Unreadable(format!(
+                "{} is {size} bytes, past the {} Tau reads from it. Nothing was saved, so the file is as it was: open it and cut it down, or move it aside.",
+                path.display(),
+                MAX_FILE_BYTES
+            ));
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Reading::Absent,
+            Err(error) => return Reading::Unreadable(format!("could not read {}: {error}. Nothing was saved.", path.display())),
+        };
+        match String::from_utf8(bytes) {
+            Ok(text) => Reading::Notes(parse(&text)),
+            Err(_) => Reading::Unreadable(format!("{} is not text. Nothing was saved: open it in an editor and fix it, or move it aside.", path.display())),
+        }
     }
 
     /// Apply one change under the file's lock and write it back atomically, returning the notes
@@ -121,7 +190,11 @@ impl Memory {
     fn update(paths: &TauPaths, change: impl FnOnce(&mut Vec<String>)) -> Result<Saved, String> {
         let path = memory_path(paths);
         let _lock = FileLock::acquire(&path).map_err(|error| format!("could not lock the memory file: {error}"))?;
-        let mut notes = Self::load_at(&path);
+        let mut notes = match Self::read_at(&path) {
+            Reading::Notes(notes) => notes,
+            Reading::Absent => Vec::new(),
+            Reading::Unreadable(why) => return Err(why),
+        };
         change(&mut notes);
         // Past the cap the oldest notes go, and the caller is told which. Dropping the newcomer
         // instead — which is what `truncate` did — is how `remember` came to answer "Remembered:"
@@ -246,8 +319,8 @@ impl Extension for MemoryExtension {
         api.register_tool(
             AgentTool::new(
                 "forget",
-                "Remove a remembered line by its text, or list them when the text matches none.",
-                json!({"type": "object", "properties": {"note": {"type": "string", "description": "The exact remembered line to remove."}}, "required": ["note"]}),
+                "Remove a remembered line by its exact text, or by its start when only one line begins that way. Names the candidates and removes nothing when it cannot tell.",
+                json!({"type": "object", "properties": {"note": {"type": "string", "description": "The remembered line, or enough of its start to name one line."}}, "required": ["note"]}),
                 move |arguments: JsonObject, _context: ToolContext| {
                     let paths = forget_paths.clone();
                     async move {
@@ -255,22 +328,24 @@ impl Extension for MemoryExtension {
                         if wanted.is_empty() {
                             return Err(ToolError::new("Name the note to forget."));
                         }
-                        let mut removed = false;
-                        let saved = Memory::update(&paths, |notes| {
-                            let before = notes.len();
-                            notes.retain(|note| note != &wanted);
-                            removed = notes.len() != before;
-                        })
-                        .map_err(ToolError::new)?;
-                        let message = match removed {
-                            true => format!("Forgot: {wanted}"),
-                            false => "No remembered line matched. Use list_memories to see them.".to_owned(),
+                        let mut outcome = Forget::default();
+                        let saved = Memory::update(&paths, |notes| outcome.apply(notes, &wanted)).map_err(ToolError::new)?;
+                        let message = match outcome {
+                            Forget::Removed(note) => format!("Forgot: {note}"),
+                            Forget::Unclear(candidates) => {
+                                let named = candidates.iter().map(|note| format!("`{note}`")).collect::<Vec<_>>().join(", ");
+                                format!(
+                                    "That could be {} of the remembered notes, so nothing was removed: {named}. Name more of the one you mean.",
+                                    candidates.len()
+                                )
+                            }
+                            Forget::Nothing => "No remembered line matched. Use list_memories to see them.".to_owned(),
                         };
                         Ok(Memory::memory_result(&saved.notes, message))
                     }
                 },
             )
-            .with_prompt_snippet("Remove a remembered line."),
+            .with_prompt_snippet("Remove a remembered line, by its exact text or a start that names one."),
         );
 
         api.register_tool(
@@ -281,11 +356,19 @@ impl Extension for MemoryExtension {
                 move |_arguments: JsonObject, _context: ToolContext| {
                     let paths = paths.clone();
                     async move {
-                        let notes = tokio::task::spawn_blocking(move || Memory::load(&paths).notes).await.map_err(|error| ToolError::new(error.to_string()))?;
-                        Ok(Memory::memory_result(
-                            &notes,
-                            if notes.is_empty() { "Nothing remembered yet.".to_owned() } else { format!("{} remembered lines.", notes.len()) },
-                        ))
+                        let found = tokio::task::spawn_blocking(move || Memory::read_at(&memory_path(&paths)))
+                            .await
+                            .map_err(|error| ToolError::new(error.to_string()))?;
+                        let (notes, message) = match found {
+                            Reading::Notes(notes) => {
+                                let message =
+                                    if notes.is_empty() { "Nothing remembered yet.".to_owned() } else { format!("{} remembered lines.", notes.len()) };
+                                (notes, message)
+                            }
+                            Reading::Absent => (Vec::new(), "Nothing remembered yet.".to_owned()),
+                            Reading::Unreadable(why) => (Vec::new(), why),
+                        };
+                        Ok(Memory::memory_result(&notes, message))
                     }
                 },
             )
@@ -357,6 +440,76 @@ mod tests {
         assert!(body.contains("- uses cargo nextest") && body.contains("- prefers terse answers"), "{body}");
     }
 
+    /// A file Tau will not read: past the size it tolerates, with a note that must survive.
+    fn unreadable_memory(path: &Path, content: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut text = String::from(content);
+        text.push_str(&"p".repeat(MAX_FILE_BYTES as usize));
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_file_too_big_to_read_is_left_alone_rather_than_replaced() -> Result<(), Box<dyn std::error::Error>> {
+        // The bug: the reader refused a file over MAX_FILE_BYTES and answered "no notes", and the
+        // writer went and saved that answer to disk — 262 KB of remembered notes became the one
+        // line this session happened to add.
+        let turns = vec![FakeTurn::tool_call("remember", json!({"note": "the replacement"})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        let path = scripted.session.paths().home.join(MEMORY_FILE);
+        unreadable_memory(&path, "- the fact that matters\n");
+        let before = std::fs::read(&path).unwrap();
+
+        scripted.ask("remember one more").await?;
+        let result = &scripted.tool_results()[0];
+        assert!(result.1, "saving into a file Tau cannot read is a failed call, not a success");
+        assert!(result.0.contains("past the"), "{}", result.0);
+        assert!(result.0.contains("Nothing was saved"), "{}", result.0);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the file is byte for byte what it was");
+        assert!(Memory::load(scripted.session.paths()).notes.is_empty(), "and it is still not read into the prompt");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_text_is_left_alone_too() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("remember", json!({"note": "the replacement"})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        let path = scripted.session.paths().home.join(MEMORY_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [0xff_u8, 0xfe, 0x00, 0x01]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        scripted.ask("remember one more").await?;
+        assert!(scripted.tool_results()[0].0.contains("is not text"), "{}", scripted.tool_results()[0].0);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "the bytes a person had there are still there");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forgetting_into_an_unreadable_file_refuses_as_well() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("forget", json!({"note": "anything"})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        let path = scripted.session.paths().home.join(MEMORY_FILE);
+        unreadable_memory(&path, "- the fact that matters\n");
+        let before = std::fs::read(&path).unwrap();
+        scripted.ask("forget something").await?;
+        assert!(scripted.tool_results()[0].1, "a failed call says why rather than claiming it worked");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listing_says_what_is_wrong_rather_than_that_nothing_is_remembered() -> Result<(), Box<dyn std::error::Error>> {
+        // "Nothing remembered yet." over a file full of notes is the worst thing this tool can say:
+        // it reads as if the notes were never worth keeping.
+        let turns = vec![FakeTurn::tool_call("list_memories", json!({})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        unreadable_memory(&scripted.session.paths().home.join(MEMORY_FILE), "- the fact that matters\n");
+        scripted.ask("what do you remember").await?;
+        let result = &scripted.tool_results()[0];
+        assert!(result.0.contains("past the"), "{}", result.0);
+        assert!(!result.0.contains("Nothing remembered yet"), "{}", result.0);
+        Ok(())
+    }
+
     #[test]
     fn a_damaged_file_is_empty_memory_not_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -401,6 +554,72 @@ mod tests {
         scripted.ask("remember nothing").await?;
         assert!(scripted.tool_results()[0].1, "a blank note is an error");
         Ok(())
+    }
+
+    /// The file as a person's would be: these notes, in this order.
+    fn seed(paths: &TauPaths, notes: &[&str]) {
+        std::fs::create_dir_all(&paths.home).unwrap();
+        let text = notes.iter().map(|note| format!("{note}\n")).collect::<String>();
+        std::fs::write(memory_path(paths), text).unwrap();
+    }
+
+    /// Ask for one note to be forgotten and report what the file says afterwards, what the tool
+    /// said, and whether it said it as a failure.
+    async fn forgetting(seeds: &[&str], wanted: &str) -> (Vec<String>, String, bool) {
+        let turns = vec![FakeTurn::tool_call("forget", json!({"note": wanted})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await.expect("session");
+        seed(scripted.session.paths(), seeds);
+        scripted.ask("forget one of these").await.expect("ask");
+        let (message, failed) = scripted.tool_results().into_iter().next().expect("one result");
+        (Memory::load(scripted.session.paths()).notes, message, failed)
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_exact_text_removes_that_one_note() {
+        let (notes, message, failed) = forgetting(&["keep answers short", "use nextest"], "use nextest").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["keep answers short"]);
+        assert!(message.contains("Forgot: use nextest"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn the_start_of_one_note_is_enough_when_no_other_note_starts_that_way() {
+        // The reason this exists: a note is up to 400 characters, and a caller who means one wants
+        // to say which by pointing at the front of it, not by reproducing all of it.
+        let seeds = ["tau-rs: always gate merges on cargo test --workspace, whole and parallel", "tau-coding: the harness is the reusable part"];
+        let (notes, message, failed) = forgetting(&seeds, "tau-rs: always gate").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, [seeds[1]], "the one note that began that way went");
+        assert!(message.contains(&format!("Forgot: {}", seeds[0])), "the message names the whole note, not the fragment: {message}");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fits_two_notes_removes_neither_and_says_which_it_could_be() {
+        let (notes, message, failed) = forgetting(&["alpha one", "alpha two", "beta"], "alpha").await;
+        assert!(!failed, "an unclear name is an answer, not a failure: {message}");
+        assert_eq!(notes, ["alpha one", "alpha two", "beta"], "nothing was removed");
+        assert!(message.contains("could be 2 of the remembered notes"), "{message}");
+        assert!(message.contains("`alpha one`") && message.contains("`alpha two`"), "{message}");
+        assert!(message.contains("Name more"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_note_that_merely_contains_the_words_is_shown_and_kept() {
+        // Quoting the middle of a note is how you ask for it and how you would lose it, so the
+        // containing note is offered as a candidate rather than taken as a match.
+        let (notes, message, failed) = forgetting(&["the note about nextest is here"], "nextest").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["the note about nextest is here"]);
+        assert!(message.contains("could be 1 of the remembered notes"), "{message}");
+        assert!(message.contains("`the note about nextest is here`"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn words_that_match_nothing_say_so_without_inventing_a_candidate() {
+        let (notes, message, failed) = forgetting(&["keep answers short"], "postgres").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["keep answers short"]);
+        assert!(message.starts_with("No remembered line matched"), "{message}");
     }
 
     /// A file already at its cap, so the next note has to make room somewhere.

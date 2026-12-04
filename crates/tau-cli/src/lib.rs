@@ -121,12 +121,36 @@ pub(crate) fn names_a_file(value: &str) -> bool {
 }
 
 /// The value of an option that takes text or the path of a file holding the text.
-fn text_or_file(value: &str) -> Result<String, String> {
+///
+/// Reading a file is opportunistic, so a typo is not an error: the value becomes prompt text. That
+/// is the option's meaning, and it is also almost always a mistake, so the swap is said out loud
+/// rather than left as a session running on a one-line prompt that reads like a path.
+fn text_or_file(value: &str, flag: &str) -> Result<String, String> {
     let path = Path::new(value);
-    if value.len() < 4096 && !value.contains('\n') && path.is_file() {
-        return std::fs::read_to_string(path).map_err(|error| format!("could not read {value}: {error}"));
+    if value.len() < 4096 && !value.contains('\n') {
+        if path.is_file() {
+            return std::fs::read_to_string(path).map_err(|error| format!("could not read {value}: {error}"));
+        }
+        if reads_as_a_path(value) {
+            eprintln!("tau: {flag} {value} is not a file, so it is used as the prompt text itself.");
+        }
     }
     Ok(value.to_owned())
+}
+
+/// Whether a value reads as a file someone meant rather than text they typed: a path that starts
+/// where paths start, or a bare name with an extension prompts are kept in. Plain text that happens
+/// to mention a path ("read docs/guides/tui.md first") is not this, and neither is anything with two
+/// words in it: a warning nobody asked for is noise that trains people to ignore warnings.
+fn reads_as_a_path(value: &str) -> bool {
+    const EXTENSIONS: [&str; 6] = [".md", ".markdown", ".txt", ".text", ".prompt", ".toml"];
+    let lowered = value.to_ascii_lowercase();
+    if value.split_whitespace().count() > 1 {
+        return false;
+    }
+    let rooted = value.starts_with('/') || value.starts_with("./") || value.starts_with("../") || value.starts_with("~/");
+    let drive = value.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && value.get(1..3).is_some_and(|rest| rest.starts_with(':'));
+    rooted || drive || EXTENSIONS.iter().any(|extension| lowered.ends_with(extension))
 }
 
 fn session_target(args: &RunArgs) -> Result<SessionTarget, String> {
@@ -156,8 +180,8 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
     if let Some(level) = &args.thinking {
         options.thinking = Some(level.parse::<ThinkingLevel>().map_err(|error| error.to_string())?);
     }
-    options.system_prompt = args.system_prompt.as_deref().map(text_or_file).transpose()?;
-    let appended: Vec<String> = args.append_system_prompt.iter().map(|value| text_or_file(value)).collect::<Result<_, _>>()?;
+    options.system_prompt = args.system_prompt.as_deref().map(|value| text_or_file(value, "--system-prompt")).transpose()?;
+    let appended: Vec<String> = args.append_system_prompt.iter().map(|value| text_or_file(value, "--append-system-prompt")).collect::<Result<_, _>>()?;
     options.append_system_prompt = Some(appended.join("\n\n")).filter(|text| !text.trim().is_empty());
     options.allowed_tools = match (&args.tools, args.no_tools) {
         (_, true) => Some(Vec::new()),
@@ -259,4 +283,21 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
     }
     // Asked to end by a signal: the status a shell gives a program that a signal ended.
     Ok(left.signal.map_or(ExitCode::SUCCESS, |signal| ExitCode::from(u8::try_from(128 + signal).unwrap_or(1))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reads_as_a_path;
+
+    #[test]
+    fn a_value_reads_as_a_path_when_only_a_path_would() {
+        // These get the warning when the file is not there.
+        for path in ["./a.md", "../a.md", "/tmp/a.txt", "~/a.prompt", "C:\\prompts\\a.md", "review.md", "a.toml"] {
+            assert!(reads_as_a_path(path), "{path} reads as a path");
+        }
+        // These are text, and a warning about them is noise that trains people to ignore warnings.
+        for text in ["Answer in rhyme.", "read docs/guides/tui.md first", "keep it short", "yes/no", "a/b/c", "3 - 5 bullets", ""] {
+            assert!(!reads_as_a_path(text), "{text} does not read as a path");
+        }
+    }
 }
