@@ -2238,6 +2238,154 @@ text, disappearing without it, and surviving `replace_items`. The extension's co
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
 
+### 56. A file Tau would not read, and then wrote over
+
+The memory extension has always refused to read `~/.tau/memory.md` past 256 KB — `load_at` answers
+`Vec::new()` for a missing file, an unreadable one and an oversized one, all three, because opening a
+session must not fail over a notes file. That is right for a prompt. It was also the only reader, and
+the writer used it:
+
+```rust
+let mut notes = Self::load_at(&path);   // "no notes" — from a file of 262 KB
+change(&mut notes);
+write_private_atomic(&path, ...);       // 11 bytes on disk
+```
+
+So a person whose notes grew past the cap lost all of them the moment the agent remembered one more
+thing, and the tool said `Remembered:`. Reproduced before touching it:
+
+```text
+before: 262168 bytes, has fact: true
+update said: Ok(Saved { notes: ["a new note"], evicted: [] })
+after: 11 bytes, fact still there: false
+```
+
+**The fix is a distinction, not a check**: `read_at` answers `Absent`, `Notes` or `Unreadable(why)`,
+`load_at` collapses that for the prompt exactly as before, and `update` refuses to write on
+`Unreadable`. Three states rather than one, because "there is nothing here" and "I cannot tell what is
+here" are different facts and only one of them licenses overwriting.
+
+That is the rule the rest of Tau already follows — `config.rs` maps `NotFound` to defaults and every
+other read error to `ConfigError`, `state.rs` returns `StateError::Invalid` rather than a fresh state,
+`credentials.rs` refuses to parse a damaged store into an empty one. The extension had drifted from it
+because the drift was free at read time and only expensive at write time.
+
+`list_memories` got the same treatment: it used to answer `Nothing remembered yet.` for an oversized
+file, which is the worst sentence this tool can produce — it reads as though the notes had never been
+worth keeping, exactly when they are all still on the disk and unreachable.
+
+Four tests, each verified by putting the old line back: `a_file_too_big_to_read_is_left_alone_rather_
+than_replaced`, `a_file_that_is_not_text_is_left_alone_too` and `forgetting_into_an_unreadable_file_
+refuses_as_well` all fail against `Self::load_at(&path)`, and
+`listing_says_what_is_wrong_rather_than_that_nothing_is_remembered` fails against `Memory::load`. They
+assert on the bytes as well as the message: the file must be byte for byte what it was.
+
+### 57. "2 of 3", for a third choice that was not there
+
+The typed answer row in #62 lives past the end of `Picker::items` and joins `matches` only while
+there is text typed. I made `counts()` say so the other way round:
+
+```rust
+(self.matches.len(), self.items.len() + usize::from(self.other.is_some()))
+```
+
+which is "the row exists in principle", where the number on the screen means "rows you could
+choose". A question with two options and an empty filter drew:
+
+```text
+↑↓ move · Enter chooses · Esc closes · type to filter · 2 of 3
+```
+
+The third choice is nowhere on that screen. It appears when you type something and disappears when
+you delete it, so the honest formula is the one that counts it only while it is in `matches` —
+the same condition that puts it on the screen, read from the same field.
+
+**I wrote a test that asserted the wrong thing, and it was the bug's accomplice**:
+`the_typed_row_is_there_only_while_there_is_text` opened with
+`assert_eq!(picker.counts(), (4, 5), "the typed row is a row you could choose, even while nothing is
+typed to put in it")` — a sentence that argues with itself. I was asserting my own comment rather
+than the screen, and the screen was available: the interface harness draws the frame. So the fix
+comes with `assert!(!ui.shows("of 3"), …)` in the question test, which fails against the old formula
+for the reason a person would notice, and the unit assertion now says what the number means.
+
+Both halves verified by disconnection: the old `counts()` fails the interface test and the picker
+unit test; the restored code passes 72 lib, 60 interface and 2 docs tests in `tau-tui`.
+
+### 58. The option that takes text or a file, and never says which it took
+
+`--system-prompt` and `--append-system-prompt` take "text, or the contents of a file", and the file
+is read opportunistically:
+
+```rust
+if value.len() < 4096 && !value.contains('\n') && path.is_file() { read it } else { use the text }
+```
+
+So `--system-prompt ./promts/review.md` — one letter, in the wrong place — is not an error. The
+session runs with the string `./promts/review.md` as its system prompt, which is a sentence a model
+will follow about as well as it can, and nothing anywhere says that the file was skipped. I found it
+by running the binary with a typo on purpose, because nothing in the test suite had a reason to.
+
+The fix is disclosure rather than a new failure: when the value is a single short line that *only a
+path would look like* (`/x`, `./x`, `../x`, `~/x`, `C:\x`, or a bare name ending in `.md`, `.txt`,
+`.prompt`, `.toml` …) and no such file is there, `tau` says so on standard error and carries on with
+the text it was promised.
+
+**The interesting half is what must not warn.** My first version tested `value.contains('/')`, which
+is wrong in the face of the most ordinary prompt there is — `read docs/guides/tui.md first` — and a
+warning nobody asked for is not merely noise: it teaches the person to read past the line where the
+real one appears. So the rule needs a word count and a list of shapes, and the test asserts the
+silent cases as hard as the loud one:
+
+```rust
+for text in ["Answer in rhyme.", "read docs/guides/tui.md first", "keep it short", "yes/no", "a/b/c", …] {
+    assert!(!reads_as_a_path(text), "{text} does not read as a path");
+}
+```
+
+`a/b/c` is deliberately *not* warned about: it could be a relative path, and it could be a fragment
+of a sentence, and when it is ambiguous the tool stays quiet.
+
+Two tests, and the CLI one checked by deleting the `eprintln!` — `a_prompt_option_that_names_a_missing_
+file_says_it_used_the_text` fails against the old silence, and it also asserts the positive halves:
+that `--append-system-prompt` names itself rather than the other flag, that `/system` shows the text
+really was used, that a file which exists is read without a word, and that mentioning a path in a
+prompt buys nothing. `docs/reference/cli.md` now carries the rule beside the flag.
+
+### 59. Naming a note by its front, not all 400 characters of it
+
+`forget` asked for the exact text of the note to remove. That demand got worse with #61, not
+better: a note may now be up to 400 characters and is *refused* past that, so the way to delete a
+long note was to reproduce it byte for byte from a list the tool only echoes the newest twenty of.
+
+So `forget` takes the start of a note — `tau-rs: always gate merges` — under two rules:
+
+```rust
+if let Some(position) = notes.iter().position(|note| note == wanted) { … }        // exact first
+let starts: Vec<usize> = notes.iter().enumerate().filter(|(_, note)| note.starts_with(wanted))…;
+*self = match starts.as_slice() {
+    [] => …containing notes as candidates, if any…,
+    [only] => Self::Removed(notes.remove(*only)),
+    several => Self::Unclear(…),
+};
+```
+
+**A note that only *contains* the words is shown and kept.** That is the line between pointing and
+guessing: `nextest` appears in the middle of one note and nowhere near another, and removing a note
+because someone quoted a word from it is the sort of surprise a memory tool must not be capable of.
+Ambiguity answers with the candidates and changes nothing — an unclear name is a question back, not
+a failure the model has to interpret.
+
+The decision is made inside the change closure, under the file's lock, so the answer cannot be about
+a different file from the removal. Two sessions editing the same notes is not hypothetical — that is
+what the lock is there for — and matching before taking it would be the same race in a smaller hat.
+
+Three tests fail against the old exact-match handler
+(`the_start_of_one_note_is_enough_when_no_other_note_starts_that_way`,
+`a_start_that_fits_two_notes_removes_neither_and_says_which_it_could_be`,
+`a_note_that_merely_contains_the_words_is_shown_and_kept`) and two hold the old behaviour in place
+alongside it. The message names the *whole* note that went, not the fragment that asked for it: if
+you learn what was deleted by reading it back, you should read the real thing.
+
 ### 60. The checkpoint folder that deleted the copies it could not read
 
 Same shape as phase 56, one crate over, and with a sharper edge. `Store::load` reads
