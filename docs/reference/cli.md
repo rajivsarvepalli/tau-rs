@@ -22,6 +22,7 @@ input or output is not a terminal, it runs the prompt and exits
 | `--max-turns <N>` | Stop the agent after this many model requests in one run. At least 1. |
 | `--export <SESSION>` | Export a session and exit, as `tau export` does. A path after it is where to write. |
 | `--auto-compact-threshold <TOKENS>` | Summarize older conversation once the context is above this many tokens, for this run. See [context](../guides/context.md). |
+| `--no-auto-compact` | Do not summarize older conversation during this run, however full the context gets; `/session` says `Automatic compaction: off`. A run that fills up then stops rather than quietly losing detail, and `/compact` still works when you decide what to keep. Cannot be combined with `--auto-compact-threshold`, which says something else about the same pressure. |
 
 ### Which session
 

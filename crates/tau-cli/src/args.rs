@@ -141,6 +141,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "TOKENS")]
     pub auto_compact_threshold: Option<u64>,
 
+    /// Do not summarize older conversation during this run, however full the context gets. The
+    /// interface says so in `/session`, and a run that fills up stops rather than quietly losing
+    /// detail; `/compact` still works when you decide what to keep.
+    #[arg(long, conflicts_with = "auto_compact_threshold")]
+    pub no_auto_compact: bool,
+
     /// Use the network for model requests only: providers are not asked about their models.
     #[arg(long)]
     pub offline: bool,

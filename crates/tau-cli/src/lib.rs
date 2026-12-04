@@ -186,6 +186,11 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
     }
     options.max_turns = args.max_turns;
     options.docs = install::documentation();
+    if args.no_auto_compact {
+        // The switch, not a threshold far away: a run that says "do not summarize" and then
+        // summarizes at the first pressure is saying something else.
+        options.config.auto_compact = Some(false);
+    }
     if args.auto_compact_threshold.is_some() {
         options.config.auto_compact_threshold = args.auto_compact_threshold;
     }

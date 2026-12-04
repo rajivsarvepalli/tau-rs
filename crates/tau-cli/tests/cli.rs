@@ -132,6 +132,38 @@ fn exists(path: &Path) -> bool {
     path.try_exists().unwrap()
 }
 
+/// `--no-auto-compact` is a decision about this run, and the session says so rather than
+/// remembering it only as a number far away.
+#[test]
+fn a_run_can_refuse_to_be_summarized() {
+    let sandbox = Sandbox::new();
+    let asked = sandbox.tau(&["an answer"], &["-p", "/session"], None);
+    assert_eq!(asked.status, 0, "{}", asked.stderr);
+    assert!(asked.stdout.contains("Automatic compaction: above"), "on by default:\n{}", asked.stdout);
+
+    let refused = sandbox.tau(&["an answer"], &["-p", "/session", "--no-auto-compact"], None);
+    assert_eq!(refused.status, 0, "{}", refused.stderr);
+    assert!(refused.stdout.contains("Automatic compaction: off"), "{}", refused.stdout);
+    // `/compact` is still there: refusing to be summarized automatically is not refusing to be
+    // summarized, and the person is the one who decides what leaves the context. A session this
+    // small has nothing to take away, and says so rather than that compaction is off.
+    let manual = sandbox.tau(&["an answer"], &["-p", "/compact", "--no-auto-compact"], None);
+    assert_eq!(manual.status, 0, "{}", manual.stderr);
+    assert!(manual.stdout.contains("compact") && !manual.stdout.contains("off"), "manual compaction still answers: {}", manual.stdout);
+
+    // A switch and a threshold say different things about the same pressure.
+    let both = sandbox.tau(&[], &["-p", "hi", "--no-auto-compact", "--auto-compact-threshold", "1000"], None);
+    assert_eq!(both.status, 2, "{}", both.stdout);
+    assert!(both.stderr.contains("cannot be used with"), "{}", both.stderr);
+
+    // The configuration's own `auto_compact = false` still means the same thing, so the flag is
+    // added to it rather than replacing the rule.
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(sandbox.tau_home().join("config.toml"), "auto_compact = false\n").unwrap();
+    let configured = sandbox.tau(&["an answer"], &["-p", "/session"], None);
+    assert!(configured.stdout.contains("Automatic compaction: off"), "{}", configured.stdout);
+}
+
 #[test]
 fn a_session_is_found_by_what_was_said_in_it() {
     let sandbox = Sandbox::new();
