@@ -2756,3 +2756,37 @@ skipped what it could not price reads as a cheap month. Files it could not read,
 not parse, are counted and said — a total that is short should say how.
 
 Try it: `tau -p "hello"` twice, then `tau usage`, `tau usage --by day`, `tau usage --all --json`.
+
+### 69. A group of sessions is shown before it is deleted
+
+`tau delete` took one session, asked about it, and removed it. Retention is the other case: forty
+sessions nobody has opened since the summer. The only way to do it was `tau sessions --json` and a
+loop of one-argument deletes, each of which had to be given `--yes` because there is no terminal to
+ask in — a command whose careful prompt becomes the thing a script works around.
+
+`tau sessions --older-than <DAYS>` and `tau delete --older-than <DAYS>` add the group. Age is the
+file's last change and not the day the conversation started, because a session opened once and left
+is what a retention rule is for. The boundary belongs to the young side: `--older-than 30` is
+"more than thirty whole days ago", so a session exactly thirty days old stays.
+
+Two decisions are worth keeping an eye on.
+
+**A group is shown, not asked about one at a time.** The single delete asks because one file can be
+read on the screen. Forty cannot, and a prompt in front of them gets a yes that means nothing. So
+without `--yes` this lists the rows and stops, which makes the dry run the ordinary first move
+rather than a flag someone has to know about. `--yes` is the decision.
+
+**"Not mine to remove" is not the same as "could not remove".** A session the Python version wrote
+is left alone by design — that version keeps its own index of the folder. Returning 1 for that on
+every run would make the command cry wolf, and a retention job that always fails gets its output
+ignored. So it is printed as `Left alone: <id>` and the exit code is 0; something that genuinely
+could not be deleted still prints `Not deleted:` and still exits 1, with the rest of the group
+having gone.
+
+The rule lives in `session_manager::older_than` with `now_ms` given rather than read, which is what
+makes the boundary testable without a clock to wait on; `age_is_the_last_change_and_the_boundary_-
+belongs_to_the_young_side` walks it. The end-to-end test moves two session files' modification times
+into 2020 with `touch -t` (PowerShell on Windows — the standard library cannot set a modification
+time), drops a Python session into the same folder, and checks that the dry run touches nothing,
+that `--yes` frees exactly the two, that the Python file is still there, and that its lock file went
+with the sessions it belonged to.
