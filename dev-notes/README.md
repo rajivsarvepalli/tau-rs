@@ -2237,3 +2237,35 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 68. What a project spent, added up once
+
+`/session` answers "what has *this conversation* cost". The question that gets asked at the end of
+a week is about all of them at once, and nothing answered it: the sessions could be listed,
+searched, exported and deleted, but there was no way to add them up. `tau usage` does it — one row
+per model, per local day, or per project, with the answers, the tokens and the estimated cost, and
+a total.
+
+Two decisions are the whole design, and both came out of the shape of the files.
+
+**The whole file, not the branch you kept.** `calculate_session_stats` takes a branch path, which
+is right for a session on screen: it should say what the conversation you are in cost. A saved
+file holds every branch, including the answer you retried away from, and that answer was billed.
+So the totals walk the entries the file has, which is why this number and `/session`'s are allowed
+to differ.
+
+**A fork is not billed twice.** `/fork` copies its parent's entries *with their ids* — that is how
+a fork can be continued, pruned and diffed like any other session. It also means the shared
+history sits in two files, and adding the two would bill the same responses twice. The walk keys on
+the entry id, lets the first file holding a response speak for it, and reports how many it dropped
+as copies in `sharedResponses`. `the_parts_and_the_branch_sum_are_the_same_addition` is the guard
+against the other risk: `usage_records` and `calculate_session_stats` walk the same entries for
+different shapes, and a test that adds up both from one fixture is what keeps them agreeing when
+someone changes what counts as a billed response.
+
+The third thing worth naming is what the command does when it cannot price something. A row with
+an unpriced model shows `unknown` and the total shows no figure at all, because a cost that quietly
+skipped what it could not price reads as a cheap month. Files it could not read, and lines it could
+not parse, are counted and said — a total that is short should say how.
+
+Try it: `tau -p "hello"` twice, then `tau usage`, `tau usage --by day`, `tau usage --all --json`.
