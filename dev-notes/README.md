@@ -2790,3 +2790,25 @@ into 2020 with `touch -t` (PowerShell on Windows — the standard library cannot
 time), drops a Python session into the same folder, and checks that the dry run touches nothing,
 that `--yes` frees exactly the two, that the Python file is still there, and that its lock file went
 with the sessions it belonged to.
+
+### 70. /context says which file is taking the room
+
+`/context` listed the instruction files and nothing else: the paths, in the order they are applied.
+That answers "did my file get picked up", which is the question when a file is *missing*. It does not
+answer the question people ask when the context meter climbs, which is how much of the context each
+of these files is taking — and today that answer means opening every file and guessing by length.
+
+Each row now carries the figure, and the block closes with the total and why it matters: this text
+goes with every turn. The share is left off when there is nothing to share out, because "0%" of an
+empty context is a number with no meaning in it.
+
+The figure is `estimate_text_tokens`, the same rule the meters use — bytes over four, not a
+tokenizer's answer — and using anything else would be the interesting bug here: a `/context` that
+said 1.2k while the sidebar said 900 for the same session would make one of them a lie. The test
+computes its expectations with the same function rather than hard-coding 95 and 2, so a change to the
+estimator moves the assertion with it instead of failing on someone who changed a deliberate
+approximation.
+
+One thing the fixture had to learn: instruction files are read from the project root *down to* the
+working directory, so an `AGENTS.md` in a directory below the session is nobody's instruction. The
+first version of the test wrote the second file there, got one row and 100%, and was right to fail.
