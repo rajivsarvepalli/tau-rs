@@ -108,6 +108,79 @@ impl Sandbox {
 }
 
 #[test]
+fn a_prompt_option_that_names_a_missing_file_says_it_used_the_text() {
+    // The option takes text or the path of a file, and reading a file is opportunistic: a typo is
+    // not an error, the value becomes prompt text. That is the rule, and it is also almost always a
+    // mistake, so the swap is said rather than left for someone to find in a one-line prompt that
+    // reads like a path.
+    let sandbox = Sandbox::new();
+    let missed = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "./nope.md", "/system"], None);
+    assert_eq!(missed.status, 0, "{}", missed.stderr);
+    assert!(missed.stderr.contains("./nope.md is not a file"), "{:?}", missed.stderr);
+    assert!(missed.stderr.contains("prompt text itself"), "{:?}", missed.stderr);
+    assert!(missed.stdout.contains("./nope.md"), "the text was used, as said: {}", missed.stdout);
+
+    // The other flag of the same shape names itself, not this one.
+    let appended = sandbox.tau(&["the answer"], &["-p", "--append-system-prompt", "./nope.md", "/system"], None);
+    assert!(appended.stderr.contains("--append-system-prompt ./nope.md is not a file"), "{:?}", appended.stderr);
+
+    // Prompt text that mentions a path is text, and gets nothing said about it.
+    let quiet = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "read docs/guides/tui.md first", "/system"], None);
+    assert_eq!(quiet.status, 0, "{}", quiet.stderr);
+    assert!(quiet.stderr.is_empty(), "no warning for text that merely mentions a path: {:?}", quiet.stderr);
+
+    // A file that is there is read, and silently.
+    std::fs::write(sandbox.project().join("prompt.md"), "From the file: always answer in haiku.").unwrap();
+    let read = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "prompt.md", "/system"], None);
+    assert!(read.stderr.is_empty(), "{:?}", read.stderr);
+    assert!(read.stdout.contains("always answer in haiku"), "{}", read.stdout);
+}
+
+#[test]
+fn doctor_names_the_files_it_refuses_to_write_over() {
+    // The writers stop rather than replace a file they cannot read, which is right once and wrong
+    // to keep to oneself: otherwise the person finds out when an install or a login stops.
+    let sandbox = Sandbox::new();
+    let home = sandbox.tau_home();
+    std::fs::create_dir_all(home.join("extensions")).unwrap();
+    std::fs::write(home.join("extensions/installed.json"), "{ not json at all").unwrap();
+    std::fs::write(home.join("providers.json"), r#"{"version": 99, "providers": []}"#).unwrap();
+    let report = sandbox.tau(&[], &["doctor"], None);
+    assert_eq!(report.status, 1, "{}", report.stdout);
+    assert!(report.stdout.contains("There and unusable"), "{}", report.stdout);
+    assert!(report.stdout.contains("installed.json"), "{}", report.stdout);
+    assert!(report.stdout.contains("providers.json"), "{}", report.stdout);
+    assert_eq!(report.stdout.matches("There and unusable").count(), 2, "{}", report.stdout);
+    // The file is left exactly as it was, which is the whole point of the report.
+    assert_eq!(std::fs::read_to_string(home.join("extensions/installed.json")).unwrap(), "{ not json at all");
+}
+
+#[test]
+fn doctor_says_when_the_sessions_folder_cannot_be_read_instead_of_counting_none() {
+    // `list_all` answers an empty list for a folder it cannot open, and the count line used to
+    // print that empty list as though the person had no sessions.
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(sandbox.tau_home().join("sessions"), "not a folder").unwrap();
+    let report = sandbox.tau(&[], &["doctor"], None);
+    assert_eq!(report.status, 1, "{}", report.stdout);
+    assert!(report.stdout.contains("is not a folder"), "{}", report.stdout);
+    assert!(!report.stdout.contains("0 in this directory"), "the count was not a count: {}", report.stdout);
+}
+
+#[test]
+fn doctor_says_nothing_about_files_that_are_simply_not_there() {
+    // A first run has no providers file, no sessions folder and no extensions record. Crying wolf
+    // about those would make the one line that matters look like the rest of the noise.
+    let sandbox = Sandbox::new();
+    let report = sandbox.tau(&[], &["doctor"], None);
+    assert!(!report.stdout.contains("There and unusable"), "{}", report.stdout);
+    assert!(!report.stdout.contains("is not a folder"), "{}", report.stdout);
+    assert!(!report.stdout.contains("cannot be read"), "{}", report.stdout);
+    assert!(report.stdout.contains("Sessions: 0 in this directory, 0 in all"), "{}", report.stdout);
+}
+
+#[test]
 fn update_needs_an_explicit_online_refresh_and_keeps_the_cache_when_refused() {
     let sandbox = Sandbox::new();
     let home = sandbox.root.path().join("user/.tau");
