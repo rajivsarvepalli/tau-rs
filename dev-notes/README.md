@@ -2237,3 +2237,51 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 77. A command still out with the session is not idle
+
+`main` failed twice on `windows-latest` and once on `ubuntu-latest` with the same line:
+
+```text
+"Session renamed: Parser work" is not on screen
+```
+
+with the input line empty, the earlier `/session` block still on the screen, and no rename notice
+anywhere. Not a Windows bug, and not a broken rename: the notice had not arrived yet.
+
+`App::send` puts every command behind `tokio::spawn` (app.rs), and nothing in the interface recorded
+that it was waiting for the answer. The harness's `settle` decided "done" from **eighty milliseconds
+of quiet**, broken only by `session.is_running()` — and `is_running` is the agent-run flag
+(`session/mod.rs`), which a slash command never sets. So a rename that spent eighty milliseconds
+writing its session file on a loaded runner looked exactly like an interface with nothing left to
+say. `until(...)` in the same harness already waits for a thing to become true instead of measuring
+the machine; `settle` did not, and every test that enters a command uses `settle`.
+
+The fix is the interface's, not the test's: **a call out with the session is work**, which is what
+`busy()` is for.
+
+- `App` counts the submissions it has asked for and not been answered (`submitting`), incremented
+  before the task exists, since the wait starts when the person pressed Enter;
+- `busy()` includes it, so the tab carries the moving mark and an offer to quit is held while a
+  command is in flight. That was already the rule for a run and for opening a session; a command was
+  simply missing from it;
+- the submit call now goes through `spawn_or` rather than `spawn`. A `spawn`ed future that panics
+  sends no message, and an interface waiting on that message would wait forever. `spawn_or` exists
+  precisely for calls whose answer must arrive, and as a side effect a broken command now says
+  "Tau failed while running that." instead of swallowing what was typed;
+- `settle` waits for `awaiting_submission()` or a run going, with a 20-second bound and a screen
+  dump when it gives up, because a hung test reports worse than a failed one.
+
+A session still *opening* is deliberately not in the harness's condition: three tests sit in exactly
+that state on purpose, waiting to answer a trust question, and a question is waited on by answering
+it. `busy()` keeps counting it, for the tab.
+
+Both halves were checked to be load-bearing, by forcing the race rather than arguing about it. With
+`set_session_name` made to take 600 ms behind an environment variable, the old `settle` fails with
+CI's exact message even though the counter is present and correct, and the new `settle` fails with
+`awaiting_submission` stubbed to `false`. With both, it passes in about a second. The hook was then
+removed — what is left in the tree is `a_command_still_out_with_the_session_is_not_idle`, which
+asserts the invariant without a sleep: after Enter and before the answer, `awaiting_submission()` is
+true and the tab title is not the idle one; after `settle`, both are back to idle.
+
+`cargo test --workspace` after the change: no failures. The interface suite is 61 tests, up from 60.
