@@ -52,15 +52,127 @@ fn default_model(entry: &ProviderEntry) -> Result<String, String> {
     entry.default_model.clone().or_else(|| entry.models.first().cloned()).ok_or_else(|| format!("Provider {} has no models configured.", entry.name))
 }
 
+/// The names from `names` that whoever typed `wanted` may have meant, closest first.
+///
+/// A typo is answered today by every name there is, which for a provider with forty models turns one
+/// wrong character into a wall of text with the useful line somewhere inside it. This picks out the
+/// three that are close, by two tests: edit distance within a bound that grows with the length of
+/// what was typed, and containment either way, because `sonnet` is a prefix of three names the
+/// catalog has and `gpt-4o-mini` is what someone typing `gpt-4o` usually means.
+///
+/// A bound rather than a score: below one edit for a short name nothing is worth saying, and above
+/// a third of the length the "suggestion" is a guess wearing a question mark.
+fn nearest<'a>(wanted: &str, names: &'a [String], limit: usize) -> Vec<&'a str> {
+    let wanted = wanted.to_lowercase();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let bound = wanted.chars().count() / 3 + 1;
+    let mut scored: Vec<(usize, &'a str)> = names
+        .iter()
+        .filter_map(|name| {
+            let lower = name.to_lowercase();
+            let distance = edits(&wanted, &lower);
+            let close = distance <= bound || lower.contains(&wanted) || wanted.contains(&lower);
+            close.then_some((distance, name.as_str()))
+        })
+        .collect();
+    scored.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, name)| name).collect()
+}
+
+/// How many single-character edits apart two lowercase names are, capped at `stop`: nothing above
+/// the bound anyone is comparing to is worth counting exactly, and a model list is long enough to
+/// do the arithmetic on without a full matrix per pair.
+fn edits(a: &str, b: &str) -> usize {
+    let (left, right): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if left.is_empty() {
+        return right.len();
+    }
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0usize; right.len() + 1];
+    for (i, x) in left.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, y) in right.iter().enumerate() {
+            let cost = usize::from(x != y);
+            current[j + 1] = (previous[j] + cost).min(previous[j + 1] + 1).min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
+}
+
+/// `provider/model` for the catalog models that `wanted` may have been, closest first.
+///
+/// Compared against the model name and not the whole key: `other-modle` is one character from
+/// `other-model` and six from `fake/other-model`, and it is the provider that has to be *told* to
+/// the person rather than guessed at by them. The answer carries the key, because that is what
+/// typing it does next.
+fn nearest_model(catalog: &Catalog, wanted: &str, limit: usize) -> Vec<String> {
+    let lower = wanted.to_lowercase();
+    if lower.is_empty() {
+        return Vec::new();
+    }
+    let bound = lower.chars().count() / 3 + 1;
+    let mut scored: Vec<(usize, String)> = catalog
+        .providers
+        .iter()
+        .flat_map(|entry| entry.models.iter().map(|model| (entry.name.clone(), model.clone())))
+        .filter_map(|(provider, model)| {
+            // The whole key is measured as well as the model: `antropic/claude-sonnet-4-5` is one
+            // character from a key that exists, and comparing only to model names ranked a
+            // gateway's dot-spelled cousin above it. Whichever reading is closer is the one that
+            // was meant.
+            let key = format!("{provider}/{model}");
+            let (lower_key, lower_model) = (key.to_lowercase(), model.to_lowercase());
+            let distance = edits(&lower, &lower_model).min(edits(&lower, &lower_key));
+            let close =
+                distance <= bound || lower_model.contains(&lower) || lower.contains(&lower_model) || lower_key.contains(&lower) || lower.contains(&lower_key);
+            close.then_some((distance, key))
+        })
+        .collect();
+    scored.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, key)| key).collect()
+}
+
+fn listed(names: &[&str]) -> String {
+    names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(" or ")
+}
+
 fn unknown_provider(catalog: &Catalog, name: &str) -> String {
-    let names: Vec<&str> = catalog.providers.iter().map(|provider| provider.name.as_str()).collect();
-    format!("Unknown provider: {name}. Available providers: {}", names.join(", "))
+    let names: Vec<String> = catalog.providers.iter().map(|provider| provider.name.clone()).collect();
+    match nearest(name, &names, 3) {
+        found if !found.is_empty() => format!("Unknown provider: {name}. Did you mean {}? `tau providers` lists them.", listed(&found)),
+        _ => format!("Unknown provider: {name}. Available providers: {}", names.join(", ")),
+    }
 }
 
 fn unknown_model(entry: &ProviderEntry, model: &str) -> String {
     let mut models = entry.models.clone();
     models.sort();
-    format!("Model {model} is not configured for provider {}. Available models: {}", entry.name, models.join(", "))
+    match nearest(model, &models, 3) {
+        found if !found.is_empty() => {
+            format!(
+                "Model {model} is not configured for provider {}. Did you mean {}? `tau models --provider {}` lists them.",
+                entry.name,
+                listed(&found),
+                entry.name
+            )
+        }
+        // The whole list is the answer while it is short. Past that it is a page to read at the
+        // person who made a typo, and the command that lists it properly fits on one line.
+        _ if models.len() <= 6 => format!("Model {model} is not configured for provider {}. Available models: {}", entry.name, models.join(", ")),
+        _ => {
+            format!(
+                "Model {model} is not configured for provider {}, which has {} models. `tau models --provider {}` lists them.",
+                entry.name,
+                models.len(),
+                entry.name
+            )
+        }
+    }
 }
 
 /// Turn what the user typed into a provider and one of its models.
@@ -100,7 +212,16 @@ pub(crate) fn resolve_model(
             let entry = listing.iter().find(|entry| usable(entry)).or(listing.first());
             match entry {
                 Some(entry) => Ok(((*entry).clone(), model.to_owned())),
-                None => Err(format!("Unknown model: {model}. Write it as provider/model; `tau models` lists what is available.")),
+                // A name typed on its own is looked for across every provider, so the usual
+                // mistake here is the right model on the wrong one -- `openai/…` typed where
+                // Anthropic has it -- and saying so is more use than repeating the syntax.
+                None => match nearest_model(catalog, model, 3) {
+                    found if !found.is_empty() => Err(format!(
+                        "Unknown model: {model}. Did you mean {}? `tau models` lists what is available.",
+                        listed(&found.iter().map(String::as_str).collect::<Vec<_>>())
+                    )),
+                    _ => Err(format!("Unknown model: {model}. Write it as provider/model; `tau models` lists what is available.")),
+                },
             }
         }
         (None, None) => Err("No model was given.".to_owned()),
@@ -569,5 +690,91 @@ impl CodingSession {
                 Err(_) => core.limits_error = Some("the provider did not answer in time".to_owned()),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(items: &[&str]) -> Vec<String> {
+        items.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn one_wrong_character_is_answered_with_the_name_it_resembled() {
+        let models = names(&["claude-opus-4-1", "claude-sonnet-4-5", "gpt-4o"]);
+        assert_eq!(nearest("claude-sonnet-4.5", &models, 3), ["claude-sonnet-4-5"], "the dot is the typo");
+        // Case is not a difference worth making the person notice.
+        assert_eq!(nearest("CLAUDE-SONNET-4.5", &models, 3), ["claude-sonnet-4-5"]);
+        // Nothing close is said nothing about: a suggestion that is a guess is worse than the list.
+        assert!(nearest("zebra", &models, 3).is_empty());
+    }
+
+    #[test]
+    fn a_stem_matches_everything_it_starts() {
+        let models = names(&["claude-sonnet-4-5", "claude-sonnet-4-6", "gpt-4o"]);
+        assert_eq!(nearest("sonnet", &models, 3), ["claude-sonnet-4-5", "claude-sonnet-4-6"], "both, shortest first");
+        // Typing less than the name is the other half of the same mistake.
+        assert_eq!(nearest("claude-sonnet-4-5-2025-05-14", &names(&["claude-sonnet-4-5"]), 3), ["claude-sonnet-4-5"]);
+    }
+
+    #[test]
+    fn at_most_three_are_offered_and_the_nearest_leads() {
+        let models = names(&["model-a", "model-ab", "model-abc", "model-abcd", "model-abce"]);
+        let found = nearest("model-a", &models, 3);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0], "model-a", "an exact-enough name comes first");
+    }
+
+    #[test]
+    fn distance_counts_single_characters_and_not_bytes() {
+        assert_eq!(edits("kitten", "sitting"), 3);
+        assert_eq!(edits("", "abc"), 3);
+        assert_eq!(edits("same", "same"), 0);
+        // Counted as characters, not bytes: `é` against `e` plus a combining acute is two edits,
+        // where the five bytes involved would have said three, and the bound would mean nothing.
+        assert_eq!(edits("é", "e\u{301}"), 2);
+    }
+
+    #[test]
+    fn a_bare_typo_is_answered_with_the_provider_who_has_it() {
+        let catalog = Catalog::builtin().unwrap();
+        // Matched on the model name, so a provider's prefix does not swamp the distance, and
+        // answered as a key: who has the model is the thing the person did not know.
+        // A dropped letter, and not a name the catalog happens to sell under a different spelling.
+        let found = nearest_model(&catalog, "claud-sonnet-4-5", 3);
+        assert!(!found.is_empty(), "the built-in catalog has a claude sonnet to suggest: {found:?}");
+        assert!(found.iter().all(|key| key.contains("claude-sonnet")), "{found:?}");
+        assert!(found.iter().any(|key| key.ends_with("claude-sonnet-4-5")), "the one-letter-away name leads: {found:?}");
+        assert!(found[0].contains('/'), "the answer says who has it: {found:?}");
+        // A stem finds every model that starts that way, across providers.
+        let sonnets = nearest_model(&catalog, "sonnet", 20);
+        assert!(sonnets.len() > 1, "{sonnets:?}");
+        assert!(sonnets.iter().all(|key| key.contains("sonnet")), "{sonnets:?}");
+        assert!(nearest_model(&catalog, "zebra", 3).is_empty(), "nothing is invented");
+    }
+
+    #[test]
+    fn a_mistyped_provider_does_not_hide_the_model_that_exists() {
+        let catalog = Catalog::builtin().unwrap();
+        // Comparing only model names put a gateway's dot-spelled `anthropic/claude-sonnet-4.5`
+        // above `anthropic/claude-sonnet-4-5`, which is one character from what was typed. The key
+        // is measured too, so the model the person can actually ask for leads.
+        let found = nearest_model(&catalog, "antropic/claude-sonnet-4-5", 3);
+        assert_eq!(found.first().map(String::as_str), Some("anthropic/claude-sonnet-4-5"), "{found:?}");
+    }
+
+    #[test]
+    fn the_two_messages_a_typo_meets() {
+        let catalog = Catalog::builtin().unwrap();
+        assert!(unknown_provider(&catalog, "antropic").contains("Did you mean `anthropic`"), "{}", unknown_provider(&catalog, "antropic"));
+        // A provider with many models is not a wall of text.
+        let entry = catalog.provider("anthropic").unwrap();
+        let near = unknown_model(entry, "claude-sonnet-4.6");
+        assert!(near.contains("Did you mean"), "{near}");
+        let far = unknown_model(entry, "gpt-4o");
+        assert!(!far.contains("Available models: gpt"), "{far}");
+        assert!(far.contains("lists them") || far.contains("Did you mean"), "either a suggestion or a pointer, not a page: {far}");
     }
 }

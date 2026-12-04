@@ -286,6 +286,46 @@ async fn a_long_run_is_compacted_between_its_turns() {
     assert_eq!(file_entries(&session).iter().filter(|kind| *kind == "message").count(), 6);
 }
 
+/// A name typed from memory is the commonest way to fail at `/model`, and the answer to it should
+/// be the name that was meant rather than everything there is to have meant.
+#[tokio::test]
+async fn a_model_name_typo_is_answered_with_the_name_it_resembled() {
+    let fixture = fixture([FakeTurn::text("ok")]);
+    let session = fixture.open().await;
+
+    // The model on a provider you named: one character off `fake-model`.
+    let wrong = match session.set_model_spec("fake/fake-modle").await {
+        Err(SessionError::Invalid(message)) => message,
+        other => panic!("a model that does not exist is refused: {other:?}"),
+    };
+    assert!(wrong.contains("Did you mean `fake-model`"), "{wrong}");
+    assert!(!wrong.contains("other-model"), "the list is not dumped at the person: {wrong}");
+
+    // A provider typed one character off, with a model that exists under the real name. There is no
+    // provider called `fak`, so this reaches the bare-name path — and the answer it gives is better
+    // than "no such provider": the whole key the person was reaching for.
+    let wrong = match session.set_model_spec("fak/fake-model").await {
+        Err(SessionError::Invalid(message)) => message,
+        other => panic!("a provider that does not exist is refused: {other:?}"),
+    };
+    assert!(wrong.contains("Did you mean `fake/fake-model`"), "{wrong}");
+
+    // A bare name, where who has the model is the thing the person did not know.
+    let wrong = match session.set_model_spec("other-modle").await {
+        Err(SessionError::Invalid(message)) => message,
+        other => panic!("a model nobody has is refused: {other:?}"),
+    };
+    assert!(wrong.contains("fake/other-model"), "the answer carries the provider: {wrong}");
+
+    // Nothing close, nothing invented.
+    let wrong = match session.set_model_spec("zebra").await {
+        Err(SessionError::Invalid(message)) => message,
+        other => panic!("a model nobody has is refused: {other:?}"),
+    };
+    assert!(!wrong.contains("Did you mean"), "a guess is not an answer: {wrong}");
+    assert!(wrong.contains("provider/model"), "the syntax is still the help: {wrong}");
+}
+
 #[tokio::test]
 async fn model_and_thinking_changes_are_recorded_and_remembered() {
     let fixture = fixture([FakeTurn::text("ok")]);
