@@ -34,7 +34,11 @@ Files inside the project (2 and 3) are read only when you
 
 ## Seeing what is in effect
 
-- `/context` lists the instruction files in use.
+- `/context` lists the instruction files in use, broadest first, and says about how much each one
+  takes of the context and what share of the instruction text that is. The figures are the same
+  estimate the context meters use — a file's size divided by four, not a tokenizer's answer — so
+  they are for comparing two files, not for booking a cost. Every one of these files goes with
+  every turn, which is why a directory's `AGENTS.md` is worth keeping short.
 - `/system` shows the whole system prompt, part by part, with the file or setting each part
   comes from. Nothing about the prompt is hidden.
 - `/reload` reads the files again after you change them. The new prompt applies from the next

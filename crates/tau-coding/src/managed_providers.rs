@@ -261,6 +261,13 @@ impl ManagedProviders {
         Ok(Self { version: VERSION, ..parsed })
     }
 
+    /// Why the providers file cannot be used, if it cannot. `load` answers "no providers" for a
+    /// damaged file, which is right for starting a session and wrong for a report: a person who
+    /// asks what is wrong deserves the difference between none saved and one that cannot be read.
+    pub fn problem(paths: &TauPaths) -> Option<String> {
+        Self::read(&paths.providers_file()).err().map(|error| error.to_string())
+    }
+
     /// Providers added by `tau login`. A damaged or future file yields none rather than failing
     /// startup; the guided add path reports the error to the user directly.
     pub fn load(paths: &TauPaths) -> Vec<ManagedProvider> {

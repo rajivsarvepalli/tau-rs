@@ -218,6 +218,10 @@ pub struct App {
     pub(crate) statuses: BTreeMap<(String, String), String>,
     pub(crate) meters: Meters,
     pub(crate) running: bool,
+    /// Calls the interface has asked of the session and not yet been answered. A command runs on
+    /// its own task, so while one is out the interface is not idle: the tab says busy, the spinner
+    /// turns, and an offer to quit is held until the answer has been drawn.
+    submitting: usize,
     pub(crate) run_started: Option<Instant>,
     pub(crate) spinner: usize,
     /// The session's name, or the folder it is in, as the tab title shows it.
@@ -432,6 +436,7 @@ impl App {
             statuses: BTreeMap::new(),
             meters: Meters::default(),
             running: false,
+            submitting: 0,
             run_started: None,
             spinner: 0,
             // The folder the session is being opened in, until there is a name to show instead. The
@@ -661,10 +666,22 @@ impl App {
     }
 
     /// Whether the interface is the kind of busy that a person in another tab would want told: a run
-    /// going, or a session still opening. A question on screen is not this; it asks to be answered,
-    /// and says so in the tab by holding still.
+    /// going, a call still out with the session, or a session still opening.
+    ///
+    /// A question on screen is not this by itself: it asks to be answered, and says so in the tab by
+    /// holding still. What is this is the call waiting to be answered, which the interface cannot
+    /// tell from its own drawing — the answer arrives as a message, and `submitting` counts them.
     fn busy(&self) -> bool {
-        self.running || self.opening
+        self.running || self.opening || self.submitting > 0
+    }
+
+    /// Whether a call this interface asked of the session is still out with it. A frontend loop
+    /// cannot tell "nothing is happening" from "the answer has not arrived yet" by looking at what
+    /// is drawn, so it asks this instead of guessing; the test harness uses it for the same reason.
+    /// A session that is opening is not included: that is a state with a question in it, and a
+    /// question is waited on by answering it, not by doing nothing.
+    pub fn awaiting_submission(&self) -> bool {
+        self.submitting > 0
     }
 
     /// Ask the terminal for the title this state calls for, when it is not already what the last one
@@ -776,6 +793,11 @@ impl App {
 
     pub fn on_message(&mut self, message: AppMessage) {
         self.dirty = true;
+        // The wait ends when the answer arrives, whatever the answer is: the arms below draw it,
+        // refuse it, or hand it to the frontend, and all three mean it is no longer outstanding.
+        if matches!(message, AppMessage::Submitted(_)) {
+            self.submitting = self.submitting.saturating_sub(1);
+        }
         match message {
             AppMessage::Ask(question) => self.ask(question),
             AppMessage::Note(level, text) => self.note(level, text),
@@ -1222,7 +1244,14 @@ impl App {
         // the message waits its turn instead of being refused.
         let behavior = if follow_up { StreamingBehavior::FollowUp } else { StreamingBehavior::Steer };
         let options = prompt_options(&session, &text, behavior);
-        self.spawn(async move { AppMessage::Submitted(session.submit(&text, options).await.map_err(|error| error.to_string())) });
+        // Counted before the task exists: the wait starts when the person pressed Enter, not when a
+        // runtime gets round to the work. `spawn_or` rather than `spawn`, because a call that broke
+        // has to answer all the same — the interface is holding its breath for this message, and a
+        // command that panics and sends nothing would hold it for good.
+        self.submitting += 1;
+        self.spawn_or(AppMessage::Submitted(Err("Tau failed while running that.".to_owned())), async move {
+            AppMessage::Submitted(session.submit(&text, options).await.map_err(|error| error.to_string()))
+        });
     }
 
     /// Send what was entered before the session was open, in the order it was entered: the

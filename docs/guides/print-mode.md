@@ -66,6 +66,7 @@ git diff | tau -p "/review"
 | 0 | The run ended normally. |
 | 1 | The model request failed, Tau could not start (unknown model, no credentials), or a `!` command that was given as the prompt failed. |
 | 2 | The command line was refused: an unknown flag, or flags that do not go together. Nothing ran. |
+| 124 | The run outlived the `--timeout` it was given. What had happened is saved and the session is closed, exactly as after a Ctrl+C; the number is the one `timeout(1)` gives a command that ran out of time, so a script can tell "too slow" from "someone stopped me". |
 | 130 | Interrupted with Ctrl+C. The first Ctrl+C stops what Tau is doing (the agent, or a command given as the prompt) and lets it end cleanly, with the session saved and closed. A Ctrl+C after that exits at once, without waiting for the run or for the session to close. So does the first one when it comes after the run is over, while the session closes. |
 
 A request that failed and was then retried successfully counts as success.
@@ -111,8 +112,18 @@ tau -p --thinking high "..."                       # choose the thinking level
 tau -p --tools read,bash "..."                     # allow only these tools; an unknown name is an error
 tau -p --no-tools "..."                            # no tools at all
 tau -p --max-turns 20 "..."                        # stop after 20 model requests
+tau -p --timeout 300 "..."                         # or after five minutes: 124, work saved
+tau -p -o answer.md "..."                          # write the answer to a file instead of printing it
+tau -p -o answer.md --force "..."                  # ...replacing it if it is already there
 tau -p --system-prompt prompt.md "..."             # replace the system prompt
 tau -p --append-system-prompt "Answer in French." "..."
 ```
+
+`-o`, `--output <PATH>` sends the answer where standard output would have gone, which for `--mode json`
+is the whole event stream. Two things it does deliberately: a file that already exists is left
+alone, and the run does not happen then either — replacing something is what `--force` is for, and
+a command that discovered halfway through that it would have overwritten your notes has already
+wasted your turn. A path whose directory is missing is answered before the model is asked.
+The line saying where it wrote goes to standard error, so the file holds the answer and nothing else.
 
 All flags are in the [command line reference](../reference/cli.md).

@@ -73,7 +73,8 @@ holds back shell commands that are hard to undo. The rest are named for what the
 - [seen-before-write](../../extensions/seen-before-write/src/lib.rs) will not let a `write` cover
   a file nobody has been shown.
 - [keep-secrets](../../extensions/keep-secrets/src/lib.rs) keeps the contents of files whose
-  names say what they hold — `.env`, `~/.ssh/id_ed25519` — out of the conversation.
+  names, or the directories they live in, say what they hold — `.env`, `~/.ssh/id_ed25519`,
+  `~/.config/gh/hosts.yml`, `~/.kube/config`, `*.tfstate` — out of the conversation.
 - [format-on-write](../../extensions/format-on-write/src/lib.rs) formats what the agent writes
   and tells it when the file moved.
 - [hands-off](../../extensions/hands-off/src/lib.rs) keeps the agent out of the paths a project

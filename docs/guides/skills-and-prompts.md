@@ -15,7 +15,12 @@ places define the same name, the later one in this list wins: `~/.tau`, `~/.agen
 `.tau`, `.agents`. A project's files are loaded only when you
 [trust the project](project-trust.md).
 
-`/resources` shows how many were loaded and what was wrong with any that were not. `/reload`
+`/resources` lists what loaded by name, with about how many tokens each body holds and when that
+is paid: a skill costs its body only when it is used, and a skill that says
+`disable-model-invocation: true` is not offered to the model at all. The instruction-file line
+carries a total instead, because that text goes with every turn. Twenty of each are shown and
+the rest are counted, so a folder with sixty skills is a line rather than a page. It also says
+what was wrong with any that were not loaded. `/reload`
 reads them again.
 
 ## Skills
