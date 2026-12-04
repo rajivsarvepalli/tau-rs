@@ -2,6 +2,7 @@
 
 use super::{CodingSession, SessionError, SessionTarget};
 use crate::commands::{CommandOutcome, FrontendAction, Picker, find_builtin, help_text, parse_command, parse_export_args};
+use crate::context_files::ContextFile;
 use crate::context_window::estimate_text_tokens;
 use crate::extensions::ExtensionContext;
 use crate::login::{login_aliases, resolve_login_name};
@@ -12,6 +13,15 @@ use crate::trust::{TrustDecision, TrustSource};
 
 fn message(text: impl Into<String>) -> CommandOutcome {
     CommandOutcome::Done(Some(text.into()))
+}
+
+/// One line of `/context`: the file, about how much it takes, and what share of the instruction
+/// text that is. The share is left out when there is nothing to share out, because "0%" of an
+/// empty context is a number with no meaning in it.
+fn context_line(file: &ContextFile, total: u64) -> String {
+    let tokens = estimate_text_tokens(&file.content);
+    let share = if total > 0 && tokens > 0 { format!(" ({}%)", (100 * tokens) / total) } else { String::new() };
+    format!("- {} — about {}{share}", file.path.display(), format_tokens(tokens))
 }
 
 impl CodingSession {
@@ -271,10 +281,16 @@ impl CodingSession {
             "context" if args == "browse" => open(Picker::Instructions),
             "context" => {
                 let files = self.context_files();
+                // The paths alone answer "which files"; the figures answer the question people
+                // actually have when the context meter climbs, which is "and how much is each one
+                // taking". Both are estimates from the file's size, the same rule the meters use,
+                // so the two never disagree about what is big.
+                let total: u64 = files.iter().map(|file| estimate_text_tokens(&file.content)).sum();
                 let mut lines = match files.is_empty() {
                     true => vec!["No project instruction files are loaded.".to_owned()],
-                    false => std::iter::once("Project instruction files, broadest first:".to_owned())
-                        .chain(files.iter().map(|file| format!("- {}", file.path.display())))
+                    false => std::iter::once("Project instruction files, broadest first, and about how much each takes:".to_owned())
+                        .chain(files.iter().map(|file| context_line(file, total)))
+                        .chain(std::iter::once(format!("Total: about {} of instruction text, sent with every turn.", format_tokens(total))))
                         .collect(),
                 };
                 lines.push(String::new());

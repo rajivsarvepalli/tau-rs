@@ -49,6 +49,7 @@ pub mod testing;
 pub mod thinking;
 pub mod tools;
 pub mod trust;
+pub mod usage;
 
 pub use events::SessionEvent;
 pub use extensions::{Extension, ExtensionApi, ExtensionContext};
