@@ -19,10 +19,11 @@ use tau_coding::provider_runtime::{AuthStatus, auth_status};
 use tau_coding::session_manager::{SessionInfo, SessionManager, format_time};
 use tau_coding::session_search::SessionHit;
 use tau_coding::state::State;
-use tau_coding::stats::format_tokens;
+use tau_coding::stats::{format_cost, format_tokens};
 use tau_coding::trust::{TrustDecision, TrustStore, detect_protected_resources};
+use tau_coding::usage::{GroupBy, UsageRow};
 
-use crate::args::Command;
+use crate::args::{Command, UsageGroup};
 use crate::{install, login};
 
 use crate::output::say;
@@ -227,6 +228,109 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
         }
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// Add up what the saved sessions spent, and say what the addition had to leave out.
+///
+/// The figures come from the session files and not from a service: what each provider reported
+/// for an answer, priced with the catalog this `tau` has. That is also why a fork is not billed
+/// twice -- `/fork` copies its parent's entries with their ids, and the walk counts each id once.
+fn usage(paths: &TauPaths, all: bool, archived: bool, days: Option<i64>, by: UsageGroup, as_json: bool) -> Result<ExitCode, String> {
+    if days.is_some_and(|days| days < 1) {
+        return Err("`--days` counts whole days of answers, so it is at least 1.".to_owned());
+    }
+    let (_, catalog) = load_catalog(paths)?;
+    let manager = SessionManager::new(paths.clone());
+    let cwd = current_dir(None)?;
+    let listed: Vec<SessionInfo> = if all {
+        manager.list_all()
+    } else if archived {
+        manager.list_archived(&cwd)
+    } else {
+        manager.list(&cwd)
+    };
+    const DAY_MS: i64 = 86_400_000;
+    let since = days.map(|days| tau_ai::now_ms() - days.saturating_mul(DAY_MS));
+    let group = match by {
+        UsageGroup::Model => GroupBy::Model,
+        UsageGroup::Day => GroupBy::Day,
+        UsageGroup::Project => GroupBy::Project,
+    };
+    // The same pricing a session would have used, so that this table and the figures in `/session`
+    // are two ways of adding the same thing rather than two ways of guessing.
+    let pricing = |provider: &str, model: &str, prompt_tokens: u64| catalog.provider(provider).and_then(|entry| entry.cost_for(model, prompt_tokens));
+    let report = tau_coding::usage::usage_over(&listed, group, since, &pricing);
+    if as_json {
+        print_json(&json!(report));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if report.rows.is_empty() {
+        let when = match days {
+            Some(days) => format!(" in the last {days} day{}", if days == 1 { "" } else { "s" }),
+            None => String::new(),
+        };
+        say!("No answers recorded in {}{when}.", scope(all, archived));
+        if !all {
+            say!("Use --all to add up every project.");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let heading = match by {
+        UsageGroup::Model => "Model",
+        UsageGroup::Day => "Day",
+        UsageGroup::Project => "Project",
+    };
+    let mut rows: Vec<Vec<String>> =
+        vec![vec![heading.to_owned(), "Answers".to_owned(), "In".to_owned(), "Out".to_owned(), "Cached".to_owned(), "Est. cost".to_owned()]];
+    rows.extend(report.rows.iter().map(usage_cells));
+    rows.push(usage_cells(&report.total));
+    print_table(&rows);
+    // Each of these is a way the total is smaller than it looks, so each is said.
+    let mut notes = Vec::new();
+    if report.shared_responses > 0 {
+        notes.push(format!(
+            "{} answers are carried by more than one file -- a fork and what it was forked from -- and are counted once.",
+            report.shared_responses
+        ));
+    }
+    if report.files_unread > 0 {
+        notes.push(format!("{} session file(s) were listed but could not be read, so nothing in them is in these figures.", report.files_unread));
+    }
+    if report.lines_skipped > 0 {
+        notes.push(format!("{} line(s) in those files are not entries this Tau can read.", report.lines_skipped));
+    }
+    if report.total.unpriced {
+        notes.push(
+            "Some answers have no price in the catalog: their rows show `unknown` and the total shows no figure rather than one that leaves them out."
+                .to_owned(),
+        );
+    }
+    for note in notes {
+        say!("\n{note}");
+    }
+    say!(
+        "\n{} session(s) of {} were read{}. Figures are what each provider reported; /session shows the same for one session.",
+        report.sessions_read,
+        scope(all, archived),
+        match days {
+            Some(days) => format!(", keeping the last {} day{}", days, if days == 1 { "" } else { "s" }),
+            None => String::new(),
+        }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One row as a person reads it. The last row of the table is the total, which is why `total` is
+/// not treated specially here: it is the same addition with more in it.
+fn usage_cells(row: &UsageRow) -> Vec<String> {
+    let cached =
+        if row.input_tokens > 0 && row.cached_input_tokens > 0 { format!("{}%", (100 * row.cached_input_tokens) / row.input_tokens) } else { "-".to_owned() };
+    let cost = match row.estimated_cost {
+        Some(cost) => format_cost(cost),
+        None if row.unpriced => "unknown".to_owned(),
+        None => "-".to_owned(),
+    };
+    vec![row.key.clone(), format!("{}", row.responses), format_tokens(row.input_tokens), format_tokens(row.output_tokens), cached, cost]
 }
 
 /// How a listing was scoped, for the sentence that says it found nothing.
@@ -758,6 +862,7 @@ async fn local(paths: &TauPaths, action: Option<String>, target: Vec<String>, ye
 pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     match command {
         Command::Sessions { all, archived, json, query } => sessions(paths, all, archived, json, query.as_deref()),
+        Command::Usage { all, archived, days, by, json } => usage(paths, all, archived, days, by, json),
         Command::Archive { session } => archive(paths, &session, true),
         Command::Unarchive { session } => archive(paths, &session, false),
         Command::Delete { session, yes, archived } => remove(paths, &session, yes, archived).await,

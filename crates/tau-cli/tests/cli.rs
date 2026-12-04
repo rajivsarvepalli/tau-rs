@@ -41,19 +41,18 @@ impl Sandbox {
         self.root.path().join("user/.tau")
     }
 
-    /// `tau` in the project, with the model's scripted turns, not started yet.
-    fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
-        let script = self.root.path().join("script.json");
-        let turns: Vec<Value> = answers.iter().map(|text| serde_json::json!({"text": text})).collect();
-        let text = serde_json::to_string(&turns).unwrap();
+    /// `tau` in the project, driven by a script given as JSON: what a test wants the provider to
+    /// have *reported* (usage, a stop reason) cannot be said with a list of answer texts.
+    fn command_with_script(&self, script: &str, arguments: &[&str]) -> Command {
+        let path = self.root.path().join("script.json");
         // Write only when the file does not already say this. A test that spawns several programs
         // builds their commands in turn, and each `write` truncates the one path before refilling it
         // -- so a child that starts between two of them can read an empty file and die with
         // `invalid fake provider script: EOF while parsing a value at line 1 column 0`, which is a
         // story about the test harness and not about the thing under test. `ubuntu-latest` found it;
         // a machine fast enough to finish each write before the next spawn never does.
-        if std::fs::read_to_string(&script).ok().as_deref() != Some(text.as_str()) {
-            std::fs::write(&script, text).unwrap();
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(script) {
+            std::fs::write(&path, script).unwrap();
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
         command
@@ -64,8 +63,14 @@ impl Sandbox {
             .env("HOME", self.root.path().join("user"))
             .env("TAU_HOME", self.root.path().join("user/.tau"))
             .env("TAU_NO_HANDOVER", "1")
-            .env("TAU_FAKE_PROVIDER", &script);
+            .env("TAU_FAKE_PROVIDER", &path);
         command
+    }
+
+    /// `tau` in the project, with the model's scripted turns, not started yet.
+    fn command(&self, answers: &[&str], arguments: &[&str]) -> Command {
+        let turns: Vec<Value> = answers.iter().map(|text| serde_json::json!({"text": text})).collect();
+        self.command_with_script(&serde_json::to_string(&turns).unwrap(), arguments)
     }
 
     /// Run `tau` in the project. `answers` are the model's scripted turns; `piped` is
@@ -78,6 +83,16 @@ impl Sandbox {
             child.stdin.take().unwrap().write_all(piped.as_bytes()).unwrap();
         }
         let output = child.wait_with_output().unwrap();
+        Run {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+
+    /// Run `tau` with a script of JSON turns, so the figures a provider reported are the test's.
+    fn tau_scripted(&self, script: &str, arguments: &[&str]) -> Run {
+        let output = self.command_with_script(script, arguments).stdin(Stdio::null()).output().unwrap();
         Run {
             status: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -241,6 +256,92 @@ fn a_session_is_found_by_what_was_said_in_it() {
     for key in ["id", "path", "messageCount", "createdAt", "updatedAt"] {
         assert!(all[0].get(key).is_some(), "a search result is a session row first, so it keeps {key}");
     }
+}
+
+/// What a model costs when the person says so. Two answers of 1.25k prompt and 100 output
+/// tokens, at `input = 3, output = 15` per million, are 0.009 dollars.
+#[test]
+fn usage_prices_the_answers_with_the_catalog_the_command_reads() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(
+        sandbox.tau_home().join("config.toml"),
+        r#"
+[[providers]]
+name = "fake"
+kind = "openai-compatible"
+base_url = "http://localhost:1"
+models = ["fake-model"]
+
+[providers.model_metadata.fake-model]
+cost = { input = 3, output = 15 }
+"#,
+    )
+    .unwrap();
+    let turn = serde_json::json!({"text": "done", "usage": {"input": 1_000, "output": 100, "cacheRead": 250}});
+    let script = format!("[{turn}]");
+    for prompt in ["one", "two"] {
+        let run = sandbox.tau_scripted(&script, &["-p", prompt]);
+        assert_eq!(run.status, 0, "{}", run.stderr);
+    }
+    let table = sandbox.tau(&[], &["usage"], None);
+    assert_eq!(table.status, 0, "{}", table.stderr);
+    let row = table.stdout.lines().find(|line| line.starts_with("fake/fake-model")).unwrap_or_else(|| panic!("no row for the model:\n{}", table.stdout));
+    assert!(row.contains("$0.0090"), "two answers at the prices written down: {row}");
+    assert!(!table.stdout.contains("no price in the catalog"), "nothing was left unpriced:\n{}", table.stdout);
+}
+
+/// What a model costs when nobody says so, and what the addition covers.
+#[test]
+fn usage_adds_up_the_answers_a_project_has_paid_for() {
+    let sandbox = Sandbox::new();
+    let turn = serde_json::json!({"text": "done", "usage": {"input": 1_000, "output": 100, "cacheRead": 250}});
+    let script = format!("[{turn}]");
+    for prompt in ["one task", "two task"] {
+        let run = sandbox.tau_scripted(&script, &["-p", prompt]);
+        assert_eq!(run.status, 0, "{}", run.stderr);
+    }
+
+    let table = sandbox.tau(&[], &["usage"], None);
+    assert_eq!(table.status, 0, "{}", table.stderr);
+    let row = table.stdout.lines().find(|line| line.starts_with("fake/fake-model")).unwrap_or_else(|| panic!("no row for the model:\n{}", table.stdout));
+    // Prompt tokens are fresh input plus what the cache served, so 1.25k an answer.
+    assert!(row.contains("2") && row.contains("2.5k") && row.contains("200"), "one row, both answers: {row}");
+    assert!(row.contains("20%"), "a fifth of the prompt was a cache read: {row}");
+    assert!(row.contains("unknown"), "this model is on nobody's price list: {row}");
+    assert!(table.stdout.contains("no price in the catalog"), "and the table says why:\n{}", table.stdout);
+
+    // The same answer as data, for a script.
+    let json = sandbox.tau(&[], &["usage", "--json"], None);
+    let report: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(report["groupBy"], "model");
+    assert_eq!(report["total"]["responses"], 2);
+    assert_eq!(report["total"]["inputTokens"], 2_500);
+    assert_eq!(report["total"]["cachedInputTokens"], 500);
+    assert_eq!(report["total"]["estimatedCost"], Value::Null, "an unknown price is null, not 0");
+    assert_eq!(report["total"]["unpriced"], true);
+
+    // Grouped by day, both answers are from today, and a scope of one day keeps them.
+    let daily = sandbox.tau(&[], &["usage", "--by", "day", "--days", "1", "--json"], None);
+    let report: Value = serde_json::from_str(&daily.stdout).unwrap();
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "one day, one row: {rows:?}");
+    assert_eq!(rows[0]["responses"], 2);
+
+    // `--days` counts whole days, and 0 is a day of nothing.
+    let none = sandbox.tau(&[], &["usage", "--days", "0"], None);
+    assert_eq!(none.status, 1, "{}", none.stdout);
+    assert!(none.stderr.contains("at least 1"), "{}", none.stderr);
+
+    // An archived session is out of the ordinary scope and in the archived one, which is the same
+    // rule `tau sessions` has: the figures follow the list, not the other way round.
+    let ids = sandbox.sessions();
+    let archived = sandbox.tau(&[], &["archive", ids[0]["id"].as_str().unwrap()], None);
+    assert_eq!(archived.status, 0, "{}", archived.stderr);
+    let kept: Value = serde_json::from_str(&sandbox.tau(&[], &["usage", "--json"], None).stdout).unwrap();
+    assert_eq!(kept["total"]["responses"], 1, "the archived answer is not in this scope");
+    let hidden: Value = serde_json::from_str(&sandbox.tau(&[], &["usage", "--archived", "--json"], None).stdout).unwrap();
+    assert_eq!(hidden["total"]["responses"], 1, "and it is in the archived one");
 }
 
 #[test]

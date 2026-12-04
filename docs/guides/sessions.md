@@ -153,6 +153,34 @@ the path of a file, like `tau export` does. `--archived` lets it find one of the
 of this directory, because an archived session is the usual thing to be finished with, and being
 told to bring it back first in order to delete it would be a joke.
 
+## What it cost
+
+```bash
+tau usage                    # this directory, one row per model
+tau usage --by day           # the shape of the last few days
+tau usage --all --days 7     # every project, the answers from this week
+```
+
+`/session` totals the conversation you are in. `tau usage` totals the files: it reads the sessions
+in the scope and adds up what each provider reported for each answer, priced with the catalog the
+running `tau` has. Two things make the two numbers differ, both of them on purpose:
+
+- **The whole file, not the branch you kept.** An answer you retried away from still cost what it
+  cost, so it is in the total; `/session` shows the branch you are on.
+- **One response, wherever it is written.** `/fork` copies its parent's entries with their ids, so
+  the same answer sits in two files. The addition counts each id once and says how many were
+  copies. Adding the files together would bill the shared history twice.
+
+Where the catalog has no price for a model, that row shows `unknown` and the total shows no figure
+at all: a cost that quietly skipped the unpriced answers reads like a cheap month. `--json` says
+the same thing as `estimatedCost: null` with `unpriced: true` beside it, and reports
+`sharedResponses`, `filesUnread` and `linesSkipped` so a total that is short says how.
+
+The scope is the scope of the lists — this directory, `--all` projects, or `--archived` — and
+`--days N` keeps the answers from the last N whole days, judged by when each answer was written.
+A session with no answers in it is still counted as read, because "I looked at three sessions and
+found nothing" is a different statement from "there were no sessions".
+
 ## Sessions of the Python version
 
 If the Python version of Tau has used the same `~/.tau`, its sessions are in the lists too,
