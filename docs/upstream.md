@@ -250,7 +250,7 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how. Six of the twenty-two examples here are the Python
+  [the guide](guides/extensions.md) shows how. Six of the twenty-three examples here are the Python
   version's own six, rewritten. The rest are things this version's examples do that it has no
   equivalent for: `search`, `checkpoints`, `background`, `plan-mode`, `recall`, `tasks`, `budget`,
   `changes`, `git-context`, `seen-before-write`, `keep-secrets`, `format-on-write`, `hands-off` and
