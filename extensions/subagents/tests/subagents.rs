@@ -27,6 +27,14 @@ fn answers(scripted: &ScriptedSession) -> Vec<String> {
         .collect()
 }
 
+/// Ask the session a slash command and take what it answered.
+async fn run(scripted: &ScriptedSession, command: &str) -> String {
+    match scripted.session.run_command(command).await.unwrap() {
+        tau_coding::commands::CommandOutcome::Done(Some(answer)) => answer,
+        other => panic!("{command} answered {other:?}"),
+    }
+}
+
 fn tool_names(request: &tau_ai::StreamRequest) -> Vec<String> {
     let mut names: Vec<String> = request.tools.iter().map(|tool| tool.name.clone()).collect();
     names.sort();
@@ -164,4 +172,113 @@ async fn the_turn_limit_reaches_the_child_and_not_only_the_parent() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("nothing to report"), "{}", said[0]);
     assert!(said[0].contains("max_turns"), "the reason travels with the answer:\n{}", said[0]);
+}
+
+/// The run is written down where the session can read it back: the child is not saved, and Tau's
+/// own totals read the files on disk, so this record is the only trace a question leaves.
+#[tokio::test]
+async fn a_child_run_is_recorded_in_the_session_that_asked_for_it() {
+    let scripted = ScriptedSession::open(
+        vec![
+            FakeTurn::tool_call("subagent", json!({"task": "Where does the rate limiter watch the queue?"})),
+            FakeTurn::text("limiter.py:44."),
+            FakeTurn::text("It is limiter.py:44."),
+        ],
+        vec![extension()],
+    )
+    .await
+    .unwrap();
+    scripted.ask("find the limiter").await.unwrap();
+
+    let said = run(&scripted, "/subagents").await;
+    // The question, the outcome and the figures, in the session that will still exist tomorrow.
+    assert!(said.contains("Subagents asked in this session: 1"), "{said}");
+    assert!(said.contains("answered"), "{said}");
+    assert!(said.contains("Where does the rate limiter watch the queue?"), "{said}");
+    assert!(said.contains("scripted/scripted-model"), "{said}");
+    assert!(said.contains("cost unknown"), "an unpriced model is not shown as free: {said}");
+    // And it says where these numbers are *not*, which is the thing a person comparing costs needs.
+    assert!(said.contains("not saved") && said.contains("tau usage"), "the limits of the record: {said}");
+
+    // The question text lives in the session's own entries, so `tau sessions --query` and `/recall`
+    // can find a session by a question it asked somewhere else.
+    let found = scripted.session.custom_data("subagent");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0]["task"].as_str().unwrap().contains("rate limiter"), "{:?}", found[0]);
+    assert_eq!(found[0]["outcome"], "answered", "{:?}", found[0]);
+}
+
+#[tokio::test]
+async fn two_runs_add_up_and_an_unpriced_one_takes_the_total_off() {
+    let scripted = ScriptedSession::open(
+        vec![
+            FakeTurn::tool_call("subagent", json!({"task": "first question"})),
+            FakeTurn::text("a"),
+            FakeTurn::tool_call("subagent", json!({"task": "second question"})),
+            FakeTurn::text("b"),
+            FakeTurn::text("both answered"),
+        ],
+        vec![extension()],
+    )
+    .await
+    .unwrap();
+    scripted.ask("ask twice").await.unwrap();
+
+    let said = run(&scripted, "/subagents").await;
+    assert!(said.contains("Subagents asked in this session: 2"), "{said}");
+    assert!(said.contains("1.") && said.contains("2."), "each run is its own line: {said}");
+    assert!(said.contains("total:"), "{said}");
+    assert!(said.contains("cost unknown"), "{said}");
+}
+
+#[tokio::test]
+async fn a_session_that_asked_nothing_says_so() {
+    let scripted = ScriptedSession::open(vec![FakeTurn::text("no questions asked")], vec![extension()]).await.unwrap();
+    scripted.ask("get on with it").await.unwrap();
+    let said = run(&scripted, "/subagents").await;
+    assert!(said.starts_with("No subagent has been asked anything in this session."), "{said}");
+    // An argument is answered rather than ignored, because `/subagents extra` looks like it means
+    // something and quietly doing otherwise is the worst reply.
+    let extra = run(&scripted, "/subagents extra").await;
+    assert!(extra.contains("takes no arguments"), "{extra}");
+}
+
+#[tokio::test]
+async fn the_transcript_shows_which_question_was_asked_and_what_came_back() {
+    use tau_coding::extensions::prelude::ToolRenderer;
+    use tau_coding::extensions::{ToolCallView, ToolResultView};
+
+    let scripted = ScriptedSession::open(vec![FakeTurn::text("nothing")], vec![extension()]).await.unwrap();
+    let arguments = scripted.session.messages();
+    let _ = arguments;
+    let renderer = tau_ext_subagent::SubagentRenderer;
+    let call = serde_json::json!({"task": "Which files touch the payment gateway?", "timeoutSeconds": 90});
+    let object = match call {
+        serde_json::Value::Object(map) => map,
+        other => panic!("{other}"),
+    };
+    let view = ToolCallView { name: "subagent", arguments: &object, title: "subagent", cwd: &scripted.cwd };
+    let line = renderer.render_call(&view).expect("a call with a task renders");
+    assert!(line.contains("Which files touch the payment gateway?"), "{line}");
+    assert!(line.contains("90s limit"), "the bound belongs on the line: {line}");
+
+    let answer = "Subagent on scripted/scripted-model answered in 1 responses, 0 tool calls, 0 in / 0 out (cost unknown).\n\nIt is in gateway.py:12, and the tests are next to it.";
+    let result = ToolResultView { name: "subagent", text: answer, is_error: false, expanded: false };
+    let rendered = renderer.render_result(&result).expect("an answer renders");
+    assert!(rendered.starts_with("Subagent on scripted/scripted-model answered"), "{rendered}");
+    assert!(rendered.contains("gateway.py:12"), "the collapsed view still shows the finding: {rendered}");
+    // Opening the fold gives the whole thing back, which is what a fold promises.
+    let opened = ToolResultView { name: "subagent", text: answer, is_error: false, expanded: true };
+    assert!(renderer.render_result(&opened).is_none(), "expanded means the raw text");
+    let refused = ToolResultView { name: "subagent", text: "`task` is the question the child is given, and it is empty.", is_error: true, expanded: false };
+    assert!(renderer.render_result(&refused).is_none(), "a refusal is not summarised");
+}
+
+/// `/subagents` is the extension's name; a built-in answering to it would shadow it.
+#[test]
+fn subagents_is_a_name_no_built_in_command_answers_to() {
+    let reserved = tau_coding::commands::reserved_command_names();
+    for name in ["subagents", "subagent"] {
+        assert!(!reserved.contains(&name), "{name} belongs to a built-in command");
+    }
 }

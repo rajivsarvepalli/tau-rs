@@ -58,7 +58,10 @@ holds back shell commands that are hard to undo. The rest are named for what the
   context of its own, and hands back only what it concluded: the forty files it read on the way never
   enter yours. The child is a clean room — not saved, no project instructions, skills, memory or
   other extensions, no tools beyond the four built into Tau, and no children of its own — with a turn
-  limit and a time limit that are reported when hit rather than hidden.
+  limit and a time limit that are reported when hit rather than hidden. Each run is written into the
+  session that asked for it — the question, the outcome, the tokens and the cost — because the child
+  is not saved anywhere and Tau's own totals read the files on disk; `/subagents` reads those records
+  back and adds them up, saying plainly that `/session` and `tau usage` do not include them.
 - [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
   can see, and reads it back from the conversation so a resume does not lose it.
 - [changes](../../extensions/changes/src/lib.rs) answers "which files did we touch" from the

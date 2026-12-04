@@ -2284,3 +2284,43 @@ the request and starting at 1, which is what the CLI documents. The test that ap
 was reading the shared script wrong — after the child stopped, the *parent* went on consuming the
 remaining scripted turns, so counting all requests measured the wrong session. It counts requests
 whose system prompt carries the subagent brief instead.
+
+### 78. A subagent's cost is written down somewhere
+
+The `subagent` tool had a hole in it the moment it worked: the child is *ephemeral* by design, and
+every cost figure in Tau — `/session`, the sidebar, `tau usage` — is added up out of session files on
+disk. So a day of questions asked of children was a day of spending with no trace. The answer was not
+to save the children (that undoes the clean room, and fills the lists with throwaway sessions); it
+was to record in the *asking* session what each one was asked and what it cost.
+
+One custom entry per run (`subagent`), carrying the task text, the outcome, the model, the token
+figures, the cost when the catalog knows it, the two limits, the tools given and refused, and whether
+the child came to rest when closed. The same structure is the tool call's `details`, so the transcript
+and the record cannot tell two stories about one run.
+
+Three things that fall out of putting it there:
+
+- **The question is findable.** `tau sessions --query "rate limiter"` and `/recall` read what a
+  session says, and the brief the child was given is now among it. Where did I ask about the gateway?
+  answered by the session that asked, not by the vanished one that answered.
+- **`/subagents` adds them up**, and follows the rule used everywhere else in Tau: one unpriced run
+  takes the cost off the total rather than being counted as free.
+- **The record says what it is not.** The last line tells you the children were not saved and that
+  `/session` and `tau usage` do not include these figures. A list of costs that reads like *the* costs
+  would be worse than no list, because it would be believed.
+
+The tool renderer is the same information shaped for a glance: the question quoted, the bounds that
+will bite, and in the collapsed result the header plus the first line of the answer — the finding, not
+the whole report. Opening the fold returns the raw text, and a refusal is never folded: every word of
+`Not given to the child: …` is the thing the parent has to change.
+
+Two small naming decisions. The command is `/subagents`, plural, while the tool is `subagent`: the
+tool asks for one answer and the command lists several, and giving them the same name would make
+`/subagent` look like a mistake. And `/subagents extra` answers that it takes no arguments rather
+than quietly listing anyway — a command that ignores what you typed is how people lose trust in
+flags.
+
+Checked rather than assumed: with the `append_custom_entry` call made conditional on `false`, both
+`a_child_run_is_recorded_in_the_session_that_asked_for_it` and
+`two_runs_add_up_and_an_unpriced_one_takes_the_total_off` fail; restored, all ten of the extension's
+tests pass.
