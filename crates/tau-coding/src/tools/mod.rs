@@ -75,6 +75,16 @@ impl ToolEnv {
 }
 
 /// The default tools, in the order `read`, `write`, `edit`, `bash`.
+/// The names of the tools every session has, before any extension adds one.
+///
+/// Something that starts a *second* session — a subagent answering one question in its own context
+/// — has to say what that child may use, and the answer is these four: extensions are not loaded
+/// into a child, so a tool from one cannot be handed over, and a child that could grant itself
+/// tools would not be the bounded thing anyone asked for.
+pub fn built_in_tool_names() -> Vec<&'static str> {
+    vec!["read", "write", "edit", "bash"]
+}
+
 pub fn coding_tools(env: &ToolEnv) -> Vec<AgentTool> {
     vec![read::read_tool(env.clone()), write::write_tool(env.clone()), edit::edit_tool(env.clone()), bash::bash_tool(env.clone())]
 }
@@ -106,5 +116,7 @@ mod tests {
         assert_eq!(env.image_support(), ImageSupport::Unsupported, "clones share the setting");
         let names: Vec<String> = coding_tools(&env).into_iter().map(|tool| tool.name).collect();
         assert_eq!(names, ["read", "write", "edit", "bash"]);
+        // The list something else trusts to say what a child session may be given is this list.
+        assert_eq!(built_in_tool_names(), names, "built_in_tool_names has drifted from coding_tools");
     }
 }

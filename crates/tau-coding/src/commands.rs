@@ -39,7 +39,7 @@ const fn spec_with(
 pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("help", "/help", "List the commands.", &["?"], &["commands"]),
     spec_with("new", "/new", "Start a new session.", &[], &["clear", "reset"]),
-    spec_with("resume", "/resume [session-id]", "Resume a previous session.", &[], &["history", "previous", "sessions"]),
+    spec_with("resume", "/resume [id or name]", "Resume a previous session.", &[], &["history", "previous", "sessions"]),
     spec_with("tree", "/tree", "Go back to an earlier point of this session.", &[], &["branch", "history", "fork"]),
     spec_with(
         "retry",

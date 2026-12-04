@@ -1,0 +1,25 @@
+[package]
+name = "tau-ext-subagent"
+description = "Tau extension: ask one question of a second session, so the forty files it reads never enter your context."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tau-coding = { path = "../../crates/tau-coding" }
+tau-ai = { path = "../../crates/tau-ai" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[dev-dependencies]
+tau-agent = { path = "../../crates/tau-agent" }
+tau-ai = { path = "../../crates/tau-ai" }
+tau-coding = { path = "../../crates/tau-coding", features = ["testing"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

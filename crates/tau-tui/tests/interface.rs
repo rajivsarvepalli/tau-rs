@@ -125,14 +125,23 @@ impl Harness {
     }
 
     /// Handle everything that happens until the interface and the session are quiet.
+    ///
+    /// Quiet means *nothing is outstanding*: a run going, or a call the interface asked of the
+    /// session and has not been answered. It does not mean "eighty milliseconds went by", which is
+    /// what it used to mean, and which a loaded runner can spend inside a rename: the answer to
+    /// `/name` had been written to the session file and had not reached the transcript yet, so the
+    /// test concluded there was nothing more coming. `main` failed that way on Windows twice.
     async fn settle(&mut self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             match tokio::time::timeout(Duration::from_millis(80), self.app.next()).await {
                 Ok(Incoming::Message(message)) => self.app.on_message(message),
                 Ok(Incoming::Event(event)) => self.app.on_session_event(*event),
-                Err(_) if self.app.session().is_some_and(|session| session.is_running()) => {}
+                Err(_) if self.app.awaiting_submission() || self.app.session().is_some_and(|session| session.is_running()) => {}
                 Err(_) => break,
             }
+            // A wait with no bound is a hung test, which is a worse report than a failed one.
+            assert!(tokio::time::Instant::now() < deadline, "the interface never came to rest:\n{}", self.screen().join("\n"));
         }
     }
 
@@ -237,6 +246,26 @@ async fn commands_complete_as_they_are_typed_and_run_in_the_session() {
     ui.assert_shows("Parser work ·");
     ui.enter("/hotkeys").await;
     ui.assert_shows("show or hide thinking");
+}
+
+/// What the harness's own quiet depends on: a command that has been asked and not answered is not
+/// an idle interface. This is the invariant `settle` waits on, so it is checked rather than trusted
+/// — the race it replaces failed `"Session renamed: Parser work" is not on screen` twice on
+/// `windows-latest` and once on `ubuntu-latest`, on a machine that spent the eighty milliseconds of
+/// quiet the test used to call "done" inside the rename.
+#[tokio::test]
+async fn a_command_still_out_with_the_session_is_not_idle() {
+    let mut ui = Harness::start(Vec::new(), |_, _| {}).await;
+    assert!(!ui.app.awaiting_submission(), "a settled interface is waiting for nothing");
+    ui.type_text("/name Parser work");
+    ui.press(KeyCode::Enter);
+    // Nothing has answered yet: the call is out with the session, and the tab says so.
+    assert!(ui.app.awaiting_submission(), "Enter asked, and no answer has come");
+    assert!(!ui.app.tab_title().starts_with("tau"), "a tab in another window shows work: {:?}", ui.app.tab_title());
+    ui.settle().await;
+    assert!(!ui.app.awaiting_submission(), "the answer was handled, so the wait is over");
+    ui.assert_shows("Session renamed: Parser work");
+    assert!(ui.app.tab_title().starts_with("tau"), "idle again: {:?}", ui.app.tab_title());
 }
 
 /// `/find` answers "what scrolled past", so it is asked of the conversation and not of the lines
@@ -1089,6 +1118,9 @@ async fn a_question_with_choices_also_takes_the_answer_typed_in_stead() {
     let color = tokio::spawn(async move { bridge.select_or_type("Which color?", &["red".to_owned(), "green".to_owned()]).await });
     ui.until("the question", |ui| ui.shows("Which color?")).await;
     ui.clock.keyboard_goes_quiet();
+    // Two options and nothing typed: the count says 2. It said "2 of 3" while the typed row was
+    // counted in the total before there was any text to put in it.
+    assert!(!ui.shows("of 3"), "the help line does not offer a row that is not there:\n{}", ui.screen().join("\n"));
     // Typing still filters, and the words themselves are offered underneath what they match.
     ui.type_text("purple");
     ui.assert_shows("purple");

@@ -60,6 +60,96 @@ pub fn format_time(timestamp_ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The sessions whose file last changed more than `days` whole days before `now_ms`.
+///
+/// Age is when the file last changed and not when the conversation started: a session opened once
+/// and left is what a retention rule is meant for, and one worked in yesterday is not. `now_ms`
+/// is given rather than read so the rule can be tested at a boundary, which is the only place a
+/// rule about time has anything to say. A `days` below 1 asks for nothing at all, because this
+/// feeds a delete and the safe answer to a nonsense question is the small one.
+pub fn older_than(sessions: &[SessionInfo], days: i64, now_ms: i64) -> Vec<&SessionInfo> {
+    const DAY_MS: i64 = 86_400_000;
+    if days < 1 {
+        return Vec::new();
+    }
+    let cutoff = now_ms - days.saturating_mul(DAY_MS);
+    sessions.iter().filter(|session| session.updated_at < cutoff).collect()
+}
+
+/// What a read of the session files on disk found.
+///
+/// [`SessionManager::list`] answers "what sessions does this folder have", and a file with nothing
+/// readable in it is not a session by that question's rules: it is skipped. So a conversation that
+/// has *vanished* — a write that died halfway, a file emptied by hand — is in no list, in no picker
+/// and answered for by no command. `tau doctor` is where the folder is asked instead of the list,
+/// and this is what it finds.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHealth {
+    /// Files that look like sessions, because of where and what they are named.
+    pub files: usize,
+    /// Files that would not open at all: a directory in the way, permissions, something vanished
+    /// between the listing and the read.
+    pub unread: usize,
+    /// Files that opened and hold no entry a session can be made of. These are the vanished ones:
+    /// the listing does not show them, so nothing else says they exist.
+    pub empty: usize,
+    /// Lines that are not JSON, or not an entry this Tau reads. Some are expected: the Python
+    /// version writes entries this version ignores, and a damaged line is skipped rather than
+    /// closing the file (see [`tau_agent::session::parse_session`]).
+    pub lines_skipped: u64,
+    /// How many files had at least one such line.
+    pub files_with_skipped: usize,
+    /// The files behind `unread` and `empty`, worst first, up to a few. A count without an example
+    /// is a search the person has to do themselves. Lines that were only skipped are not named:
+    /// they are counted, and pointing at them would send someone to fix what the reader handles.
+    pub named: Vec<String>,
+}
+
+impl SessionHealth {
+    /// Whether anything here deserves the phrase "needs attention". A few unreadable lines do not:
+    /// they are what the reader is built to skip, and calling them a problem would train people to
+    /// ignore the report.
+    pub fn has_problems(&self) -> bool {
+        self.unread > 0 || self.empty > 0
+    }
+}
+
+/// Read these files and say what they turned out to hold.
+///
+/// This costs a read of every file, which is what `tau sessions --query` already pays and `tau
+/// doctor` can too: the alternative is a check that reports the folder is fine because it never
+/// looked inside anything.
+pub fn check_sessions(files: &[PathBuf]) -> SessionHealth {
+    // (name, damage) per file, worst first: a session that will not open outranks one that merely
+    // holds nothing, because the first may have had something in it.
+    let mut damaged: Vec<(String, u64)> = Vec::new();
+    let mut health = SessionHealth { files: files.len(), ..SessionHealth::default() };
+    for path in files {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            health.unread += 1;
+            damaged.push((name, u64::MAX));
+            continue;
+        };
+        let read = tau_agent::session::parse_session(&text);
+        let skipped = read.skipped.len() as u64;
+        health.lines_skipped += skipped;
+        if skipped > 0 {
+            health.files_with_skipped += 1;
+        }
+        if read.entries.is_empty() {
+            health.empty += 1;
+            damaged.push((name, u64::MAX - 1));
+        }
+    }
+    damaged.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    health.named = damaged.into_iter().take(NAMED_PROBLEMS).map(|(name, _)| name).collect();
+    health
+}
+
+/// How many damaged sessions `tau doctor` names. Enough to start looking from, not a page.
+const NAMED_PROBLEMS: usize = 3;
 /// A new session id.
 pub fn new_session_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -161,10 +251,12 @@ struct CacheFile {
 /// Why a session could not be found.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FindError {
-    #[error("Unknown session: {0}")]
+    #[error("Unknown session: {0}. Tau knows one by its id, the beginning of an id, the path of its file, or the name it was given.")]
     NotFound(String),
     #[error("Session id {prefix} is ambiguous: {}", matches.join(", "))]
     Ambiguous { prefix: String, matches: Vec<String> },
+    #[error("More than one session is named {name}: {}. Name one by its id.", matches.join(", "))]
+    AmbiguousName { name: String, matches: Vec<String> },
     #[error("Session {0} is archived. Bring it back with `tau unarchive {0}`.")]
     Archived(String),
     #[error("{0}")]
@@ -469,6 +561,36 @@ impl SessionManager {
 
     /// The sessions in one directory. Those of the Python version get the names it gave
     /// them, and count as archived when it archived them.
+    /// Every session-shaped file under the sessions directory, whether or not any listing shows
+    /// it: `<project>/<id>.jsonl`, the same under each project's `archive`, and nothing else. The
+    /// Python version's `index.jsonl` files are not sessions — they are its list of them — and
+    /// neither are the dot-prefixed lock files a session leaves beside itself.
+    ///
+    /// `list` cannot answer this question, because it is the listing that decides a file with
+    /// nothing readable in it is not a session. Checking the folder is how a conversation that has
+    /// vanished from every list is found at all.
+    pub fn session_files(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut directories = vec![self.paths.sessions_dir()];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                if name.starts_with('.') || !name.ends_with(".jsonl") || name == PYTHON_INDEX || name == PYTHON_ARCHIVE {
+                    continue;
+                }
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+
     fn listed(&self, directory: &Path) -> Vec<SessionInfo> {
         let mut sessions = list_directory(directory);
         if sessions.iter().any(|session| session.python_format) {
@@ -549,26 +671,60 @@ impl SessionManager {
         }
     }
 
-    /// Find a session by id or unique id prefix: in the project at `cwd` first, then anywhere.
+    /// Find a session by id, unique id prefix, or name: in the project at `cwd` first, then
+    /// anywhere.
     ///
-    /// A whole id is looked for everywhere before anything is taken for a prefix. So the name
-    /// of a session that exists, here, in another project or in an archive, never opens a
-    /// different session whose id merely begins the same way.
-    pub fn find(&self, cwd: Option<&Path>, id_or_prefix: &str) -> Result<SessionInfo, FindError> {
-        let wanted = id_or_prefix.trim();
-        validate_session_id(wanted).map_err(FindError::Invalid)?;
+    /// A whole id is looked for everywhere before anything is taken for a prefix, and any id is
+    /// looked for before any name. So the name of a session that exists, here, in another project
+    /// or in an archive, never opens a different session whose id merely begins the same way, and a
+    /// session called `notes` never hides a session whose id is `notes`.
+    pub fn find(&self, cwd: Option<&Path>, id_or_prefix_or_name: &str) -> Result<SessionInfo, FindError> {
+        let wanted = id_or_prefix_or_name.trim();
         let here = cwd.map(|cwd| self.list(cwd)).unwrap_or_default();
         let everywhere = self.list_all();
-        if let Some(exact) = here.iter().chain(&everywhere).find(|session| session.id == wanted) {
-            return Ok(exact.clone());
+        // The id rules are asked only of a string that could be an id at all. A name with a space in
+        // it cannot be one, and "invalid session id" is not the answer to "which session is called
+        // Payments retry" -- it is a refusal to be asked in the way the person remembers it.
+        if validate_session_id(wanted).is_ok() {
+            if let Some(exact) = here.iter().chain(&everywhere).find(|session| session.id == wanted) {
+                return Ok(exact.clone());
+            }
+            if self.is_archived_anywhere(wanted) {
+                return Err(FindError::Archived(wanted.to_owned()));
+            }
+            if let Some(found) = Self::pick(&here, wanted)? {
+                return Ok(found);
+            }
+            if let Some(found) = Self::pick(&everywhere, wanted)? {
+                return Ok(found);
+            }
         }
-        if self.is_archived_anywhere(wanted) {
-            return Err(FindError::Archived(wanted.to_owned()));
+        Self::by_name(&here, &everywhere, wanted)?.ok_or_else(|| FindError::NotFound(wanted.to_owned()))
+    }
+
+    /// The session whose name is `wanted`, this project's first and then any other's.
+    ///
+    /// A name is matched as it is stored -- whitespace collapsed, case ignored -- because whoever
+    /// types it is remembering a phrase rather than a key. Two sessions with the same name are
+    /// never decided between by taking the newest: the ids are printed and the person chooses,
+    /// which is the same rule an ambiguous id prefix follows.
+    fn by_name(here: &[SessionInfo], everywhere: &[SessionInfo], wanted: &str) -> Result<Option<SessionInfo>, FindError> {
+        let wanted = normalize_session_name(wanted).to_lowercase();
+        if wanted.is_empty() {
+            return Ok(None);
         }
-        if let Some(found) = Self::pick(&here, wanted)? {
-            return Ok(found);
+        for scope in [here, everywhere] {
+            let named: Vec<&SessionInfo> =
+                scope.iter().filter(|session| session.name.as_deref().map(str::to_lowercase).as_deref() == Some(wanted.as_str())).collect();
+            match named.len() {
+                0 => continue,
+                1 => return Ok(named.first().map(|session| (*session).clone())),
+                _ => {
+                    return Err(FindError::AmbiguousName { name: wanted, matches: named.into_iter().map(|session| session.id.clone()).collect() });
+                }
+            }
         }
-        Self::pick(&everywhere, wanted)?.ok_or_else(|| FindError::NotFound(wanted.to_owned()))
+        Ok(None)
     }
 
     fn move_session(&self, session: &SessionInfo, archive: bool) -> Result<PathBuf, String> {
@@ -954,7 +1110,10 @@ mod tests {
         std::fs::remove_file(manager.project_dir(&there).join("archive/abc.jsonl")).unwrap();
         assert!(matches!(manager.find(Some(&here), "abc"), Err(FindError::Ambiguous { .. })));
         assert_eq!(manager.find(None, "nope"), Err(FindError::NotFound("nope".into())));
-        assert!(matches!(manager.find(None, "../etc"), Err(FindError::Invalid(_))));
+        // A string that is no id and no name is refused, and the answer names what it could have
+        // been. It used to be "invalid session id", which was true of the question and no help at
+        // all to someone who had named a session `Payments retry`.
+        assert_eq!(manager.find(None, "../etc"), Err(FindError::NotFound("../etc".into())));
         assert!(manager.session_path(&here, "a/b").is_err());
     }
 
@@ -1085,6 +1244,140 @@ mod tests {
         assert!(manager.rename(&again, "   ").await.is_err());
     }
 
+    #[tokio::test]
+    async fn a_session_is_found_by_the_name_it_was_given() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let here = root.path().join("here");
+        let there = root.path().join("there");
+        for directory in [&here, &there] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        write_session(&manager, &here, "abc-111", vec![SessionEntry::name_kind("Payments retry")]).await;
+        write_session(&manager, &here, "abc-222", vec![SessionEntry::name_kind("Nightly sweep")]).await;
+        write_session(&manager, &there, "xyz-999", vec![SessionEntry::name_kind("Rate limiter")]).await;
+
+        // A name holds a space, which no id can: it is the thing a person remembers.
+        assert_eq!(manager.find(Some(&here), "Payments retry").unwrap().id, "abc-111");
+        // What is typed is read as the name was stored: collapsed whitespace, case ignored.
+        assert_eq!(manager.find(Some(&here), "  payments   RETRY ").unwrap().id, "abc-111");
+        // Another project's name opens, once this project's ids and names are done with.
+        assert_eq!(manager.find(Some(&here), "Rate limiter").unwrap().id, "xyz-999");
+        // A name never displaces an id. `abc-222` is both, and is answered as an id.
+        assert_eq!(manager.find(Some(&here), "abc-222").unwrap().id, "abc-222");
+        // Nothing matches: the refusal says what it tried.
+        assert_eq!(manager.find(Some(&here), "nothing called this"), Err(FindError::NotFound("nothing called this".into())));
+    }
+
+    #[tokio::test]
+    async fn two_sessions_with_one_name_are_decided_by_the_person_and_not_by_the_clock() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let here = root.path().join("here");
+        std::fs::create_dir_all(&here).unwrap();
+        write_session(&manager, &here, "aaa-1", vec![SessionEntry::name_kind("Tidy up")]).await;
+        write_session(&manager, &here, "bbb-2", vec![SessionEntry::name_kind("tidy   up")]).await;
+
+        // The newest would be the easy guess and the wrong one: a name that fits two sessions is
+        // answered with both ids, newest first as the listing has them, which is how an ambiguous id prefix is answered.
+        assert_eq!(
+            manager.find(Some(&here), "Tidy up"),
+            Err(FindError::AmbiguousName { name: "tidy up".into(), matches: vec!["bbb-2".into(), "aaa-1".into()] })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_holds_nothing_is_found_by_the_check_and_not_by_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        write_session(&manager, &cwd, "good", vec![SessionEntry::name_kind("kept")]).await;
+        // A write that died before anything landed, or a file emptied by hand: the listing's answer
+        // is that there is no session here, which is true of the list and false of the folder.
+        std::fs::write(directory.join("blank.jsonl"), "").unwrap();
+
+        let files = manager.session_files();
+        assert_eq!(files.len(), 2, "the folder holds two session-shaped files: {files:?}");
+        assert_eq!(manager.list(&cwd).iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["good"], "and the listing shows one");
+
+        let health = check_sessions(&files);
+        assert_eq!((health.files, health.unread, health.empty), (2, 0, 1), "{health:?}");
+        assert!(health.has_problems());
+        assert_eq!(health.named, ["blank"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_will_not_open_is_counted_as_one_that_will_not_open() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let directory = manager.project_dir(&root.path().join("project"));
+        std::fs::create_dir_all(&directory).unwrap();
+        // The listing is taken from a read of the folder, so the file it names can be gone by the
+        // time the check gets to it. That is reported rather than dropping the count.
+        let health = check_sessions(&[directory.join("gone.jsonl")]);
+        assert_eq!((health.files, health.unread, health.empty), (1, 1, 0), "{health:?}");
+        assert!(health.has_problems());
+        assert_eq!(health.named, ["gone"]);
+    }
+
+    #[tokio::test]
+    async fn lines_that_are_not_entries_are_counted_but_are_not_a_problem() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        write_session(&manager, &cwd, "torn", vec![SessionEntry::name_kind("kept")]).await;
+        let path = manager.session_path(&cwd, "torn").unwrap();
+        // One line of an interrupted write after the real entries. The reader skips it and keeps the
+        // session, so this is said and not counted as damage.
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{{\"id\":\"half\",\"type\":\"messag").unwrap();
+
+        let health = check_sessions(&manager.session_files());
+        assert_eq!((health.files, health.empty, health.unread), (1, 0, 0), "{health:?}");
+        assert_eq!((health.lines_skipped, health.files_with_skipped), (1, 1), "{health:?}");
+        assert!(!health.has_problems(), "a skipped line is what the reader is built to skip");
+        assert!(health.named.is_empty(), "nothing here deserves a name: {:?}", health.named);
+    }
+
+    #[tokio::test]
+    async fn only_the_worst_few_sessions_are_named() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        std::fs::create_dir_all(&directory).unwrap();
+        for index in 0..6 {
+            std::fs::write(directory.join(format!("blank{index}.jsonl")), "").unwrap();
+        }
+        let health = check_sessions(&manager.session_files());
+        assert_eq!(health.files, 6);
+        assert_eq!(health.empty, 6);
+        assert_eq!(health.named, ["blank0", "blank1", "blank2"], "a count with three names to start from, not a page");
+    }
+
+    #[tokio::test]
+    async fn an_index_of_sessions_is_not_a_session_and_a_lock_is_not_either() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        write_session(&manager, &cwd, "good", vec![SessionEntry::name_kind("kept")]).await;
+        // The Python version's list of its sessions, and a lock file left beside a session, are both
+        // `.jsonl`-shaped or dot-prefixed things in the folder. Counting them would be doctor
+        // reporting damage that is just the shape of the directory.
+        std::fs::write(directory.join("index.jsonl"), "{\"id\":\"py-1\",\"path\":\"py-1.jsonl\"}\n").unwrap();
+        std::fs::write(directory.join(".good.jsonl.lock"), "").unwrap();
+
+        let files = manager.session_files();
+        assert_eq!(files.len(), 1, "only the session itself: {files:?}");
+        assert!(!check_sessions(&files).has_problems());
+    }
+
     #[test]
     fn names_and_ids_are_normalized_and_checked() {
         assert_eq!(normalize_session_name("  a\n b\t c  "), "a b c");
@@ -1095,5 +1388,22 @@ mod tests {
         }
         assert_eq!(entry_type(r#"{"id":"1","type":"message","message":{"content":[{"type":"text"}]}}"#), Some("message"));
         assert_eq!(entry_type(r#"{"type": "session_info", "id": "1"}"#), Some("session_info"));
+    }
+
+    #[test]
+    fn age_is_the_last_change_and_the_boundary_belongs_to_the_young_side() {
+        const DAY: i64 = 86_400_000;
+        let now = 1_700_000_000_000;
+        let aged = |id: &str, updated_at| SessionInfo { id: id.to_owned(), updated_at, ..session_info() };
+        let sessions = [aged("fresh", now), aged("exactly", now - 3 * DAY), aged("older", now - 3 * DAY - 1), aged("ancient", now - 40 * DAY)];
+        let old = |days| older_than(&sessions, days, now).into_iter().map(|session| session.id.clone()).collect::<Vec<_>>();
+        assert_eq!(old(3), ["older", "ancient"], "three whole days is not yet older than three days");
+        assert_eq!(old(39), ["ancient"], "the boundary belongs to the young side whatever it is");
+        assert!(old(40).is_empty(), "a session exactly 40 days old is not older than 40 days");
+        // A count that is not a count of days asks for nothing, rather than for everything: this
+        // feeds a delete, and the safe answer to a nonsense question is the small one.
+        assert!(old(0).is_empty() && old(-1).is_empty());
+        // A number no machine can hold stays on the safe side instead of wrapping.
+        assert!(old(i64::MAX).is_empty());
     }
 }
