@@ -132,6 +132,38 @@ fn exists(path: &Path) -> bool {
     path.try_exists().unwrap()
 }
 
+/// `tau doctor` reads the session files rather than counting them, so damage that no listing
+/// shows is still said.
+#[test]
+fn doctor_reports_the_session_files_the_listing_has_given_up_on() {
+    let sandbox = Sandbox::new();
+    let made = sandbox.tau(&["an answer"], &["-p", "one task"], None);
+    assert_eq!(made.status, 0, "{}", made.stderr);
+    let directory = PathBuf::from(sandbox.sessions()[0]["path"].as_str().unwrap()).parent().unwrap().to_path_buf();
+
+    // A clean folder says nothing about damage, because there is nothing to say.
+    let clean = sandbox.tau(&[], &["doctor"], None);
+    assert_eq!(clean.status, 1, "no provider has credentials, which is its own problem:\n{}", clean.stdout);
+    assert!(!clean.stdout.contains("Sessions to look at"), "a healthy folder is not reported as damage:\n{}", clean.stdout);
+
+    // A file that holds nothing is in the folder and in no list: the conversation has vanished from
+    // every picker, and only a read of the directory finds it.
+    std::fs::write(directory.join("blank.jsonl"), "").unwrap();
+    let damaged = sandbox.tau(&[], &["doctor"], None);
+    assert!(damaged.stdout.contains("Sessions to look at: 1 of them hold no entries: blank"), "{}", damaged.stdout);
+    assert_eq!(sandbox.sessions().len(), 1, "and the listing still does not show it: {:?}", sandbox.sessions());
+
+    // A few lines the reader skips are said, and are not a problem: a session of the Python version
+    // has entries this version does not read, by design.
+    std::fs::remove_file(directory.join("blank.jsonl")).unwrap();
+    let listed = sandbox.sessions();
+    let path = listed[0]["path"].as_str().unwrap();
+    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(b"{not json\n").unwrap();
+    let torn = sandbox.tau(&[], &["doctor"], None);
+    assert!(torn.stdout.contains("1 line(s) across 1 file(s) are not entries this Tau reads"), "{}", torn.stdout);
+    assert!(!torn.stdout.contains("Sessions to look at"), "skipping a line is not damage:\n{}", torn.stdout);
+}
+
 #[test]
 fn a_session_is_found_by_what_was_said_in_it() {
     let sandbox = Sandbox::new();

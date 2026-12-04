@@ -2237,3 +2237,35 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 75. tau doctor reads the sessions it counts
+
+`tau doctor` said "Sessions: 12 in this directory, 41 in all" and left it there, which is a report
+about names and modification times rather than about conversations. The listing's rule for what
+counts as a session is "this file has a header or at least one entry I can read" — a reasonable rule
+for a list — and its consequence is that a file holding nothing readable is in no list, no `/resume`
+picker, no `tau sessions --all`, and reachable by no command at all. A person who notices their
+Tuesday afternoon is gone has no tool that will say *here is the file, it is empty*.
+
+So `SessionManager::session_files()` walks the folder — every `*.jsonl` under the sessions directory
+and its project subdirectories, skipping the dot-prefixed lock files and the Python version's
+`index.jsonl` / `archive.jsonl`, which are lists of sessions rather than sessions — and
+`check_sessions` reads what it finds:
+
+- a file that would not open counts as `unread`;
+- a file that opens and holds no entry counts as `empty`, and is the interesting one, because the
+  listing has already given up on it;
+- lines that are not entries are counted, and are **not** `has_problems()`. The reader is built to
+  skip them, a session of the Python version contains lines this version ignores by design, and a
+  check that cries wolf about those teaches people to skim the report.
+
+Doctor names up to three of the worst, a file that will not opening ranked above one that is merely
+empty: a count without an example is a search the person has to do themselves, and a page of names
+from a folder with a thousand sessions is nobody's idea of a check.
+
+One fixture mistake is worth writing down, because the check was right and the test was wrong: the
+first `torn.jsonl` was written as `{"id":"a","type":"session_info","name":"torn"}` with no
+`timestamp`, so the *first* line was skipped as well as the second, the file had no entries at all,
+and doctor reported it as empty — the truth about the file, and not what the test meant to build.
+The test now appends the damaged line to a session that was written properly, so it measures one
+skipped line in a file that reads.
