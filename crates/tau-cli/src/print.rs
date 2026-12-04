@@ -62,6 +62,12 @@ async fn submit(session: &CodingSession, prompt: &str, piped: Option<&str>) -> R
 enum Stop {
     /// Ctrl+C: a key the user pressed.
     Interrupt,
+    /// The run outlived the `--timeout` it was given. It stops the run exactly as a key would --
+    /// the agent is cancelled, the session comes to rest, what happened is saved -- but nobody
+    /// pressed anything, so it is said as a timeout and ends with 124, the status `timeout(1)`
+    /// gives a command that ran out of time. A script that treats "interrupted" and "too slow" as
+    /// one answer cannot tell its own bug from the model's.
+    Expired(Duration),
     /// The process was asked to end, or its controlling terminal went away: a shell command
     /// the session is running is in its own process group (`tau_coding::tools::bash`), which
     /// the default action of either signal would leave running, orphaned. The number is the
@@ -96,8 +102,31 @@ fn interrupts() -> mpsc::UnboundedReceiver<Stop> {
 fn stop_status(stop: Stop) -> ExitCode {
     match stop {
         Stop::Interrupt => ExitCode::from(130),
+        Stop::Expired(_) => ExitCode::from(124),
         Stop::Ending(signal) => ExitCode::from(u8::try_from(128 + signal).unwrap_or(1)),
     }
+}
+
+/// The stops from `listen`, with a deadline's added: when the time is up, the same stop a key
+/// would send arrives by itself. Two tasks rather than a second `select` in three places, because
+/// a run has one idea of what "this was stopped" means and the code that answers it should stay in
+/// one piece. Without a deadline the caller's channel is handed on untouched.
+fn with_deadline(timeout: Option<Duration>, mut listen: mpsc::UnboundedReceiver<Stop>) -> mpsc::UnboundedReceiver<Stop> {
+    let Some(timeout) = timeout else { return listen };
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let forwards = sender.clone();
+    tokio::spawn(async move {
+        while let Some(stop) = listen.recv().await {
+            if forwards.send(stop).is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        let _ = sender.send(Stop::Expired(timeout));
+    });
+    receiver
 }
 
 /// One line where the run's answer goes: standard output, or the file `--output` named.
@@ -142,6 +171,7 @@ pub async fn run(
     prompt: &str,
     piped: Option<&str>,
     mode: OutputMode,
+    timeout: Option<Duration>,
     destination: Option<&Path>,
     force: bool,
 ) -> Result<ExitCode, String> {
@@ -151,7 +181,7 @@ pub async fn run(
     let mut file = destination.map(|path| open_destination(path, force)).transpose()?;
     let mut stdout = std::io::stdout();
     let out: &mut dyn Write = file.as_mut().map(|file| file as &mut dyn Write).unwrap_or(&mut stdout);
-    let code = run_with(options, prompt, piped, Output { mode, out, err: &mut err, color }, interrupts).await?;
+    let code = run_with(options, prompt, piped, Output { mode, out, err: &mut err, color }, || with_deadline(timeout, interrupts())).await?;
     if let Some(path) = destination {
         // On standard error, because standard output is the file now, and a script that asked for
         // the answer in a file does not want a sentence about it in the way.
@@ -257,6 +287,15 @@ async fn run_with(
     };
     if interrupted {
         code = last_stop.map_or(ExitCode::from(130), stop_status);
+    }
+    // Said after the run rather than when the stop arrives, because the stop only asks for the run
+    // to end: what was saved, and whether it saved cleanly, is known once the closing is done.
+    if let Some(Stop::Expired(after)) = last_stop {
+        say_aside!(
+            "tau: the run reached its limit of {} second{} and stopped. What it had done is saved.",
+            after.as_secs(),
+            if after.as_secs() == 1 { "" } else { "s" }
+        );
     }
     // What was asked for is over, and only the session's closing is left. An interrupt
     // now means now: Tau does not wait for a run that did not stop at the first one, nor
@@ -390,8 +429,17 @@ default_model = "fake-model"
         options.extensions = vec![Arc::new(StuckOn(stuck_on, parked.clone()))];
 
         let (sender, receiver) = mpsc::unbounded_channel();
+        // When the first interrupt went in. The tests ask whether the run *left* promptly, and the
+        // clock has to start at the press: opening the session, registering extensions and the
+        // bounded wait for the run to reach the point it cannot leave all happen before it, and on a
+        // loaded Windows runner those alone ate the budget. `windows-latest` failed
+        // `a_second_interrupt_ends_a_run_that_did_not_stop_at_the_first` and
+        // `an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close` that way -- two `took <
+        // 5s` assertions on a run that had escaped in milliseconds.
+        let pressed = Arc::new(std::sync::Mutex::new(None::<Instant>));
         let presses = {
             let parked = parked.clone();
+            let pressed = pressed.clone();
             tokio::spawn(async move {
                 // Wait for the run to reach the point it cannot leave, rather than for a fixed 150 ms.
                 // A timer measured the machine, not the run: on a loaded runner the answer had not been
@@ -407,6 +455,12 @@ default_model = "fake-model"
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 for _ in 0..times {
+                    {
+                        // The guard is dropped before the await: a held Mutex makes the spawned
+                        // future not Send, and tokio::spawn says so at the call site.
+                        let mut pressed = pressed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        *pressed = Some(pressed.unwrap_or_else(Instant::now));
+                    }
                     let _ = sender.send(Stop::Interrupt);
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -415,11 +469,15 @@ default_model = "fake-model"
             })
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let started = Instant::now();
         let output = Output { mode: OutputMode::Text, out: &mut out, err: &mut err, color: false };
         let code = run_with(options, prompt, None, output, || receiver).await.unwrap_or_else(|error| panic!("{error}"));
         presses.abort();
-        (code, String::from_utf8_lossy(&out).into_owned(), started.elapsed())
+        let since_press = pressed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map(|when| when.elapsed())
+            .unwrap_or_else(|| panic!("the test pressed no interrupt, so it measured nothing"));
+        (code, String::from_utf8_lossy(&out).into_owned(), since_press)
     }
 
     #[tokio::test]
