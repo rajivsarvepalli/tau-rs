@@ -28,6 +28,12 @@
 //! gets through. `!!` (a command the model asks for and the person runs) is not held back at all,
 //! which is what that spelling is for.
 //!
+//! The words of a line are read as arguments, so a heredoc body — text the shell hands in as
+//! standard input — is not read as a list of files. Writing a sentence about `~/.ssh/id_ed25519`
+//! into a note is the ordinary work of documenting this guard, and holding that back is how a
+//! guard gets switched off. A body that never ends is left in place: a command that cannot be
+//! followed is held, not excused.
+//!
 //! What is on the list is one `const` in this file, so a project whose names differ can add them
 //! there, and a session can add one with `/secrets add`. To stop the guard for a session there is
 //! `/secrets off`; to stop it for good there is `tau uninstall tau-ext-keep-secrets`.
@@ -225,7 +231,7 @@ impl KeepSecrets {
     /// Why this command line is held back, if it is. Deliberately best effort: the line has to
     /// name a guarded file *and* carry a program that reads what it is given.
     fn through_a_shell(&self, context: &ExtensionContext, command: &str) -> Option<String> {
-        let words: Vec<String> = words(command);
+        let words: Vec<String> = words(&without_heredocs(command));
         let reads = words.iter().map(|word| base(word)).any(|program| READERS.contains(&program));
         if !reads {
             return None;
@@ -461,6 +467,45 @@ fn words(line: &str) -> Vec<String> {
 }
 
 /// A word without the directories in front of it: `/bin/cat` is `cat`.
+/// The command with heredoc bodies taken out, so a path that appears only as text handed to
+/// standard input is not read as a file the command asks for.
+///
+/// `cat >> notes.md <<'EOF'` and then a line naming a key path writes documentation *about* a
+/// guarded file and opens nothing: the shell hands the body in as standard input. Leaving it in
+/// place means a person cannot write, quote or commit a sentence about secrets without the guard
+/// holding the call back — and a guard that blocks ordinary work is one the person switches off,
+/// which is the failure this extension's own notes name. What is outside the body is still read,
+/// and a body that never ends is left in place: a command this reader cannot follow is held back
+/// rather than given the benefit of the doubt.
+fn without_heredocs(command: &str) -> String {
+    let mut kept = Vec::new();
+    let mut delimiter: Option<String> = None;
+    for line in command.lines() {
+        if let Some(wanted) = &delimiter {
+            if line.trim() == wanted {
+                delimiter = None;
+            }
+            continue;
+        }
+        kept.push(line.to_owned());
+        delimiter = heredoc_opening(line);
+    }
+    match delimiter {
+        Some(_) => command.to_owned(),
+        None => kept.join("\n"),
+    }
+}
+
+/// The word a `<<WORD`, `<<-WORD` or `<<'WORD'` names as its end, if the line opens a heredoc. A
+/// herestring (`<<<`) is not one: its word stays on the line, where it is read.
+fn heredoc_opening(line: &str) -> Option<String> {
+    let (_, after) = line.split_once("<<")?;
+    let after = after.trim_start_matches('-').trim();
+    let after = after.trim_start_matches(['\'', '"']);
+    let word: String = after.chars().take_while(|ch| !ch.is_whitespace() && !"'\"<>|;&".contains(*ch)).collect();
+    (!word.is_empty()).then_some(word)
+}
+
 fn base(word: &str) -> &str {
     word.rsplit('/').next().unwrap_or(word)
 }
@@ -572,6 +617,37 @@ mod tests {
         ] {
             assert_eq!(holds(Path::new(path)), None, "{path} should not be held back");
         }
+    }
+
+    #[test]
+    fn a_heredoc_body_is_data_and_not_a_list_of_files_to_read() {
+        // This shape cost a tool call while writing documentation about this very extension: the
+        // body names guarded paths, and the line opens no file at all.
+        let line = "cat >> notes.md <<'EOF'\nThe guard covers ~/.ssh/id_ed25519 and .env.\nEOF\necho done";
+        let scanned = words(&without_heredocs(line));
+        assert!(!scanned.iter().any(|word| holds(Path::new(word)).is_some()), "{scanned:?} names nothing the shell reads");
+        assert!(scanned.contains(&"notes.md".to_owned()) && scanned.contains(&"done".to_owned()), "what is outside the body is still read: {scanned:?}");
+
+        // A tab-indented body (`<<-`) ends where the shell says it ends.
+        let indented = "cat <<-INNER\n\t.env\n\tINNER";
+        assert!(words(&without_heredocs(indented)).iter().all(|word| holds(Path::new(word)).is_none()), "{}", without_heredocs(indented));
+
+        // The file named on the command line, before any body, is still the file being read.
+        let outside = "cat ~/.ssh/id_ed25519 <<'EOF'\nhello\nEOF";
+        assert!(words(&without_heredocs(outside)).iter().any(|word| holds(Path::new(word)).is_some()), "{outside} should still be held back");
+
+        // A body that never ends is not a licence to stop looking at the line.
+        let unterminated = "cat <<'EOF'\n~/.ssh/id_ed25519";
+        assert!(words(&without_heredocs(unterminated)).iter().any(|word| holds(Path::new(word)).is_some()), "an unterminated body stays held");
+    }
+
+    #[test]
+    fn a_herestring_is_not_a_heredoc_and_a_delimiter_is_read_where_it_is_written() {
+        assert_eq!(heredoc_opening(r#"grep x <<< "$HOME/.ssh/id_ed25519""#), None, "a herestring hands in one word, on the line");
+        assert_eq!(heredoc_opening("cat <<'EOF'").as_deref(), Some("EOF"));
+        assert_eq!(heredoc_opening("cat <<-INNER").as_deref(), Some("INNER"));
+        assert_eq!(heredoc_opening("echo 2<<LOG").as_deref(), Some("LOG"));
+        assert_eq!(heredoc_opening("cargo test"), None);
     }
 
     #[test]
