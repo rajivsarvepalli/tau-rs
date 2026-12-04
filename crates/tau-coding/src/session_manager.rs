@@ -1269,20 +1269,49 @@ mod tests {
         assert_eq!(manager.find(Some(&here), "nothing called this"), Err(FindError::NotFound("nothing called this".into())));
     }
 
+    /// Set when a session file was last changed. The listing's "newest" is the file's modification
+    /// time, so a test about order says what the order is instead of hoping two writes were slow
+    /// enough to be told apart.
+    fn set_mtime(path: &Path, when: std::time::SystemTime) {
+        let file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.set_modified(when).unwrap();
+    }
+
+    /// A moment a session file can be aged to.
+    fn minutes_ago(minutes: u64) -> std::time::SystemTime {
+        std::time::SystemTime::now() - std::time::Duration::from_secs(minutes * 60)
+    }
+
     #[tokio::test]
     async fn two_sessions_with_one_name_are_decided_by_the_person_and_not_by_the_clock() {
         let root = tempfile::tempdir().unwrap();
         let manager = manager(root.path());
         let here = root.path().join("here");
         std::fs::create_dir_all(&here).unwrap();
-        write_session(&manager, &here, "aaa-1", vec![SessionEntry::name_kind("Tidy up")]).await;
-        write_session(&manager, &here, "bbb-2", vec![SessionEntry::name_kind("tidy   up")]).await;
+        let first = write_session(&manager, &here, "aaa-1", vec![SessionEntry::name_kind("Tidy up")]).await;
+        let second = write_session(&manager, &here, "bbb-2", vec![SessionEntry::name_kind("tidy   up")]).await;
+        // Written back to back, both files can carry the same modification time — the listing
+        // resolves that by id, which is how `ubuntu-latest` came to answer this the other way
+        // round. So the ages are said here, and the tie is tested on its own below.
+        set_mtime(&first, minutes_ago(2));
+        set_mtime(&second, minutes_ago(1));
 
         // The newest would be the easy guess and the wrong one: a name that fits two sessions is
         // answered with both ids, newest first as the listing has them, which is how an ambiguous id prefix is answered.
         assert_eq!(
             manager.find(Some(&here), "Tidy up"),
             Err(FindError::AmbiguousName { name: "tidy up".into(), matches: vec!["bbb-2".into(), "aaa-1".into()] })
+        );
+
+        // One millisecond apart is not enough to tell a person which conversation they meant, and
+        // the code does not pretend to: with the ages equal the ids decide, in the same order every
+        // time, so an ambiguous name never shuffles between two runs.
+        let equal = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        set_mtime(&first, equal);
+        set_mtime(&second, equal);
+        assert_eq!(
+            manager.find(Some(&here), "Tidy up"),
+            Err(FindError::AmbiguousName { name: "tidy up".into(), matches: vec!["aaa-1".into(), "bbb-2".into()] })
         );
     }
 
