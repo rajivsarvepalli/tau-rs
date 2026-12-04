@@ -831,7 +831,32 @@ fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCod
     // The listing answers "none" for a folder it cannot open, and a doctor that repeats that number
     // has just told a person they have no sessions because a directory was unreadable.
     match unreadable_folder(&paths.sessions_dir()) {
-        None => say!("Sessions: {} in this directory, {} in all ({})", manager.list(&cwd).len(), manager.list_all().len(), paths.sessions_dir().display()),
+        None => {
+            let here = manager.list(&cwd);
+            let everywhere = manager.list_all();
+            say!("Sessions: {} in this directory, {} in all ({})", here.len(), everywhere.len(), paths.sessions_dir().display());
+            // The listing counts files; this reads them. A session that cannot be opened is otherwise
+            // only found at the moment someone tries to resume it, which is the worst time to learn
+            // it. Archived sessions are read too: "your old conversations are damaged" is worth
+            // knowing before the run that tries to bring one back.
+            let health = tau_coding::session_manager::check_sessions(&manager.session_files());
+            if health.has_problems() {
+                problems += 1;
+                let which = match (health.unread, health.empty) {
+                    (unread, 0) => format!("{unread} of them cannot be opened at all"),
+                    (0, empty) => format!("{empty} of them hold no entries"),
+                    (unread, empty) => format!("{unread} of them cannot be opened and {empty} hold no entries"),
+                };
+                say!("  Sessions to look at: {which}: {}. `tau sessions --all --json` shows each file's path.", health.named.join(", "));
+            }
+            if health.files_with_skipped > 0 {
+                say!(
+                    "  {} line(s) across {} file(s) are not entries this Tau reads, and were skipped. One of them may be an interrupted write; a session of the Python version has lines like this by design.",
+                    health.lines_skipped,
+                    health.files_with_skipped
+                );
+            }
+        }
         Some(why) => {
             problems += 1;
             say!("Sessions: {why}, so none are counted. Nothing is deleted or written there until it can be read.");

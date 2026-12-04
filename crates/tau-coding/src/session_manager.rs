@@ -76,6 +76,80 @@ pub fn older_than(sessions: &[SessionInfo], days: i64, now_ms: i64) -> Vec<&Sess
     sessions.iter().filter(|session| session.updated_at < cutoff).collect()
 }
 
+/// What a read of the session files on disk found.
+///
+/// [`SessionManager::list`] answers "what sessions does this folder have", and a file with nothing
+/// readable in it is not a session by that question's rules: it is skipped. So a conversation that
+/// has *vanished* — a write that died halfway, a file emptied by hand — is in no list, in no picker
+/// and answered for by no command. `tau doctor` is where the folder is asked instead of the list,
+/// and this is what it finds.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHealth {
+    /// Files that look like sessions, because of where and what they are named.
+    pub files: usize,
+    /// Files that would not open at all: a directory in the way, permissions, something vanished
+    /// between the listing and the read.
+    pub unread: usize,
+    /// Files that opened and hold no entry a session can be made of. These are the vanished ones:
+    /// the listing does not show them, so nothing else says they exist.
+    pub empty: usize,
+    /// Lines that are not JSON, or not an entry this Tau reads. Some are expected: the Python
+    /// version writes entries this version ignores, and a damaged line is skipped rather than
+    /// closing the file (see [`tau_agent::session::parse_session`]).
+    pub lines_skipped: u64,
+    /// How many files had at least one such line.
+    pub files_with_skipped: usize,
+    /// The files behind `unread` and `empty`, worst first, up to a few. A count without an example
+    /// is a search the person has to do themselves. Lines that were only skipped are not named:
+    /// they are counted, and pointing at them would send someone to fix what the reader handles.
+    pub named: Vec<String>,
+}
+
+impl SessionHealth {
+    /// Whether anything here deserves the phrase "needs attention". A few unreadable lines do not:
+    /// they are what the reader is built to skip, and calling them a problem would train people to
+    /// ignore the report.
+    pub fn has_problems(&self) -> bool {
+        self.unread > 0 || self.empty > 0
+    }
+}
+
+/// Read these files and say what they turned out to hold.
+///
+/// This costs a read of every file, which is what `tau sessions --query` already pays and `tau
+/// doctor` can too: the alternative is a check that reports the folder is fine because it never
+/// looked inside anything.
+pub fn check_sessions(files: &[PathBuf]) -> SessionHealth {
+    // (name, damage) per file, worst first: a session that will not open outranks one that merely
+    // holds nothing, because the first may have had something in it.
+    let mut damaged: Vec<(String, u64)> = Vec::new();
+    let mut health = SessionHealth { files: files.len(), ..SessionHealth::default() };
+    for path in files {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(text) = std::fs::read_to_string(path) else {
+            health.unread += 1;
+            damaged.push((name, u64::MAX));
+            continue;
+        };
+        let read = tau_agent::session::parse_session(&text);
+        let skipped = read.skipped.len() as u64;
+        health.lines_skipped += skipped;
+        if skipped > 0 {
+            health.files_with_skipped += 1;
+        }
+        if read.entries.is_empty() {
+            health.empty += 1;
+            damaged.push((name, u64::MAX - 1));
+        }
+    }
+    damaged.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    health.named = damaged.into_iter().take(NAMED_PROBLEMS).map(|(name, _)| name).collect();
+    health
+}
+
+/// How many damaged sessions `tau doctor` names. Enough to start looking from, not a page.
+const NAMED_PROBLEMS: usize = 3;
 /// A new session id.
 pub fn new_session_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -487,6 +561,36 @@ impl SessionManager {
 
     /// The sessions in one directory. Those of the Python version get the names it gave
     /// them, and count as archived when it archived them.
+    /// Every session-shaped file under the sessions directory, whether or not any listing shows
+    /// it: `<project>/<id>.jsonl`, the same under each project's `archive`, and nothing else. The
+    /// Python version's `index.jsonl` files are not sessions — they are its list of them — and
+    /// neither are the dot-prefixed lock files a session leaves beside itself.
+    ///
+    /// `list` cannot answer this question, because it is the listing that decides a file with
+    /// nothing readable in it is not a session. Checking the folder is how a conversation that has
+    /// vanished from every list is found at all.
+    pub fn session_files(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut directories = vec![self.paths.sessions_dir()];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    directories.push(path);
+                    continue;
+                }
+                if name.starts_with('.') || !name.ends_with(".jsonl") || name == PYTHON_INDEX || name == PYTHON_ARCHIVE {
+                    continue;
+                }
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+
     fn listed(&self, directory: &Path) -> Vec<SessionInfo> {
         let mut sessions = list_directory(directory);
         if sessions.iter().any(|session| session.python_format) {
@@ -1180,6 +1284,98 @@ mod tests {
             manager.find(Some(&here), "Tidy up"),
             Err(FindError::AmbiguousName { name: "tidy up".into(), matches: vec!["bbb-2".into(), "aaa-1".into()] })
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_holds_nothing_is_found_by_the_check_and_not_by_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        write_session(&manager, &cwd, "good", vec![SessionEntry::name_kind("kept")]).await;
+        // A write that died before anything landed, or a file emptied by hand: the listing's answer
+        // is that there is no session here, which is true of the list and false of the folder.
+        std::fs::write(directory.join("blank.jsonl"), "").unwrap();
+
+        let files = manager.session_files();
+        assert_eq!(files.len(), 2, "the folder holds two session-shaped files: {files:?}");
+        assert_eq!(manager.list(&cwd).iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["good"], "and the listing shows one");
+
+        let health = check_sessions(&files);
+        assert_eq!((health.files, health.unread, health.empty), (2, 0, 1), "{health:?}");
+        assert!(health.has_problems());
+        assert_eq!(health.named, ["blank"]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_will_not_open_is_counted_as_one_that_will_not_open() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let directory = manager.project_dir(&root.path().join("project"));
+        std::fs::create_dir_all(&directory).unwrap();
+        // The listing is taken from a read of the folder, so the file it names can be gone by the
+        // time the check gets to it. That is reported rather than dropping the count.
+        let health = check_sessions(&[directory.join("gone.jsonl")]);
+        assert_eq!((health.files, health.unread, health.empty), (1, 1, 0), "{health:?}");
+        assert!(health.has_problems());
+        assert_eq!(health.named, ["gone"]);
+    }
+
+    #[tokio::test]
+    async fn lines_that_are_not_entries_are_counted_but_are_not_a_problem() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        write_session(&manager, &cwd, "torn", vec![SessionEntry::name_kind("kept")]).await;
+        let path = manager.session_path(&cwd, "torn").unwrap();
+        // One line of an interrupted write after the real entries. The reader skips it and keeps the
+        // session, so this is said and not counted as damage.
+        use std::io::Write;
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{{\"id\":\"half\",\"type\":\"messag").unwrap();
+
+        let health = check_sessions(&manager.session_files());
+        assert_eq!((health.files, health.empty, health.unread), (1, 0, 0), "{health:?}");
+        assert_eq!((health.lines_skipped, health.files_with_skipped), (1, 1), "{health:?}");
+        assert!(!health.has_problems(), "a skipped line is what the reader is built to skip");
+        assert!(health.named.is_empty(), "nothing here deserves a name: {:?}", health.named);
+    }
+
+    #[tokio::test]
+    async fn only_the_worst_few_sessions_are_named() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        std::fs::create_dir_all(&directory).unwrap();
+        for index in 0..6 {
+            std::fs::write(directory.join(format!("blank{index}.jsonl")), "").unwrap();
+        }
+        let health = check_sessions(&manager.session_files());
+        assert_eq!(health.files, 6);
+        assert_eq!(health.empty, 6);
+        assert_eq!(health.named, ["blank0", "blank1", "blank2"], "a count with three names to start from, not a page");
+    }
+
+    #[tokio::test]
+    async fn an_index_of_sessions_is_not_a_session_and_a_lock_is_not_either() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let directory = manager.project_dir(&cwd);
+        write_session(&manager, &cwd, "good", vec![SessionEntry::name_kind("kept")]).await;
+        // The Python version's list of its sessions, and a lock file left beside a session, are both
+        // `.jsonl`-shaped or dot-prefixed things in the folder. Counting them would be doctor
+        // reporting damage that is just the shape of the directory.
+        std::fs::write(directory.join("index.jsonl"), "{\"id\":\"py-1\",\"path\":\"py-1.jsonl\"}\n").unwrap();
+        std::fs::write(directory.join(".good.jsonl.lock"), "").unwrap();
+
+        let files = manager.session_files();
+        assert_eq!(files.len(), 1, "only the session itself: {files:?}");
+        assert!(!check_sessions(&files).has_problems());
     }
 
     #[test]
