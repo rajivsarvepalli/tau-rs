@@ -177,10 +177,12 @@ struct CacheFile {
 /// Why a session could not be found.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FindError {
-    #[error("Unknown session: {0}")]
+    #[error("Unknown session: {0}. Tau knows one by its id, the beginning of an id, the path of its file, or the name it was given.")]
     NotFound(String),
     #[error("Session id {prefix} is ambiguous: {}", matches.join(", "))]
     Ambiguous { prefix: String, matches: Vec<String> },
+    #[error("More than one session is named {name}: {}. Name one by its id.", matches.join(", "))]
+    AmbiguousName { name: String, matches: Vec<String> },
     #[error("Session {0} is archived. Bring it back with `tau unarchive {0}`.")]
     Archived(String),
     #[error("{0}")]
@@ -565,26 +567,60 @@ impl SessionManager {
         }
     }
 
-    /// Find a session by id or unique id prefix: in the project at `cwd` first, then anywhere.
+    /// Find a session by id, unique id prefix, or name: in the project at `cwd` first, then
+    /// anywhere.
     ///
-    /// A whole id is looked for everywhere before anything is taken for a prefix. So the name
-    /// of a session that exists, here, in another project or in an archive, never opens a
-    /// different session whose id merely begins the same way.
-    pub fn find(&self, cwd: Option<&Path>, id_or_prefix: &str) -> Result<SessionInfo, FindError> {
-        let wanted = id_or_prefix.trim();
-        validate_session_id(wanted).map_err(FindError::Invalid)?;
+    /// A whole id is looked for everywhere before anything is taken for a prefix, and any id is
+    /// looked for before any name. So the name of a session that exists, here, in another project
+    /// or in an archive, never opens a different session whose id merely begins the same way, and a
+    /// session called `notes` never hides a session whose id is `notes`.
+    pub fn find(&self, cwd: Option<&Path>, id_or_prefix_or_name: &str) -> Result<SessionInfo, FindError> {
+        let wanted = id_or_prefix_or_name.trim();
         let here = cwd.map(|cwd| self.list(cwd)).unwrap_or_default();
         let everywhere = self.list_all();
-        if let Some(exact) = here.iter().chain(&everywhere).find(|session| session.id == wanted) {
-            return Ok(exact.clone());
+        // The id rules are asked only of a string that could be an id at all. A name with a space in
+        // it cannot be one, and "invalid session id" is not the answer to "which session is called
+        // Payments retry" -- it is a refusal to be asked in the way the person remembers it.
+        if validate_session_id(wanted).is_ok() {
+            if let Some(exact) = here.iter().chain(&everywhere).find(|session| session.id == wanted) {
+                return Ok(exact.clone());
+            }
+            if self.is_archived_anywhere(wanted) {
+                return Err(FindError::Archived(wanted.to_owned()));
+            }
+            if let Some(found) = Self::pick(&here, wanted)? {
+                return Ok(found);
+            }
+            if let Some(found) = Self::pick(&everywhere, wanted)? {
+                return Ok(found);
+            }
         }
-        if self.is_archived_anywhere(wanted) {
-            return Err(FindError::Archived(wanted.to_owned()));
+        Self::by_name(&here, &everywhere, wanted)?.ok_or_else(|| FindError::NotFound(wanted.to_owned()))
+    }
+
+    /// The session whose name is `wanted`, this project's first and then any other's.
+    ///
+    /// A name is matched as it is stored -- whitespace collapsed, case ignored -- because whoever
+    /// types it is remembering a phrase rather than a key. Two sessions with the same name are
+    /// never decided between by taking the newest: the ids are printed and the person chooses,
+    /// which is the same rule an ambiguous id prefix follows.
+    fn by_name(here: &[SessionInfo], everywhere: &[SessionInfo], wanted: &str) -> Result<Option<SessionInfo>, FindError> {
+        let wanted = normalize_session_name(wanted).to_lowercase();
+        if wanted.is_empty() {
+            return Ok(None);
         }
-        if let Some(found) = Self::pick(&here, wanted)? {
-            return Ok(found);
+        for scope in [here, everywhere] {
+            let named: Vec<&SessionInfo> =
+                scope.iter().filter(|session| session.name.as_deref().map(str::to_lowercase).as_deref() == Some(wanted.as_str())).collect();
+            match named.len() {
+                0 => continue,
+                1 => return Ok(named.first().map(|session| (*session).clone())),
+                _ => {
+                    return Err(FindError::AmbiguousName { name: wanted, matches: named.into_iter().map(|session| session.id.clone()).collect() });
+                }
+            }
         }
-        Self::pick(&everywhere, wanted)?.ok_or_else(|| FindError::NotFound(wanted.to_owned()))
+        Ok(None)
     }
 
     fn move_session(&self, session: &SessionInfo, archive: bool) -> Result<PathBuf, String> {
@@ -970,7 +1006,10 @@ mod tests {
         std::fs::remove_file(manager.project_dir(&there).join("archive/abc.jsonl")).unwrap();
         assert!(matches!(manager.find(Some(&here), "abc"), Err(FindError::Ambiguous { .. })));
         assert_eq!(manager.find(None, "nope"), Err(FindError::NotFound("nope".into())));
-        assert!(matches!(manager.find(None, "../etc"), Err(FindError::Invalid(_))));
+        // A string that is no id and no name is refused, and the answer names what it could have
+        // been. It used to be "invalid session id", which was true of the question and no help at
+        // all to someone who had named a session `Payments retry`.
+        assert_eq!(manager.find(None, "../etc"), Err(FindError::NotFound("../etc".into())));
         assert!(manager.session_path(&here, "a/b").is_err());
     }
 
@@ -1099,6 +1138,48 @@ mod tests {
 
         // An empty name is refused rather than written, because it would clear the name and say nothing.
         assert!(manager.rename(&again, "   ").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_session_is_found_by_the_name_it_was_given() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let here = root.path().join("here");
+        let there = root.path().join("there");
+        for directory in [&here, &there] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        write_session(&manager, &here, "abc-111", vec![SessionEntry::name_kind("Payments retry")]).await;
+        write_session(&manager, &here, "abc-222", vec![SessionEntry::name_kind("Nightly sweep")]).await;
+        write_session(&manager, &there, "xyz-999", vec![SessionEntry::name_kind("Rate limiter")]).await;
+
+        // A name holds a space, which no id can: it is the thing a person remembers.
+        assert_eq!(manager.find(Some(&here), "Payments retry").unwrap().id, "abc-111");
+        // What is typed is read as the name was stored: collapsed whitespace, case ignored.
+        assert_eq!(manager.find(Some(&here), "  payments   RETRY ").unwrap().id, "abc-111");
+        // Another project's name opens, once this project's ids and names are done with.
+        assert_eq!(manager.find(Some(&here), "Rate limiter").unwrap().id, "xyz-999");
+        // A name never displaces an id. `abc-222` is both, and is answered as an id.
+        assert_eq!(manager.find(Some(&here), "abc-222").unwrap().id, "abc-222");
+        // Nothing matches: the refusal says what it tried.
+        assert_eq!(manager.find(Some(&here), "nothing called this"), Err(FindError::NotFound("nothing called this".into())));
+    }
+
+    #[tokio::test]
+    async fn two_sessions_with_one_name_are_decided_by_the_person_and_not_by_the_clock() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = manager(root.path());
+        let here = root.path().join("here");
+        std::fs::create_dir_all(&here).unwrap();
+        write_session(&manager, &here, "aaa-1", vec![SessionEntry::name_kind("Tidy up")]).await;
+        write_session(&manager, &here, "bbb-2", vec![SessionEntry::name_kind("tidy   up")]).await;
+
+        // The newest would be the easy guess and the wrong one: a name that fits two sessions is
+        // answered with both ids, newest first as the listing has them, which is how an ambiguous id prefix is answered.
+        assert_eq!(
+            manager.find(Some(&here), "Tidy up"),
+            Err(FindError::AmbiguousName { name: "tidy up".into(), matches: vec!["bbb-2".into(), "aaa-1".into()] })
+        );
     }
 
     #[test]

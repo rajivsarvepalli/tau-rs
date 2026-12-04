@@ -2812,3 +2812,45 @@ approximation.
 One thing the fixture had to learn: instruction files are read from the project root *down to* the
 working directory, so an `AGENTS.md` in a directory below the session is nobody's instruction. The
 first version of the test wrote the second file there, got one row and 100%, and was right to fail.
+
+### 71. A session opens by the name it was given
+
+`tau -r` took an id, the beginning of one, or a path. Naming a session — `/name`, `tau rename`, the
+automatic title a session gets when it finishes — was for the lists and the pickers. To go back to
+one from a shell you had to run `tau sessions`, find the row, and copy eight characters, which is
+the workflow a name was supposed to remove.
+
+`tau -r "Payments retry"` works now, and so does `/resume Payments retry` inside a session, because
+both go through `SessionManager::find`.
+
+The order is the design. Every id rule is asked before any name: a whole id here or anywhere, then
+an archived id (which refuses rather than opening something that merely begins the same way), then a
+unique prefix here, then one anywhere. Only when all of those have come up empty is the string tried
+as a name, this project first and other projects after. So a session called `notes` can never hide a
+session whose id is `notes`, and `tau -r 0b6d` means exactly what it meant before.
+
+Two more things were decided rather than left to chance.
+
+**A name is read as it was stored.** Whitespace collapsed and case ignored, which is what
+`normalize_session_name` already does on the way in, so `  payments   RETRY ` finds `Payments retry`.
+Typing a name is remembering a phrase, and making someone reproduce the exact spacing of a title
+they gave a session three weeks ago would be a joke.
+
+**Two sessions with one name decide nothing.** The newest would be the easy answer and the wrong
+one; both ids are printed and the person picks, which is exactly how an ambiguous id prefix already
+behaves.
+
+One behaviour changed on purpose: a string that is no id, no prefix and no name used to fail the id
+grammar check on the way in, so `tau -r "Payments retry"` on a session that does not exist answered
+`Invalid session id: "Payments retry". Use letters, digits, '-', '_' and '.'.` — a complaint about
+the question. It answers `Unknown session: Payments retry. Tau knows one by its id, the beginning of
+an id, the path of its file, or the name it was given.` `FindError::Invalid` is still what
+`session_path` returns for an id that cannot be a file name; that is a different claim about a
+different thing.
+
+Tests: `a_session_is_found_by_the_name_it_was_given` (names with spaces, sloppy case, another
+project's name, and an id that reads like a name still winning), `two_sessions_with_one_name_are_-
+decided_by_the_person_and_not_by_the_clock`, and `a_session_opens_by_the_name_it_was_given`, which
+runs the real binary through rename, resume-by-name, resume-by-sloppy-name, and the refusal. The
+existing `sessions_are_found_by_id_or_unique_prefix` was updated for the new answer to `../etc`,
+which is the only place the old behaviour was load-bearing.

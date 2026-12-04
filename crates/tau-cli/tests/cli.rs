@@ -220,6 +220,40 @@ fn exists(path: &Path) -> bool {
     path.try_exists().unwrap()
 }
 
+/// `-r` takes the name as well as the id, because the name is what a person keeps.
+#[test]
+fn a_session_opens_by_the_name_it_was_given() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.tau(&["the first answer"], &["-p", "fix the payments retry"], None);
+    assert_eq!(first.status, 0, "{}", first.stderr);
+    let listed = sandbox.sessions();
+    let id = listed[0]["id"].as_str().unwrap();
+    let named = sandbox.tau(&[], &["rename", id, "Payments", "retry"], None);
+    assert_eq!(named.status, 0, "{}", named.stderr);
+
+    // The name holds a space, which no id can, so nothing about it can be mistaken for one.
+    let again = sandbox.tau(&["the second answer"], &["-r", "Payments retry", "-p", "and now the tests"], None);
+    assert_eq!(again.status, 0, "{}", again.stderr);
+
+    // One session, holding both turns: the name opened the file rather than starting a new one.
+    let after = sandbox.sessions();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0]["name"], "Payments retry");
+    assert!(after[0]["messageCount"].as_u64().unwrap() >= 4, "the conversation continued: {:?}", after[0]);
+
+    // Case and spacing are remembered, not typed back exactly.
+    let sloppy = sandbox.tau(&["the third answer"], &["-r", "  payments   RETRY", "-p", "again"], None);
+    assert_eq!(sloppy.status, 0, "{}", sloppy.stderr);
+    assert_eq!(sandbox.sessions().len(), 1, "and it is still the same session");
+
+    // A name that is nobody's, and nobody's id either, is refused with the sentence that says what
+    // it tried -- which used to be a complaint about session id grammar.
+    let missing = sandbox.tau(&[], &["-r", "no such thing", "-p", "hi"], None);
+    assert_eq!(missing.status, 1, "{}", missing.stdout);
+    assert!(missing.stderr.contains("Unknown session: no such thing"), "{}", missing.stderr);
+    assert!(missing.stderr.contains("name it was given"), "the refusal lists what it could have been: {}", missing.stderr);
+}
+
 #[test]
 fn a_session_is_found_by_what_was_said_in_it() {
     let sandbox = Sandbox::new();
