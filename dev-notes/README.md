@@ -2237,3 +2237,37 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 72. A print-mode run can be given a deadline
+
+`tau -p` had `--max-turns`, which bounds what the agent *does*. Nothing bounded how long it may
+take. A model that accepts a request and then says nothing, or a `bash` tool waiting on a command
+that waits on a prompt, leaves a CI job hanging until whatever the runner calls long enough, and the
+only way to say "not that long" was to wrap Tau in coreutils' `timeout(1)` — which kills the process,
+so the session file keeps whatever had been flushed and the closing that saves the rest never runs.
+
+`--timeout <SECONDS>` stops the run from the inside, on the path a stop already uses: it sends the
+same `Stop::Interrupt` a Ctrl+C would send, which cancels the run, ends the shell command's process
+group with it, and lets the session come to rest and save. The deadline is joined to the interrupt
+channel rather than `select`-ed alongside it in the three places stops are heard, because a run has
+one idea of what "this was stopped" means and the code that answers it should stay in one piece.
+
+What differs is the answer. A stop that came from the clock carries its own variant
+(`Stop::Expired(Duration)`) so that:
+
+- the line on standard error says the limit was reached and that the work is saved, rather than
+  nothing, which is what a Ctrl+C prints here today; and
+- the status is **124**, the one `timeout(1)` gives a command that outlived its limit, instead of
+  130 for "someone pressed a key". A script that treats those as one answer cannot tell its own bug
+  from the model's.
+
+Two places refuse the flag instead of ignoring it: the interface, which has no deadline and where
+Ctrl+C already means this, and RPC mode, which would be timing out a session its client is still
+using. `--timeout 0` is refused by clap's value parser, because zero seconds is not a limit anyone
+means.
+
+The test drives a scripted turn that streams nothing at all and waits (`{"hang": true}`), so the
+deadline is the only thing that can end the run: it exits 124 in about a second, says which limit it
+hit, and `tau sessions --query` still finds what was asked — proof the stop saved rather than killed.
+The same test checks a run that finishes far inside its limit says nothing about deadlines, and that
+both refusals happen.

@@ -61,6 +61,12 @@ async fn submit(session: &CodingSession, prompt: &str, piped: Option<&str>) -> R
 enum Stop {
     /// Ctrl+C: a key the user pressed.
     Interrupt,
+    /// The run outlived the `--timeout` it was given. It stops the run exactly as a key would --
+    /// the agent is cancelled, the session comes to rest, what happened is saved -- but nobody
+    /// pressed anything, so it is said as a timeout and ends with 124, the status `timeout(1)`
+    /// gives a command that ran out of time. A script that treats "interrupted" and "too slow" as
+    /// one answer cannot tell its own bug from the model's.
+    Expired(Duration),
     /// The process was asked to end, or its controlling terminal went away: a shell command
     /// the session is running is in its own process group (`tau_coding::tools::bash`), which
     /// the default action of either signal would leave running, orphaned. The number is the
@@ -95,14 +101,37 @@ fn interrupts() -> mpsc::UnboundedReceiver<Stop> {
 fn stop_status(stop: Stop) -> ExitCode {
     match stop {
         Stop::Interrupt => ExitCode::from(130),
+        Stop::Expired(_) => ExitCode::from(124),
         Stop::Ending(signal) => ExitCode::from(u8::try_from(128 + signal).unwrap_or(1)),
     }
 }
 
-pub async fn run(options: SessionOptions, prompt: &str, piped: Option<&str>, mode: OutputMode) -> Result<ExitCode, String> {
+/// The stops from `listen`, with a deadline's added: when the time is up, the same stop a key
+/// would send arrives by itself. Two tasks rather than a second `select` in three places, because
+/// a run has one idea of what "this was stopped" means and the code that answers it should stay in
+/// one piece. Without a deadline the caller's channel is handed on untouched.
+fn with_deadline(timeout: Option<Duration>, mut listen: mpsc::UnboundedReceiver<Stop>) -> mpsc::UnboundedReceiver<Stop> {
+    let Some(timeout) = timeout else { return listen };
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let forwards = sender.clone();
+    tokio::spawn(async move {
+        while let Some(stop) = listen.recv().await {
+            if forwards.send(stop).is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        let _ = sender.send(Stop::Expired(timeout));
+    });
+    receiver
+}
+
+pub async fn run(options: SessionOptions, prompt: &str, piped: Option<&str>, mode: OutputMode, timeout: Option<Duration>) -> Result<ExitCode, String> {
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     let color = err.is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    run_with(options, prompt, piped, Output { mode, out: &mut out, err: &mut err, color }, interrupts).await
+    run_with(options, prompt, piped, Output { mode, out: &mut out, err: &mut err, color }, || with_deadline(timeout, interrupts())).await
 }
 
 /// Where a run is written, and how.
@@ -202,6 +231,15 @@ async fn run_with(
     };
     if interrupted {
         code = last_stop.map_or(ExitCode::from(130), stop_status);
+    }
+    // Said after the run rather than when the stop arrives, because the stop only asks for the run
+    // to end: what was saved, and whether it saved cleanly, is known once the closing is done.
+    if let Some(Stop::Expired(after)) = last_stop {
+        say_aside!(
+            "tau: the run reached its limit of {} second{} and stopped. What it had done is saved.",
+            after.as_secs(),
+            if after.as_secs() == 1 { "" } else { "s" }
+        );
     }
     // What was asked for is over, and only the session's closing is left. An interrupt
     // now means now: Tau does not wait for a run that did not stop at the first one, nor

@@ -26,6 +26,7 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use tau_ai::providers::fake::FakeProvider;
@@ -222,6 +223,11 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
         if !args.prompt.is_empty() {
             return Err("RPC mode takes its prompts as commands on standard input, not as arguments".to_owned());
         }
+        if args.timeout.is_some() {
+            // A deadline would end the session its client is still using. RPC mode runs until the
+            // client closes it, and says so rather than ignoring a flag that was typed.
+            return Err("`--timeout` stops a run that ends on its own; RPC mode keeps the session open until its client closes it".to_owned());
+        }
         let session = CodingSession::open(options).await.map_err(|error| error.to_string())?;
         let input = tokio::io::BufReader::new(tokio::io::stdin());
         tau_coding::rpc::serve(session, input, tokio::io::stdout()).await.map_err(|error| error.to_string())?;
@@ -230,6 +236,9 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
 
     let interactive_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let headless = args.print || args.mode.is_some() || !interactive_terminal;
+    if args.timeout.is_some() && !headless {
+        return Err("`--timeout` stops a print-mode run. The interface has no deadline: Ctrl+C stops a run there, and what had happened is saved".to_owned());
+    }
     if headless {
         options.config.offline = Some(true);
         let mode = match args.mode {
@@ -246,7 +255,7 @@ async fn run_session(args: RunArgs, paths: TauPaths, extensions: Vec<Arc<dyn Ext
                 "the interactive interface needs a terminal. Use -p with a prompt to run without one".to_owned()
             });
         }
-        return print::run(options, &prompt, piped.as_deref(), mode).await;
+        return print::run(options, &prompt, piped.as_deref(), mode, args.timeout.map(Duration::from_secs)).await;
     }
     let prompt = Some(args.prompt.join(" ")).filter(|prompt| !prompt.trim().is_empty());
     let left = tau_tui::run(options, prompt).await?;
