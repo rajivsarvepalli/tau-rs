@@ -2238,6 +2238,559 @@ text, disappearing without it, and surviving `replace_items`. The extension's co
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
 
+### 56. A file Tau would not read, and then wrote over
+
+The memory extension has always refused to read `~/.tau/memory.md` past 256 KB — `load_at` answers
+`Vec::new()` for a missing file, an unreadable one and an oversized one, all three, because opening a
+session must not fail over a notes file. That is right for a prompt. It was also the only reader, and
+the writer used it:
+
+```rust
+let mut notes = Self::load_at(&path);   // "no notes" — from a file of 262 KB
+change(&mut notes);
+write_private_atomic(&path, ...);       // 11 bytes on disk
+```
+
+So a person whose notes grew past the cap lost all of them the moment the agent remembered one more
+thing, and the tool said `Remembered:`. Reproduced before touching it:
+
+```text
+before: 262168 bytes, has fact: true
+update said: Ok(Saved { notes: ["a new note"], evicted: [] })
+after: 11 bytes, fact still there: false
+```
+
+**The fix is a distinction, not a check**: `read_at` answers `Absent`, `Notes` or `Unreadable(why)`,
+`load_at` collapses that for the prompt exactly as before, and `update` refuses to write on
+`Unreadable`. Three states rather than one, because "there is nothing here" and "I cannot tell what is
+here" are different facts and only one of them licenses overwriting.
+
+That is the rule the rest of Tau already follows — `config.rs` maps `NotFound` to defaults and every
+other read error to `ConfigError`, `state.rs` returns `StateError::Invalid` rather than a fresh state,
+`credentials.rs` refuses to parse a damaged store into an empty one. The extension had drifted from it
+because the drift was free at read time and only expensive at write time.
+
+`list_memories` got the same treatment: it used to answer `Nothing remembered yet.` for an oversized
+file, which is the worst sentence this tool can produce — it reads as though the notes had never been
+worth keeping, exactly when they are all still on the disk and unreachable.
+
+Four tests, each verified by putting the old line back: `a_file_too_big_to_read_is_left_alone_rather_
+than_replaced`, `a_file_that_is_not_text_is_left_alone_too` and `forgetting_into_an_unreadable_file_
+refuses_as_well` all fail against `Self::load_at(&path)`, and
+`listing_says_what_is_wrong_rather_than_that_nothing_is_remembered` fails against `Memory::load`. They
+assert on the bytes as well as the message: the file must be byte for byte what it was.
+
+### 57. "2 of 3", for a third choice that was not there
+
+The typed answer row in #62 lives past the end of `Picker::items` and joins `matches` only while
+there is text typed. I made `counts()` say so the other way round:
+
+```rust
+(self.matches.len(), self.items.len() + usize::from(self.other.is_some()))
+```
+
+which is "the row exists in principle", where the number on the screen means "rows you could
+choose". A question with two options and an empty filter drew:
+
+```text
+↑↓ move · Enter chooses · Esc closes · type to filter · 2 of 3
+```
+
+The third choice is nowhere on that screen. It appears when you type something and disappears when
+you delete it, so the honest formula is the one that counts it only while it is in `matches` —
+the same condition that puts it on the screen, read from the same field.
+
+**I wrote a test that asserted the wrong thing, and it was the bug's accomplice**:
+`the_typed_row_is_there_only_while_there_is_text` opened with
+`assert_eq!(picker.counts(), (4, 5), "the typed row is a row you could choose, even while nothing is
+typed to put in it")` — a sentence that argues with itself. I was asserting my own comment rather
+than the screen, and the screen was available: the interface harness draws the frame. So the fix
+comes with `assert!(!ui.shows("of 3"), …)` in the question test, which fails against the old formula
+for the reason a person would notice, and the unit assertion now says what the number means.
+
+Both halves verified by disconnection: the old `counts()` fails the interface test and the picker
+unit test; the restored code passes 72 lib, 60 interface and 2 docs tests in `tau-tui`.
+
+### 58. The option that takes text or a file, and never says which it took
+
+`--system-prompt` and `--append-system-prompt` take "text, or the contents of a file", and the file
+is read opportunistically:
+
+```rust
+if value.len() < 4096 && !value.contains('\n') && path.is_file() { read it } else { use the text }
+```
+
+So `--system-prompt ./promts/review.md` — one letter, in the wrong place — is not an error. The
+session runs with the string `./promts/review.md` as its system prompt, which is a sentence a model
+will follow about as well as it can, and nothing anywhere says that the file was skipped. I found it
+by running the binary with a typo on purpose, because nothing in the test suite had a reason to.
+
+The fix is disclosure rather than a new failure: when the value is a single short line that *only a
+path would look like* (`/x`, `./x`, `../x`, `~/x`, `C:\x`, or a bare name ending in `.md`, `.txt`,
+`.prompt`, `.toml` …) and no such file is there, `tau` says so on standard error and carries on with
+the text it was promised.
+
+**The interesting half is what must not warn.** My first version tested `value.contains('/')`, which
+is wrong in the face of the most ordinary prompt there is — `read docs/guides/tui.md first` — and a
+warning nobody asked for is not merely noise: it teaches the person to read past the line where the
+real one appears. So the rule needs a word count and a list of shapes, and the test asserts the
+silent cases as hard as the loud one:
+
+```rust
+for text in ["Answer in rhyme.", "read docs/guides/tui.md first", "keep it short", "yes/no", "a/b/c", …] {
+    assert!(!reads_as_a_path(text), "{text} does not read as a path");
+}
+```
+
+`a/b/c` is deliberately *not* warned about: it could be a relative path, and it could be a fragment
+of a sentence, and when it is ambiguous the tool stays quiet.
+
+Two tests, and the CLI one checked by deleting the `eprintln!` — `a_prompt_option_that_names_a_missing_
+file_says_it_used_the_text` fails against the old silence, and it also asserts the positive halves:
+that `--append-system-prompt` names itself rather than the other flag, that `/system` shows the text
+really was used, that a file which exists is read without a word, and that mentioning a path in a
+prompt buys nothing. `docs/reference/cli.md` now carries the rule beside the flag.
+
+### 59. Naming a note by its front, not all 400 characters of it
+
+`forget` asked for the exact text of the note to remove. That demand got worse with #61, not
+better: a note may now be up to 400 characters and is *refused* past that, so the way to delete a
+long note was to reproduce it byte for byte from a list the tool only echoes the newest twenty of.
+
+So `forget` takes the start of a note — `tau-rs: always gate merges` — under two rules:
+
+```rust
+if let Some(position) = notes.iter().position(|note| note == wanted) { … }        // exact first
+let starts: Vec<usize> = notes.iter().enumerate().filter(|(_, note)| note.starts_with(wanted))…;
+*self = match starts.as_slice() {
+    [] => …containing notes as candidates, if any…,
+    [only] => Self::Removed(notes.remove(*only)),
+    several => Self::Unclear(…),
+};
+```
+
+**A note that only *contains* the words is shown and kept.** That is the line between pointing and
+guessing: `nextest` appears in the middle of one note and nowhere near another, and removing a note
+because someone quoted a word from it is the sort of surprise a memory tool must not be capable of.
+Ambiguity answers with the candidates and changes nothing — an unclear name is a question back, not
+a failure the model has to interpret.
+
+The decision is made inside the change closure, under the file's lock, so the answer cannot be about
+a different file from the removal. Two sessions editing the same notes is not hypothetical — that is
+what the lock is there for — and matching before taking it would be the same race in a smaller hat.
+
+Three tests fail against the old exact-match handler
+(`the_start_of_one_note_is_enough_when_no_other_note_starts_that_way`,
+`a_start_that_fits_two_notes_removes_neither_and_says_which_it_could_be`,
+`a_note_that_merely_contains_the_words_is_shown_and_kept`) and two hold the old behaviour in place
+alongside it. The message names the *whole* note that went, not the fragment that asked for it: if
+you learn what was deleted by reading it back, you should read the real thing.
+
+### 60. The checkpoint folder that deleted the copies it could not read
+
+Same shape as phase 56, one crate over, and with a sharper edge. `Store::load` reads
+`index.jsonl` tolerantly — `filter_map(serde_json::from_str(…).ok())`, an unparseable line simply
+not there — because opening a session must not fail over a bookkeeping file. `Store::save` then
+rewrote the index from what survived and deleted every `.before` file the new list did not name.
+So a damaged line cost the person the copy that line described, silently, and the deletion is the
+one part of `/undo` you cannot take back.
+
+Reading it again there was a second, worse half: `record` chose the next sequence number as
+
+```rust
+let seq = checkpoints.iter().map(|checkpoint| checkpoint.seq).max().unwrap_or(0) + 1;
+```
+
+— from the lines that parsed. A line that did not parse had already used a number, and its snapshot
+was sitting on disk under it, so the *new* copy was `rename`d over the old one before any pruning.
+The test says so in bytes: `000001.before` must still hold `the original x` after a second write.
+
+**What reading it found is now stated rather than assumed**, and stated once:
+
+```rust
+enum Index { Absent, Read { checkpoints, damaged: Vec<String> }, Unreadable(String) }
+enum Writing { Replace, Keep, Refused }
+```
+
+`Replace` means every line was accounted for, so pruning is safe. `Keep` means some were not: the
+index is rewritten with the unreadable lines preserved verbatim — they are one JSON object per line
+by design, so a person can mend them — and no file is deleted. `Refused` means the index is not
+text: `save` returns an error rather than making whatever it holds the only content the file will
+ever have again. `next_seq` counts the numbers on disk as well as the ones in the index, which is
+the difference between keeping an orphan and overwriting it.
+
+`save` refuses on `Refused` itself rather than leaving it to its callers, because my first version
+did leave it to them and a test found the hole: the two call sites checked, and a third added later
+would not have.
+
+Also said out loud now, rather than quietly: `/checkpoints` on a folder with unreadable lines used
+to answer "No checkpoints yet." — which is what phase 56's memory tool said over a file full of
+notes, and wrong for the same reason. It names the lines it could not read and says the copies were
+kept. `/undo` appends the same note to "Nothing to undo", because that sentence is about the reader
+as much as the files.
+
+Three tests added and one rewritten — the old one asserted the lie, that a folder with a copy in it
+has "No checkpoints yet" — and all four are disconnected from the fix:
+
+| Mutation | Test that fails |
+|---|---|
+| `seq` back to `max(parsed) + 1`, callers always `Replace` | `a_line_that_cannot_be_read_does_not_cost_the_copy_it_described` |
+| `save`'s own `Refused` guard removed | `an_index_that_is_not_text_is_left_as_it_is` |
+| `save` ignoring `Keep` | `pruning_deletes_what_the_index_no_longer_names_and_keeping_it_does_not` |
+| the damage count forced to zero | `an_index_line_that_cannot_be_read_is_said_rather_than_forgotten` |
+
+`only_the_newest_fifty_are_held_and_their_snapshots_with_them` passes under every one of them, which
+is the point: pruning a healthy index is the feature, and this change must only stop it from
+guessing.
+
+### 61. Deleting a folder because the listing could not see the session
+
+Phase 60 was one file deep; this is the same mistake one level up, in the same extension's most
+destructive command. `/checkpoints prune` removes the folders of sessions that no longer exist, and
+"no longer exists" was decided by one membership test:
+
+```rust
+let known: HashSet<String> = manager.list_all().chain(manager.list_all_archived()).map(|s| s.id).collect();
+candidates.iter().filter(|c| !known.contains(&c.id) && c.age_days >= grace_days)
+```
+
+`known` is a *listing*, and the listing skips what it cannot read: `list_directory` does `let Ok(text) =
+read_to_string(&path) else { continue }`, and a file whose first lines do not scan is dropped the same
+way. So a session with a damaged or briefly unreadable file is, to this code, a deleted session — and
+its copies go after the grace period, with the report saying "freed 12.3 MB".
+
+The larger version is worse. If `sessions/` itself cannot be read, `project_dirs()` answers empty,
+`known` is empty, and **every** folder older than the grace period is prunable. Nothing in the
+command noticed that the reason to keep a folder was a set built from a directory it had just failed
+to open.
+
+Two checks, both of which ask the files rather than the listing:
+
+```rust
+let sessions = paths.sessions_dir();
+if !sessions.is_dir() {
+    return Err(format!("{} is not a folder that can be read, so nothing was pruned.", sessions.display()));
+}
+…
+let (doomed, hidden) = doomed.into_iter().partition(|candidate| !manager.exists(&candidate.id));
+```
+
+`SessionManager::exists` already looked at the files on disk — `<project>/<id>.jsonl` and the
+`archive/` beside it — rather than at parsed listings, which is exactly the second opinion this
+needed; the command simply had not asked it. A folder kept by the second check is counted in the
+report ("N folder(s) belong to a session the listing did not show; the file is there, so it was
+kept"), because a folder kept for the right reason and one kept by luck look identical otherwise.
+
+Two tests, each disconnected: a session file of `[0xff, 0xfe, 0xff]` — invalid UTF-8, so the listing
+skips it while the file is plainly there — keeps its folder only while the `exists` partition is in
+place; and a regular file where `sessions/` should be makes `prune` return an error and leaves the
+folder alone, which fails without the guard. `prune_removes_a_folder_whose_session_was_deleted`
+passes under both mutations on purpose: a session with no file anywhere is still genuinely gone, and
+the command's reason to exist survives this.
+
+### 62. The interrupt tests timed the machine, not the escape
+
+`#66`'s Windows job failed two tests that have nothing to do with memory:
+
+```text
+print::tests::a_second_interrupt_ends_a_run_that_did_not_stop_at_the_first  FAILED  (print.rs:375)
+print::tests::an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close FAILED  (print.rs:399)
+```
+
+Both assertions are `took < 5 s`, and `took` came from `let started = Instant::now();` placed
+*before* `run_with` — so the budget covered opening the session, registering extensions, and the
+bounded poll that waits for the run to reach the point it cannot leave (up to 400 × 5 ms = 2 s). The
+interrupt itself, which is what the test is about, was a rounding error inside a measurement of the
+machine. `#63` ran the same suite on the same runner shape and passed: this is load, not code.
+
+The helper had already been burned by this once — the comment above the poll says a fixed 150 ms
+timer used to decide when to press, and "measured the machine, not the run". That was fixed by
+raising a flag when the extension actually parks. The clock was the same mistake left over.
+
+So the stamp moved to the first press, and the tests now measure press → exit:
+
+| case (bound) | start → exit, the old measure | press → exit, the new one |
+|---|---|---|
+| `session_shutdown`, 1 press (5 s) | 24 ms | 0.01 ms |
+| `agent_end`, 2 presses (5 s) | 80 ms | 53 ms |
+| `!sleep 30`, 1 press (10 s) | **2.95 s** | 6 ms |
+| `/name stuck`, 2 presses (5 s) | 62 ms | 54 ms |
+
+That third row is the point: **a quarter of that test's budget was already gone before the run had
+done anything measurable**, on a fast machine, and the two failing tests are the ones whose 5 s budget
+sat behind the same kind of overhead. The failure mode the bound exists to catch — waiting out the
+five-second close grace rather than leaving at once — now stands out against ~50 ms of noise instead
+of competing with seconds of it.
+
+Two things to say plainly. I could not reproduce the failure here: three repeats of the interrupt
+tests pass on this machine either way, so the argument is the measurement and the table, not a green
+run that would have been red before. And the guard the change needed is a Rust one — stamping the
+instant inside the spawned presser keeps a `MutexGuard` across an `await`, which makes the future
+non-`Send` and fails at `tokio::spawn`; the stamp is scoped in a block now, and the helper panics with
+"the test pressed no interrupt, so it measured nothing" rather than quietly reporting a duration of
+`Instant::now() - Instant::now()` if a future caller passes `times = 0`.
+
+### 63. The list of installed extensions that install itself deleted
+
+Third time, same mistake, biggest blast radius. `~/.tau/extensions/installed.json` names the
+extension crates that `tau install` compiled into `~/.tau/bin/tau`. Reading it was:
+
+```rust
+let Ok(text) = read_to_string(&file) else { return Registry::default() };
+let value: Value = serde_json::from_str(&text).unwrap_or_default();
+```
+
+so a truncated write, a bad merge or a field renamed by a newer tau read as **nothing installed** —
+and `install` and `uninstall` both write the registry back after building. One `tau install` of
+anything afterwards rewrote the record with that one extension in it, and the rebuild that follows
+leaves the person's other extensions out of the binary they now run. Not a lost note, not a lost
+copy: a silently smaller tau.
+
+`Registry` now carries what the reader knows about its own reading:
+
+```rust
+struct Registry { extensions: Vec<Installed>, unknown: Vec<Value>, built_for: Option<String>, unreadable: Option<String> }
+```
+
+- `unreadable` — the file is there and is not JSON, cannot be opened, or lists `extensions` as
+  something other than a list. `write_registry` refuses, and says *Nothing was changed: mend that
+  file, or move it aside and install again*. Absence still means absence: `NotFound` writes freely,
+  or the first install on a clean machine becomes an error.
+- `unknown` — an entry that is a JSON object but not a record of this shape. It is kept verbatim and
+  written back after the recognised ones, so a tau older than the file's format loses one entry's
+  meaning rather than every entry's record. `"extensions": "all of them"` is *not* an empty list, and
+  is now reported instead of installing over it.
+
+`tau extensions` used to answer `Installed: none.` for a damaged record — the same sentence as an
+empty one, in the one place a person would look to find out. It now prints why, and says that
+install and uninstall will change nothing until it is mended; the JSON gets `registryProblem`
+alongside `installed`, so a script can tell the two apart too.
+
+Five tests, four disconnected: `a_registry_that_is_not_json_is_not_written_over` and
+`a_registry_that_lists_extensions_as_something_else_is_not_read_as_an_empty_one` fail with the
+refusal removed (the second also fails with only the not-a-list guard removed);
+`an_entry_the_reader_cannot_understand_is_written_back_as_it_was` fails if `unknown` is dropped on
+the way out; and `install_refuses_a_damaged_record_before_it_builds_anything` fails while the
+early checks are missing -- it stops at the record rather than at the source it was given, and no
+`host/` crate appears; the message used to arrive only after a clone and a release build.
+`no_registry_file_is_still_nothing_installed_and_writes_fine` passes through every
+mutation, because that one is there to keep a first install working. `docs/reference/files.md` now
+states the rule for the whole home directory: damaged files a writer could replace are named, and
+the caches that are meant to be thrown away are named as the exception.
+
+### 64. The report that says what the writers refused
+
+`tau doctor` checks paths, configuration, credentials, sessions, extensions and exits 1 when
+something needs attention. It did not check the three places this session changed behaviour:
+`extensions/installed.json`, `providers.json`, and the `sessions/` folder itself. Each of those can
+be present and unreadable, and Tau now *stops* rather than writing over them — which is the right
+thing to do once and the wrong thing to keep to yourself. The person found out by trying to install
+something.
+
+So `doctor` has a section for it, and two small readers to make it possible:
+
+```rust
+pub fn registry_problem(paths: &TauPaths) -> Option<String>          // tau-cli
+pub fn problem(paths: &TauPaths) -> Option<String>                   // ManagedProviders
+```
+
+Both ask the same reader the commands use, so the report cannot drift from the refusal. The output
+is one line per file, naming it once — my first version printed the path from `doctor` *and* from the
+reader's message, and pasted install-specific advice into a general report:
+
+```text
+There and unusable: ~/.tau/extensions/installed.json is not readable JSON: key must be a string at line 1 column 3
+There and unusable: ~/.tau/providers.json was written by a newer Tau
+  Tau will not write over these files. Mend them, or move them aside and let Tau write new ones.
+```
+
+The `sessions/` line is the same mistake in a different register. `list_all` answers an empty list for
+a folder it cannot open, so doctor printed **"Sessions: 0 in this directory, 0 in all"** over a tree
+that had simply not been readable — an assertion about the person's history derived from a failure to
+look. It now says what could not be read, counts nothing, and needs attention. `unreadable_folder`
+treats *absence* as ordinary, because that is what a home looks like before the first session; a
+report that cries wolf about a fresh install is worse than no report, since the one line that matters
+arrives in the same shape as the noise.
+
+Three tests. `doctor_names_the_files_it_refuses_to_write_over` asserts both lines appear, that they
+appear exactly twice and not three times (the doubled-path version failed that), and that the damaged
+file is still byte-identical afterwards. `doctor_says_when_the_sessions_folder_cannot_be_read_instead_
+of_counting_none` fails if the guard is made to always answer "fine".
+`doctor_says_nothing_about_files_that_are_simply_not_there` passes under every mutation on purpose: it
+is the one that keeps a clean machine reading "Sessions: 0 in this directory, 0 in all", which is
+true there.
+
+### 65. The token files whose own names say nothing
+
+`keep-secrets` holds back "files whose names say what they hold", and it does that well: 26 name
+patterns, 8 guarded directories, the shell line read for its words. What it missed were the stores
+whose *file* has a name that proves nothing and whose *directory* says everything:
+
+```text
+/Users/x/.config/gh/hosts.yml   -> None    # the GitHub CLI's OAuth token
+/Users/x/.config/hub            -> None    # hub's GitHub token
+/Users/x/.kube/config           -> None    # cluster endpoints and their tokens
+/repo/infra/prod.tfstate        -> None    # what Terraform created, values included
+```
+
+`hosts.yml` and `config` are two of the commonest innocuous names in a project, which is presumably
+why nobody put them in `FILES` — and right not to: `config/hosts.yml` beside a project's own
+configuration must stay readable, and `deploy/kube/app.yaml` is a manifest, not a credential. The
+directory is what carries the meaning, and `holds` already matches a whole directory spelling
+(`.config/gcloud` was there all along, so this was an incomplete list rather than a missing idea).
+`*.tfstate` is the fourth and the odd case: not a login, but the output of a run — the database
+password a provider was given comes back in the state, and people read state files while debugging
+without thinking of them as secret.
+
+Held and clear in one test, because a guard's cost is the work it stops:
+
+```text
+"config/hosts.yml", "hosts.yml", "deploy/kube/app.yaml", "infra/main.tf", ".config/settings.json"
+```
+
+all stay readable. Take the four patterns out and `a_name_says_what_the_file_holds_and_a_clear_name_
+says_nothing` fails with `~/.config/gh/hosts.yml should be held back`; leave them in and the same
+test still refuses to hold `hosts.yml`. The `/secrets` description the model is given is built from
+these arrays, so it learned the four without a line written for it.
+
+### 66. The guard that blocked a sentence about the guard
+
+`keep-secrets` reads a shell line for its words and holds it back when a guarded path is named to a
+program that prints or copies. That is right, and it cost me a tool call this session for the
+ordinary crime of writing documentation *about* the extension. The command was the shape of:
+
+```text
+cat >> notes.md <<'EOF'
+The guard covers ~/.ssh/id_ed25519 and .env.
+EOF
+echo done
+```
+
+The words it found, with the body left in:
+
+```text
+["cat", "notes.md", "EOF", "The", "guard", "covers", "~/.ssh/id_ed25519", "and", ".env.", "EOF", "echo", "done"]
+```
+
+`cat` is a reader and the body names two guarded paths, so the line was held — although the shell
+hands that body to `cat` as standard input and no file is opened. A block on the act of describing a
+secret is worse than a missed one, by this extension's own argument: the docs say a guard that stops
+ordinary work is the one a person switches off, and `terms.off` is one command away.
+
+So `without_heredocs` takes bodies out before the words are read. Three things it deliberately does
+not do:
+
+- it does not excuse the line. `cat ~/.ssh/id_ed25519 <<'EOF'` still names the file *outside* the
+  body, and is still held;
+- it does not trust a command it cannot follow. A body whose terminator never arrives returns the
+  original line, held as before — the ambiguity resolves toward the guard, not away from it;
+- it does not mistake a herestring for a heredoc. `<<<` hands in one word that sits on the line,
+  where it is read, so `heredoc_opening` answers `None` for it.
+
+Two tests, one of them the case above in full, disconnected by making `without_heredocs` hand back
+what it was given: the assertion fails printing exactly the word list above, which is the bug's
+evidence and the test's reason in one line. `a_herestring_is_not_a_heredoc_and_a_delimiter_is_read_
+where_it_is_written` pins the spellings — `<<'EOF'`, `<<-INNER`, `2<<LOG`, `<<<`, and no marker at
+all — so the parser cannot quietly start treating a herestring as a body.
+
+### 67. A busy runner is not a broken extension
+
+`windows-latest` failed `the_shipped_extension_formats_a_rust_file_it_was_asked_to_write` on two
+branches that touch nothing near it, with the message the test itself wrote:
+
+```text
+nothing formatted the file and nothing said so: "… rustfmt was stopped after 10 seconds and the file
+was left as you wrote it."
+```
+
+The test had two paths. If the file came back formatted, fine; if it came back unchanged, the test
+concluded that `rustfmt` was missing from `PATH` and required the words `could not be run`. The
+extension has a third answer — the formatter ran out of the ten seconds it is given — and the test
+had no branch for it, so an honest note was called a lie. The same test failed on `ubuntu-latest` a
+few minutes later with a *different* victim, which is what a loaded runner does to a suite that runs
+every test in parallel.
+
+So the unchanged-file path now asks what the note must do rather than which machine fact it
+describes: name the formatter, and say the file was left alone. Both real cases satisfy it —
+`could not be run … unformatted` and `was stopped after 10 seconds … left as you wrote it` — and a
+silent note about an unformatted file still fails, which is the thing the test exists for.
+
+Reproduced locally, not argued: with the assertion restored to the old wording and `LIMIT` forced to
+zero so the formatter is stopped the instant it starts, the test fails with exactly CI's message;
+with the widened assertion in the same state it passes. Both files were put back afterwards, and the
+crate passes as it stands.
+
+The extension itself needed no change, and one thing in it turned out to be load-bearing rather than
+cosmetic: the timeout note says *the file was left as you wrote it* rather than "could not be run".
+A model reading that note knows whether to try again, and the test now depends on that distinction
+being in the message.
+
+### 68. What a project spent, added up once
+
+`/session` answers "what has *this conversation* cost". The question that gets asked at the end of
+a week is about all of them at once, and nothing answered it: the sessions could be listed,
+searched, exported and deleted, but there was no way to add them up. `tau usage` does it — one row
+per model, per local day, or per project, with the answers, the tokens and the estimated cost, and
+a total.
+
+Two decisions are the whole design, and both came out of the shape of the files.
+
+**The whole file, not the branch you kept.** `calculate_session_stats` takes a branch path, which
+is right for a session on screen: it should say what the conversation you are in cost. A saved
+file holds every branch, including the answer you retried away from, and that answer was billed.
+So the totals walk the entries the file has, which is why this number and `/session`'s are allowed
+to differ.
+
+**A fork is not billed twice.** `/fork` copies its parent's entries *with their ids* — that is how
+a fork can be continued, pruned and diffed like any other session. It also means the shared
+history sits in two files, and adding the two would bill the same responses twice. The walk keys on
+the entry id, lets the first file holding a response speak for it, and reports how many it dropped
+as copies in `sharedResponses`. `the_parts_and_the_branch_sum_are_the_same_addition` is the guard
+against the other risk: `usage_records` and `calculate_session_stats` walk the same entries for
+different shapes, and a test that adds up both from one fixture is what keeps them agreeing when
+someone changes what counts as a billed response.
+
+The third thing worth naming is what the command does when it cannot price something. A row with
+an unpriced model shows `unknown` and the total shows no figure at all, because a cost that quietly
+skipped what it could not price reads as a cheap month. Files it could not read, and lines it could
+not parse, are counted and said — a total that is short should say how.
+
+Try it: `tau -p "hello"` twice, then `tau usage`, `tau usage --by day`, `tau usage --all --json`.
+
+### 69. A group of sessions is shown before it is deleted
+
+`tau delete` took one session, asked about it, and removed it. Retention is the other case: forty
+sessions nobody has opened since the summer. The only way to do it was `tau sessions --json` and a
+loop of one-argument deletes, each of which had to be given `--yes` because there is no terminal to
+ask in — a command whose careful prompt becomes the thing a script works around.
+
+`tau sessions --older-than <DAYS>` and `tau delete --older-than <DAYS>` add the group. Age is the
+file's last change and not the day the conversation started, because a session opened once and left
+is what a retention rule is for. The boundary belongs to the young side: `--older-than 30` is
+"more than thirty whole days ago", so a session exactly thirty days old stays.
+
+Two decisions are worth keeping an eye on.
+
+**A group is shown, not asked about one at a time.** The single delete asks because one file can be
+read on the screen. Forty cannot, and a prompt in front of them gets a yes that means nothing. So
+without `--yes` this lists the rows and stops, which makes the dry run the ordinary first move
+rather than a flag someone has to know about. `--yes` is the decision.
+
+**"Not mine to remove" is not the same as "could not remove".** A session the Python version wrote
+is left alone by design — that version keeps its own index of the folder. Returning 1 for that on
+every run would make the command cry wolf, and a retention job that always fails gets its output
+ignored. So it is printed as `Left alone: <id>` and the exit code is 0; something that genuinely
+could not be deleted still prints `Not deleted:` and still exits 1, with the rest of the group
+having gone.
+
+The rule lives in `session_manager::older_than` with `now_ms` given rather than read, which is what
+makes the boundary testable without a clock to wait on; `age_is_the_last_change_and_the_boundary_-
+belongs_to_the_young_side` walks it. The end-to-end test moves two session files' modification times
+into 2020 with `touch -t` (PowerShell on Windows — the standard library cannot set a modification
+time), drops a Python session into the same folder, and checks that the dry run touches nothing,
+that `--yes` frees exactly the two, that the Python file is still there, and that its lock file went
+with the sessions it belonged to.
+
 ### 70. /context says which file is taking the room
 
 `/context` listed the instruction files and nothing else: the paths, in the order they are applied.

@@ -60,6 +60,22 @@ pub fn format_time(timestamp_ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// The sessions whose file last changed more than `days` whole days before `now_ms`.
+///
+/// Age is when the file last changed and not when the conversation started: a session opened once
+/// and left is what a retention rule is meant for, and one worked in yesterday is not. `now_ms`
+/// is given rather than read so the rule can be tested at a boundary, which is the only place a
+/// rule about time has anything to say. A `days` below 1 asks for nothing at all, because this
+/// feeds a delete and the safe answer to a nonsense question is the small one.
+pub fn older_than(sessions: &[SessionInfo], days: i64, now_ms: i64) -> Vec<&SessionInfo> {
+    const DAY_MS: i64 = 86_400_000;
+    if days < 1 {
+        return Vec::new();
+    }
+    let cutoff = now_ms - days.saturating_mul(DAY_MS);
+    sessions.iter().filter(|session| session.updated_at < cutoff).collect()
+}
+
 /// A new session id.
 pub fn new_session_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -1095,5 +1111,22 @@ mod tests {
         }
         assert_eq!(entry_type(r#"{"id":"1","type":"message","message":{"content":[{"type":"text"}]}}"#), Some("message"));
         assert_eq!(entry_type(r#"{"type": "session_info", "id": "1"}"#), Some("session_info"));
+    }
+
+    #[test]
+    fn age_is_the_last_change_and_the_boundary_belongs_to_the_young_side() {
+        const DAY: i64 = 86_400_000;
+        let now = 1_700_000_000_000;
+        let aged = |id: &str, updated_at| SessionInfo { id: id.to_owned(), updated_at, ..session_info() };
+        let sessions = [aged("fresh", now), aged("exactly", now - 3 * DAY), aged("older", now - 3 * DAY - 1), aged("ancient", now - 40 * DAY)];
+        let old = |days| older_than(&sessions, days, now).into_iter().map(|session| session.id.clone()).collect::<Vec<_>>();
+        assert_eq!(old(3), ["older", "ancient"], "three whole days is not yet older than three days");
+        assert_eq!(old(39), ["ancient"], "the boundary belongs to the young side whatever it is");
+        assert!(old(40).is_empty(), "a session exactly 40 days old is not older than 40 days");
+        // A count that is not a count of days asks for nothing, rather than for everything: this
+        // feeds a delete, and the safe answer to a nonsense question is the small one.
+        assert!(old(0).is_empty() && old(-1).is_empty());
+        // A number no machine can hold stays on the safe side instead of wrapping.
+        assert!(old(i64::MAX).is_empty());
     }
 }

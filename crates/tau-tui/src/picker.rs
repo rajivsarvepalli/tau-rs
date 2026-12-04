@@ -187,10 +187,13 @@ impl Picker {
             .collect()
     }
 
-    /// How many rows match, and how many there are. The typed row counts as one of them when the
-    /// list offers it, so the totals say what a person could choose.
+    /// How many rows match, and how many there are.
+    ///
+    /// The typed row counts in the total only while it is on offer — that is, while there is text
+    /// to answer with — because the total is what the interface prints as "N of M", and an M that
+    /// includes a row a person cannot choose promises a third choice that is not there.
     pub fn counts(&self) -> (usize, usize) {
-        (self.matches.len(), self.items.len() + usize::from(self.other.is_some()))
+        (self.matches.len(), self.items.len() + usize::from(self.other.is_some() && !self.filter.trim().is_empty()))
     }
 }
 
@@ -245,14 +248,14 @@ mod tests {
     #[test]
     fn the_typed_row_is_there_only_while_there_is_text() {
         let mut picker = picker().with_other("answer in your own words");
-        assert_eq!(picker.counts(), (4, 5), "the typed row is a row you could choose, even while nothing is typed to put in it");
+        assert_eq!(picker.counts(), (4, 4), "with nothing typed there is no text to answer with, so the total does not promise a third row");
         assert!(picker.selected().unwrap().value != TYPED, "a list with no text typed does not land on the typed row");
 
         for ch in "gpt".chars() {
             picker.type_char(ch);
         }
         // Two options match, and the text itself is the last row.
-        assert_eq!(picker.counts(), (3, 5));
+        assert_eq!(picker.counts(), (3, 5), "once there is text, the row is real and counted twice over: matched and there");
         picker.move_by(10);
         let chosen = picker.selected().unwrap();
         assert_eq!(chosen.value, TYPED, "the last row is the answer typed");
@@ -261,7 +264,7 @@ mod tests {
         for _ in 0..3 {
             picker.backspace();
         }
-        assert_eq!(picker.counts(), (4, 5), "with nothing typed there is no text to answer with");
+        assert_eq!(picker.counts(), (4, 4), "with nothing typed there is no text to answer with");
         assert!(!picker.visible(9).iter().any(|(item, _)| item.value == TYPED));
     }
 
