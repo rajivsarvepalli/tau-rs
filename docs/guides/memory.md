@@ -22,8 +22,14 @@ starts the session knowing them. The model changes the file with three tools:
 | Tool | What it does |
 |---|---|
 | `remember` | Save one short line. |
-| `forget` | Remove a line by its exact text. |
+| `forget` | Remove a line by its exact text, or by its start when only one line begins that way. |
 | `list_memories` | Show every remembered line. |
+
+Reproducing a note exactly to remove it is a strange demand when a note may be 400 characters
+long, so `forget` also takes the start of one — `tau-rs: always gate merges` — as long as only one
+note begins that way. Two notes can begin alike, and then it removes nothing and says which two; a
+note that merely *contains* the words is never removed on that, because quoting the middle of a
+sentence is how you ask for one note and how you would lose another.
 
 You can also open `~/.tau/memory.md` and edit it yourself; the agent reads the same file. A line
 starting with `#` is a comment, and `-`/`*` at the start of a line is ignored, so a plain
@@ -48,6 +54,7 @@ limits, and each one says out loud what it did:
 | 400 characters in a note | `remember` refuses it and names its length. Nothing is cut off mid-sentence, because a note that ends early reads as complete. |
 | 200 notes in the file | The oldest is dropped, and the answer names it. Re-remembering a note moves it to the newest end, so "oldest" means longest unconfirmed rather than first written down. |
 | 8,000 characters in the prompt | The prompt carries the newest notes that fit and says how many are not shown. `list_memories` reads the whole file, so nothing is lost by leaving some out of the prompt. |
+| 256 KB of file | Tau reads nothing from it **and writes nothing to it**: the tools say the file is too big and leave it byte for byte as it was. A file Tau cannot read is not a file with no notes in it, and saving one note over the top of it is how notes are lost. |
 
 A tool that answered `Remembered:` about a note it had just discarded was the reason for the
 second row: a full file used to drop the newcomer in silence, so the note you most recently wrote
