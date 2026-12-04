@@ -2279,3 +2279,34 @@ than_replaced`, `a_file_that_is_not_text_is_left_alone_too` and `forgetting_into
 refuses_as_well` all fail against `Self::load_at(&path)`, and
 `listing_says_what_is_wrong_rather_than_that_nothing_is_remembered` fails against `Memory::load`. They
 assert on the bytes as well as the message: the file must be byte for byte what it was.
+
+### 57. "2 of 3", for a third choice that was not there
+
+The typed answer row in #62 lives past the end of `Picker::items` and joins `matches` only while
+there is text typed. I made `counts()` say so the other way round:
+
+```rust
+(self.matches.len(), self.items.len() + usize::from(self.other.is_some()))
+```
+
+which is "the row exists in principle", where the number on the screen means "rows you could
+choose". A question with two options and an empty filter drew:
+
+```text
+↑↓ move · Enter chooses · Esc closes · type to filter · 2 of 3
+```
+
+The third choice is nowhere on that screen. It appears when you type something and disappears when
+you delete it, so the honest formula is the one that counts it only while it is in `matches` —
+the same condition that puts it on the screen, read from the same field.
+
+**I wrote a test that asserted the wrong thing, and it was the bug's accomplice**:
+`the_typed_row_is_there_only_while_there_is_text` opened with
+`assert_eq!(picker.counts(), (4, 5), "the typed row is a row you could choose, even while nothing is
+typed to put in it")` — a sentence that argues with itself. I was asserting my own comment rather
+than the screen, and the screen was available: the interface harness draws the frame. So the fix
+comes with `assert!(!ui.shows("of 3"), …)` in the question test, which fails against the old formula
+for the reason a person would notice, and the unit assertion now says what the number means.
+
+Both halves verified by disconnection: the old `counts()` fails the interface test and the picker
+unit test; the restored code passes 72 lib, 60 interface and 2 docs tests in `tau-tui`.
