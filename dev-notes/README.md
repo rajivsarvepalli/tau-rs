@@ -2692,3 +2692,35 @@ what it was given: the assertion fails printing exactly the word list above, whi
 evidence and the test's reason in one line. `a_herestring_is_not_a_heredoc_and_a_delimiter_is_read_
 where_it_is_written` pins the spellings — `<<'EOF'`, `<<-INNER`, `2<<LOG`, `<<<`, and no marker at
 all — so the parser cannot quietly start treating a herestring as a body.
+
+### 67. A busy runner is not a broken extension
+
+`windows-latest` failed `the_shipped_extension_formats_a_rust_file_it_was_asked_to_write` on two
+branches that touch nothing near it, with the message the test itself wrote:
+
+```text
+nothing formatted the file and nothing said so: "… rustfmt was stopped after 10 seconds and the file
+was left as you wrote it."
+```
+
+The test had two paths. If the file came back formatted, fine; if it came back unchanged, the test
+concluded that `rustfmt` was missing from `PATH` and required the words `could not be run`. The
+extension has a third answer — the formatter ran out of the ten seconds it is given — and the test
+had no branch for it, so an honest note was called a lie. The same test failed on `ubuntu-latest` a
+few minutes later with a *different* victim, which is what a loaded runner does to a suite that runs
+every test in parallel.
+
+So the unchanged-file path now asks what the note must do rather than which machine fact it
+describes: name the formatter, and say the file was left alone. Both real cases satisfy it —
+`could not be run … unformatted` and `was stopped after 10 seconds … left as you wrote it` — and a
+silent note about an unformatted file still fails, which is the thing the test exists for.
+
+Reproduced locally, not argued: with the assertion restored to the old wording and `LIMIT` forced to
+zero so the formatter is stopped the instant it starts, the test fails with exactly CI's message;
+with the widened assertion in the same state it passes. Both files were put back afterwards, and the
+crate passes as it stands.
+
+The extension itself needed no change, and one thing in it turned out to be load-bearing rather than
+cosmetic: the timeout note says *the file was left as you wrote it* rather than "could not be run".
+A model reading that note knows whether to try again, and the test now depends on that distinction
+being in the message.
