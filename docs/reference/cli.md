@@ -46,8 +46,8 @@ input or output is not a terminal, it runs the prompt and exits
 
 | Option | Meaning |
 |---|---|
-| `--system-prompt <TEXT_OR_PATH>` | Replace the system prompt with this text, or with the contents of this file. |
-| `--append-system-prompt <TEXT_OR_PATH>` | Add text, or the contents of a file, to the system prompt. Can be given more than once. |
+| `--system-prompt <TEXT_OR_PATH>` | Replace the system prompt with this text, or with the contents of this file. A value that reads as a path (`./notes.md`, `~/p.txt`) and is not a file is used as the text, and says so on standard error: reading a file is opportunistic, so a typo is not an error. |
+| `--append-system-prompt <TEXT_OR_PATH>` | Add text, or the contents of a file, to the system prompt. Can be given more than once. The same note about a missing file applies, naming this flag. |
 | `--tools <NAMES>` | Allow only these tools, comma separated: `--tools read,bash`. A name that is no tool is an error. |
 | `--no-tools` | Give the agent no tools. |
 | `--no-skills` | Do not load skills. |

@@ -93,6 +93,35 @@ impl Sandbox {
 }
 
 #[test]
+fn a_prompt_option_that_names_a_missing_file_says_it_used_the_text() {
+    // The option takes text or the path of a file, and reading a file is opportunistic: a typo is
+    // not an error, the value becomes prompt text. That is the rule, and it is also almost always a
+    // mistake, so the swap is said rather than left for someone to find in a one-line prompt that
+    // reads like a path.
+    let sandbox = Sandbox::new();
+    let missed = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "./nope.md", "/system"], None);
+    assert_eq!(missed.status, 0, "{}", missed.stderr);
+    assert!(missed.stderr.contains("./nope.md is not a file"), "{:?}", missed.stderr);
+    assert!(missed.stderr.contains("prompt text itself"), "{:?}", missed.stderr);
+    assert!(missed.stdout.contains("./nope.md"), "the text was used, as said: {}", missed.stdout);
+
+    // The other flag of the same shape names itself, not this one.
+    let appended = sandbox.tau(&["the answer"], &["-p", "--append-system-prompt", "./nope.md", "/system"], None);
+    assert!(appended.stderr.contains("--append-system-prompt ./nope.md is not a file"), "{:?}", appended.stderr);
+
+    // Prompt text that mentions a path is text, and gets nothing said about it.
+    let quiet = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "read docs/guides/tui.md first", "/system"], None);
+    assert_eq!(quiet.status, 0, "{}", quiet.stderr);
+    assert!(quiet.stderr.is_empty(), "no warning for text that merely mentions a path: {:?}", quiet.stderr);
+
+    // A file that is there is read, and silently.
+    std::fs::write(sandbox.project().join("prompt.md"), "From the file: always answer in haiku.").unwrap();
+    let read = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "prompt.md", "/system"], None);
+    assert!(read.stderr.is_empty(), "{:?}", read.stderr);
+    assert!(read.stdout.contains("always answer in haiku"), "{}", read.stdout);
+}
+
+#[test]
 fn doctor_names_the_files_it_refuses_to_write_over() {
     // The writers stop rather than replace a file they cannot read, which is right once and wrong
     // to keep to oneself: otherwise the person finds out when an install or a login stops.
