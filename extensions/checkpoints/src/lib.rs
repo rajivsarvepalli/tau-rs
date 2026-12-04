@@ -23,6 +23,15 @@
 //!   wrote what it wrote. So `/undo` adds a message that is not displayed but is sent: a model
 //!   that reads a file it thinks it last wrote, and finds something else, learns nothing good
 //!   from the surprise.
+//! - **A copy is only deleted when the index accounted for it.** The index is rebuilt from the
+//!   lines that parsed, so a line that is damaged describes a copy this reader cannot name. Those
+//!   lines are written back as they were, no copy is pruned while any of them is unreadable, and an
+//!   index that is not text at all is never written over. Losing a line is a bad day; losing the
+//!   file that line was the last copy of is the failure this extension exists to prevent.
+//! - **`/checkpoints prune` believes the files over the listing.** A session the listing did not
+//!   show — a file it could not read this time — keeps its folder, and with the sessions tree
+//!   unreadable nothing is pruned at all. Deleting copies because a directory could not be opened
+//!   is the same mistake the index makes one level up, and bigger.
 //! - **`bash` is not checkpointed.** A command can change anything, and there is no promise to
 //!   keep. `/undo` is a command rather than a tool because it is the person's safety valve: a
 //!   model that made a bad change should say so and fix it on the record, not take it back
@@ -118,24 +127,68 @@ impl Store {
     }
 
     /// The checkpoints, oldest first. An index that cannot be read is no checkpoints: opening a
-    /// session must not fail because of this extension.
+    /// session must not fail because of this extension. `read` keeps the distinction that writing
+    /// needs; this is what a listing and an undo see.
     fn load(&self) -> Vec<Checkpoint> {
-        let text = std::fs::read_to_string(self.index_path()).unwrap_or_default();
-        text.lines()
-            .filter(|line| !line.trim().is_empty())
-            .filter_map(|line| serde_json::from_str::<Checkpoint>(line).ok())
-            // A checkpoint whose snapshot has gone is not one that can be undone.
-            .filter(|checkpoint| !checkpoint.existed || self.snapshot_path(checkpoint.seq).is_file())
-            .collect()
+        match self.read() {
+            Index::Absent | Index::Unreadable(_) => Vec::new(),
+            Index::Read { checkpoints, .. } => checkpoints,
+        }
     }
 
-    /// Replace the index, keeping the newest `MAX_CHECKPOINTS` entries, and drop the snapshots
-    /// that fell out of it. Copies still waiting on a tool call are left where they are.
-    fn save(&self, checkpoints: &[Checkpoint]) -> Result<(), String> {
+    /// The index and, what matters more, what reading it can be trusted to have said.
+    fn read(&self) -> Index {
+        let text = match std::fs::read_to_string(self.index_path()) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Index::Absent,
+            Err(error) => return Index::Unreadable(format!("could not read {}: {error}", self.index_path().display())),
+        };
+        let mut checkpoints = Vec::new();
+        let mut damaged = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            match serde_json::from_str::<Checkpoint>(line) {
+                // A checkpoint whose snapshot has gone is not one that can be undone.
+                Ok(checkpoint) if !checkpoint.existed || self.snapshot_path(checkpoint.seq).is_file() => checkpoints.push(checkpoint),
+                Ok(_) => {}
+                // Kept as it was read, to be written back unchanged. A line this extension cannot
+                // parse may still be a checkpoint a person can mend, and forgetting it here is how
+                // its copy becomes an orphan that pruning then deletes.
+                Err(_) => damaged.push(line.to_owned()),
+            }
+        }
+        Index::Read { checkpoints, damaged }
+    }
+
+    /// The number for the next copy: one past the highest in use, counting both the index and the
+    /// folder. A line that could not be parsed describes a number this reader cannot see, and
+    /// renaming a new copy over an existing one would destroy the thing being kept.
+    fn next_seq(&self, checkpoints: &[Checkpoint]) -> u64 {
+        let in_index = checkpoints.iter().map(|checkpoint| checkpoint.seq).max().unwrap_or(0);
+        let in_folder =
+            std::fs::read_dir(&self.directory).map(|entries| entries.flatten().filter_map(|entry| snapshot_seq(&entry.path())).max().unwrap_or(0)).unwrap_or(0);
+        in_index.max(in_folder) + 1
+    }
+
+    /// Replace the index, keeping the newest `MAX_CHECKPOINTS` entries, and drop the snapshots that
+    /// fell out of it. Copies still waiting on a tool call are left where they are.
+    ///
+    /// `prune` says whether the index that was read accounted for every line in it. Pruning
+    /// deletes whatever snapshot is not in the new list, so with a line that could not be read the
+    /// copy it described would be deleted as though it had aged out — which turns a damaged line
+    /// into a lost file. Say `false` and the entries stay on disk, unreadable and unpruned, for
+    /// someone to mend.
+    fn save(&self, checkpoints: &[Checkpoint], damaged: &[String], writing: Writing) -> Result<(), String> {
+        if writing == Writing::Refused {
+            return Err(format!("{} cannot be read, so it is not written over.", self.index_path().display()));
+        }
         std::fs::create_dir_all(&self.directory).map_err(|error| format!("could not make {}: {error}", self.directory.display()))?;
         let kept = &checkpoints[checkpoints.len().saturating_sub(MAX_CHECKPOINTS)..];
-        let text: String = kept.iter().filter_map(|entry| serde_json::to_string(entry).ok()).map(|line| format!("{line}\n")).collect();
+        let text: String =
+            kept.iter().filter_map(|entry| serde_json::to_string(entry).ok()).chain(damaged.iter().cloned()).map(|line| format!("{line}\n")).collect();
         write_private_atomic(&self.index_path(), text.as_bytes()).map_err(|error| format!("could not write the checkpoint index: {error}"))?;
+        if writing == Writing::Keep {
+            return Ok(());
+        }
         let snapshots: Vec<PathBuf> = kept.iter().filter(|checkpoint| checkpoint.existed).map(|checkpoint| self.snapshot_path(checkpoint.seq)).collect();
         if let Ok(entries) = std::fs::read_dir(&self.directory) {
             for entry in entries.flatten() {
@@ -149,6 +202,61 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// What reading the index found, in the three ways that differ when something is about to be
+/// deleted.
+enum Index {
+    /// No index yet: nothing to keep and nothing to lose.
+    Absent,
+    /// The checkpoints that could be read, and the lines that could not, kept as they were.
+    Read { checkpoints: Vec<Checkpoint>, damaged: Vec<String> },
+    /// An index is there and is not readable text. Its snapshots stay where they are.
+    Unreadable(String),
+}
+
+impl Index {
+    /// How many lines the reader could not make sense of.
+    fn damaged(&self) -> usize {
+        match self {
+            Self::Absent | Self::Unreadable(_) => 0,
+            Self::Read { damaged, .. } => damaged.len(),
+        }
+    }
+}
+
+/// What a save may do to what is already on disk. Stated by the reader, because the difference is
+/// in what was understood, and a bare `bool` invites a caller that guesses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writing {
+    /// The index was read and accounted for, line for line, or was not there. Replace it, and
+    /// delete the copies that fell out of it.
+    Replace,
+    /// Some lines could not be parsed. Rewrite the index with those lines kept as they were, and
+    /// delete no copy: an unlisted one may be the one the unreadable line described.
+    Keep,
+    /// There is an index and it is not readable text. Nothing is written, because what was written
+    /// would be the only content the file has afterwards.
+    Refused,
+}
+
+impl Index {
+    /// What a write over this reading may do.
+    fn writing(&self) -> Writing {
+        match self {
+            Self::Absent => Writing::Replace,
+            Self::Unreadable(_) => Writing::Refused,
+            Self::Read { damaged, .. } if damaged.is_empty() => Writing::Replace,
+            Self::Read { .. } => Writing::Keep,
+        }
+    }
+}
+
+/// The number a copy file carries in its name, or `None` for a file that is not one.
+fn snapshot_seq(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_string_lossy();
+    let stem = name.strip_suffix(".before")?;
+    (!stem.starts_with("waiting-")).then(|| stem.parse::<u64>().ok()).flatten()
 }
 
 /// A mark for the content of a file: twelve hex characters of its SHA-256, enough to tell two
@@ -223,8 +331,14 @@ fn finish(store: &Store, pending: Pending, tool: &str) -> Result<usize, String> 
         return Ok(store.load().len());
     }
     let _lock = FileLock::acquire(&store.index_path()).map_err(|error| format!("could not lock the checkpoint index: {error}"))?;
-    let mut checkpoints = store.load();
-    let seq = checkpoints.iter().map(|checkpoint| checkpoint.seq).max().unwrap_or(0) + 1;
+    let index = store.read();
+    let writing = index.writing();
+    let (mut checkpoints, damaged) = match index {
+        Index::Absent => (Vec::new(), Vec::new()),
+        Index::Unreadable(why) => return Err(format!("{why}. The copy was left where it is and nothing was pruned.")),
+        Index::Read { checkpoints, damaged } => (checkpoints, damaged),
+    };
+    let seq = store.next_seq(&checkpoints);
     if pending.existed {
         std::fs::rename(&pending.temporary, store.snapshot_path(seq)).map_err(|error| format!("could not keep the snapshot of {}: {error}", pending.shown))?;
     } else {
@@ -241,7 +355,7 @@ fn finish(store: &Store, pending: Pending, tool: &str) -> Result<usize, String> 
         created_at: now_ms(),
         undone: false,
     });
-    store.save(&checkpoints)?;
+    store.save(&checkpoints, &damaged, writing)?;
     Ok(checkpoints.len().min(MAX_CHECKPOINTS))
 }
 
@@ -252,18 +366,31 @@ struct Restoration {
     skipped: Vec<String>,
     /// There was nothing left to put back.
     empty: bool,
+    /// Lines of the index this reader could not parse. They may describe copies that are not
+    /// listed here, and "nothing to undo" would then be a fact about the reader rather than about
+    /// the files.
+    damaged: usize,
 }
 
 impl Restoration {
     fn text(&self) -> String {
+        let note = match self.damaged {
+            0 => String::new(),
+            damaged => format!(
+                " {} line{} of the index could not be read, so a copy may be waiting that is not listed here; the files were left as they are.",
+                damaged,
+                if damaged == 1 { "" } else { "s" }
+            ),
+        };
         if self.empty {
-            return "Nothing to undo: no checkpoint is waiting.".to_owned();
+            return format!("Nothing to undo: no checkpoint is waiting.{note}");
         }
         let mut lines = self.done.iter().map(|item| format!("Restored {item}")).collect::<Vec<_>>();
         lines.extend(self.skipped.iter().map(|item| format!("Left alone: {item}")));
         if lines.is_empty() {
-            return "Nothing was put back; see what is held with /checkpoints.".to_owned();
+            return format!("Nothing was put back; see what is held with /checkpoints.{note}");
         }
+        lines.push(note.trim_start().to_owned());
         lines.join("\n")
     }
 }
@@ -272,8 +399,16 @@ impl Restoration {
 /// skipped, unless `force`.
 fn restore(store: &Store, env: &ToolEnv, count: usize, force: bool) -> Result<Restoration, String> {
     let _lock = FileLock::acquire(&store.index_path()).map_err(|error| format!("could not lock the checkpoint index: {error}"))?;
-    let mut checkpoints = store.load();
-    let mut restoration = Restoration::default();
+    let index = store.read();
+    let writing = index.writing();
+    let (mut checkpoints, damaged) = match index {
+        Index::Absent => (Vec::new(), Vec::new()),
+        // Not "nothing to undo": an index that cannot be read may well be full of files to put
+        // back, and saying so is the difference between a fix and a shrug.
+        Index::Unreadable(why) => return Err(why),
+        Index::Read { checkpoints, damaged } => (checkpoints, damaged),
+    };
+    let mut restoration = Restoration { damaged: damaged.len(), ..Restoration::default() };
     let wanted: Vec<usize> =
         checkpoints.iter().enumerate().filter(|(_, checkpoint)| !checkpoint.undone).map(|(index, _)| index).rev().take(count.clamp(1, MAX_SHOWN)).collect();
     if wanted.is_empty() {
@@ -328,15 +463,29 @@ fn restore(store: &Store, env: &ToolEnv, count: usize, force: bool) -> Result<Re
             format!("{} removed: {} made it at {}, and it was not there before.{forced}", checkpoint.path, checkpoint.tool, when)
         });
     }
-    store.save(&checkpoints)?;
+    store.save(&checkpoints, &damaged, writing)?;
     Ok(restoration)
 }
 
 /// The index as a person reads it, newest first.
 fn listing(store: &Store) -> String {
-    let checkpoints = store.load();
-    if checkpoints.is_empty() {
+    let index = store.read();
+    let damaged = index.damaged();
+    if let Index::Unreadable(why) = &index {
+        return format!("{why}. It is not empty of checkpoints, it is unreadable: nothing was pruned, and the copies on disk are as they were.");
+    }
+    let checkpoints = match index {
+        Index::Absent | Index::Unreadable(_) => Vec::new(),
+        Index::Read { checkpoints, .. } => checkpoints,
+    };
+    if checkpoints.is_empty() && damaged == 0 {
         return "No checkpoints yet. `write` and `edit` make one before they change a file.".to_owned();
+    }
+    if checkpoints.is_empty() {
+        return format!(
+            "{damaged} line{lines} of the index could not be read, so nothing is listed. The snapshots were kept: mend the index, and they are undoable again.",
+            lines = if damaged == 1 { "" } else { "s" }
+        );
     }
     let waiting = checkpoints.iter().filter(|checkpoint| !checkpoint.undone).count();
     let mut lines = vec![format!("{waiting} of {} can be put back:", checkpoints.len())];
@@ -354,6 +503,9 @@ fn listing(store: &Store) -> String {
     }
     if checkpoints.len() > MAX_SHOWN {
         lines.push(format!("… and {} older.", checkpoints.len() - MAX_SHOWN));
+    }
+    if damaged > 0 {
+        lines.push(format!("{damaged} line{} of the index could not be read; its copy was kept rather than pruned.", if damaged == 1 { "" } else { "s" }));
     }
     lines.push(String::new());
     lines.push("/undo puts the newest back; /undo 3 the newest three.".to_owned());
@@ -374,6 +526,13 @@ fn prune(paths: &tau_coding::paths::TauPaths, grace_days: i64) -> Result<String,
     if !root.is_dir() {
         return Ok("No checkpoint folders at {}.".to_owned().replace("{}", &root.display().to_string()));
     }
+    // The sessions tree is the reason a folder is kept, so it has to be there to be asked. With it
+    // missing or unreadable every id looks unknown, and unknown is what gets deleted: a prune would
+    // take the whole folder of copies as orphans because it could not read a directory.
+    let sessions = paths.sessions_dir();
+    if !sessions.is_dir() {
+        return Err(format!("{} is not a folder that can be read, so nothing was pruned.", sessions.display()));
+    }
     let manager = tau_coding::session_manager::SessionManager::new(paths.clone());
     let known: std::collections::HashSet<String> = manager.list_all().into_iter().chain(manager.list_all_archived()).map(|session| session.id).collect();
     let mut candidates = Vec::new();
@@ -387,7 +546,12 @@ fn prune(paths: &tau_coding::paths::TauPaths, grace_days: i64) -> Result<String,
         candidates.push(Candidate { id, bytes, age_days });
     }
     let doomed = prunable(&candidates, &known, grace_days);
-    let report = prune_words(&doomed, candidates.len() - doomed.len());
+    // A session whose file is on disk is a session, whatever the listing made of it: the reader
+    // skips a file it cannot parse, and skipping it here would delete copies that outlive a
+    // temporarily damaged session file. So absence is checked against the files before it is a
+    // reason to remove something.
+    let (doomed, hidden): (Vec<&Candidate>, Vec<&Candidate>) = doomed.into_iter().partition(|candidate| !manager.exists(&candidate.id));
+    let report = prune_words(&doomed, candidates.len() - doomed.len() - hidden.len(), hidden.len());
     for candidate in &doomed {
         let directory = root.join(&candidate.id);
         std::fs::remove_dir_all(&directory).map_err(|error| format!("could not remove {}: {error}", directory.display()))?;
@@ -443,13 +607,24 @@ fn measure(directory: &std::path::Path) -> (u64, i64) {
 
 /// What a prune would say about a set of folders. Split out so the decision is testable without
 /// deleting anything.
-fn prune_words(removed: &[&Candidate], skipped: usize) -> String {
+fn prune_words(removed: &[&Candidate], skipped: usize, hidden: usize) -> String {
+    // The number that would have been deleted by a listing that could not see them. It is said
+    // because a folder kept for the wrong reason looks the same as one kept for the right one.
+    let note = if hidden == 0 {
+        String::new()
+    } else {
+        format!(
+            " {hidden} folder{} belong{} to a session the listing did not show; the file is there, so it was kept.",
+            plural(hidden),
+            if hidden == 1 { "s" } else { "" }
+        )
+    };
     if removed.is_empty() {
         return if skipped == 0 {
-            "Nothing to prune: every checkpoint folder belongs to a session that still exists.".to_owned()
+            format!("Nothing to prune: every checkpoint folder belongs to a session that still exists.{note}")
         } else {
             format!(
-                "Nothing to prune. {skipped} folder{} kept because {} young or still a session.",
+                "Nothing to prune. {skipped} folder{} kept because {} young or still a session.{note}",
                 plural(skipped),
                 if skipped == 1 { "it is" } else { "they are" }
             )
@@ -471,6 +646,9 @@ fn prune_words(removed: &[&Candidate], skipped: usize) -> String {
     }
     if removed.len() > MAX_SHOWN {
         lines.push(format!("… and {} more.", removed.len() - MAX_SHOWN));
+    }
+    if !note.is_empty() {
+        lines.push(note.trim_start().to_owned());
     }
     lines.join("\n")
 }
@@ -786,20 +964,117 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_index_that_cannot_be_read_is_no_checkpoints_and_stops_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    async fn an_index_line_that_cannot_be_read_is_said_rather_than_forgotten() -> Result<(), Box<dyn std::error::Error>> {
         let turns = vec![FakeTurn::tool_call("write", json!({"path": "x.txt", "content": "x"})), FakeTurn::text("done")];
         let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
         std::fs::write(scripted.cwd.join("x.txt"), "y\n")?;
         scripted.ask("change x").await?;
         let store = Store::for_session(scripted.session.paths(), &scripted.session.session_id())?;
         std::fs::write(store.index_path(), "this is not a checkpoint\n")?;
-        assert!(store.load().is_empty(), "a line that cannot be read is skipped");
+        assert!(store.load().is_empty(), "a line that cannot be read is skipped by the reader");
 
-        // The session works: the next write starts the index again, and the undo finds one entry.
+        // The session works, and is told what it cannot see. "Nothing to undo" on its own is a
+        // fact about the reader, not about the files: the copy is still there and still unlisted.
         let answer = command(&scripted.session, "/undo").await;
         assert!(answer.starts_with("Nothing to undo"), "{answer}");
-        assert!(listing(&store).starts_with("No checkpoints yet."), "{}", listing(&store));
+        assert!(answer.contains("could not be read"), "{answer}");
+        let listed = listing(&store);
+        assert!(listed.contains("could not be read") && listed.contains("The snapshots were kept"), "{listed}");
+        assert!(!listed.starts_with("No checkpoints yet."), "that is a lie about a folder with a copy in it: {listed}");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_line_that_cannot_be_read_does_not_cost_the_copy_it_described() -> Result<(), Box<dyn std::error::Error>> {
+        // The destructive version of the same story. The index used to be rebuilt from the lines
+        // that parsed, the next copy took the lowest free number -- which the unreadable line had
+        // already used -- and pruning deleted what was left unlisted. The bytes a person could have
+        // put back were gone, and nothing said so.
+        let turns = vec![
+            FakeTurn::tool_call("write", json!({"path": "x.txt", "content": "x"})),
+            FakeTurn::text("done"),
+            FakeTurn::tool_call("write", json!({"path": "y.txt", "content": "z"})),
+            FakeTurn::text("done again"),
+        ];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        std::fs::write(scripted.cwd.join("x.txt"), "the original x\n")?;
+        scripted.ask("change x").await?;
+        let store = Store::for_session(scripted.session.paths(), &scripted.session.session_id())?;
+        let first = store.snapshot_path(1);
+        assert_eq!(read(&first).as_deref(), Some("the original x\n"), "the copy of what x.txt held");
+        std::fs::write(store.index_path(), "this is not a checkpoint\n")?;
+
+        std::fs::write(scripted.cwd.join("y.txt"), "the original y\n")?;
+        scripted.ask("change y").await?;
+        assert_eq!(read(&first).as_deref(), Some("the original x\n"), "the second write did not take its number or its place");
+        assert_eq!(read(&store.snapshot_path(2)).as_deref(), Some("the original y\n"), "the new copy took the next number");
+        let index = std::fs::read_to_string(store.index_path())?;
+        assert!(index.contains("this is not a checkpoint"), "the unreadable line is still in the file, to be mended: {index}");
+        Ok(())
+    }
+
+    /// A store of its own, in a folder of its own, the way `only_the_newest_fifty...` makes one.
+    fn a_store(dir: &tempfile::TempDir, name: &str) -> Store {
+        let store = Store { directory: dir.path().join("tau/checkpoints").join(name) };
+        std::fs::create_dir_all(&store.directory).unwrap();
+        store
+    }
+
+    #[test]
+    fn an_index_that_is_not_text_is_left_as_it_is() {
+        // Not a corrupt line: a file the reader cannot turn into text at all. Rewriting it would
+        // replace whatever it holds with the one entry this session knows about.
+        let dir = tempfile::tempdir().unwrap();
+        let store = a_store(&dir, "session-1");
+        std::fs::write(store.index_path(), [0xff_u8, 0xfe, 0x00, 0x01]).unwrap();
+        std::fs::write(store.snapshot_path(1), "a copy\n").unwrap();
+        let before = std::fs::read(store.index_path()).unwrap();
+
+        let one = Checkpoint {
+            seq: 1,
+            tool: "write".into(),
+            path: "f.txt".into(),
+            existed: true,
+            before: "sha256:a".into(),
+            after: "sha256:b".into(),
+            bytes: 1,
+            created_at: 1,
+            undone: false,
+        };
+        let saved = store.save(&[one], &[], store.read().writing());
+        assert!(saved.is_err(), "the save itself refuses, so no caller has to remember to");
+        assert_eq!(std::fs::read(store.index_path()).unwrap(), before, "the bytes are as they were");
+        assert!(store.snapshot_path(1).is_file(), "and so is the copy");
+        assert!(matches!(store.read(), Index::Unreadable(_)), "and it is reported as unreadable, not empty");
+    }
+
+    #[test]
+    fn pruning_deletes_what_the_index_no_longer_names_and_keeping_it_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = a_store(&dir, "session-2");
+        let checkpoint = |seq: u64| Checkpoint {
+            seq,
+            tool: "write".to_owned(),
+            path: format!("f{seq}.txt"),
+            existed: true,
+            before: "sha256:aaa".to_owned(),
+            after: "sha256:bbb".to_owned(),
+            bytes: 1,
+            created_at: seq as i64,
+            undone: false,
+        };
+        std::fs::write(store.snapshot_path(1), "one\n").unwrap();
+        std::fs::write(store.snapshot_path(2), "two\n").unwrap();
+
+        // The healthy half is `only_the_newest_fifty_are_held_and_their_snapshots_with_them`, which
+        // deletes what falls out of the index. This is the other half: the same list, with a line
+        // the reader could not parse. Nothing is deleted, because an
+        // unlisted copy may be the one that line was describing.
+        std::fs::write(store.snapshot_path(1), "one\n").unwrap();
+        store.save(&[checkpoint(2)], &["not a checkpoint".to_owned()], Writing::Keep).unwrap();
+        assert!(store.snapshot_path(1).is_file(), "a copy whose index line could not be read survives the save");
+        let index = std::fs::read_to_string(store.index_path()).unwrap();
+        assert!(index.contains("not a checkpoint"), "the unreadable line is written back: {index}");
     }
 
     #[tokio::test]
@@ -929,15 +1204,15 @@ mod tests {
     fn the_report_says_what_was_freed_rather_than_only_that_something_happened() {
         let gone = [candidate("aaaa", 4096, 40), candidate("bbbb", 8192, 60)];
         let doomed = prunable(&gone, &known(&[]), 30);
-        let words = prune_words(&doomed, 0);
+        let words = prune_words(&doomed, 0, 0);
         assert!(words.starts_with("Removed 2 checkpoint folders, freeing "), "{words}");
         assert!(words.contains("aaaa") && words.contains("bbbb"), "{words}");
         assert!(words.contains("40 days old") && words.contains("60 days old"), "{words}");
 
-        let nothing = prune_words(&[], 3);
+        let nothing = prune_words(&[], 3, 0);
         assert!(nothing.starts_with("Nothing to prune"), "{nothing}");
         // One folder kept should say so in the singular.
-        assert!(prune_words(&[], 1).contains("1 folder kept because it is"), "{}", prune_words(&[], 1));
+        assert!(prune_words(&[], 1, 0).contains("1 folder kept because it is"), "{}", prune_words(&[], 1, 0));
     }
 
     #[test]
@@ -993,5 +1268,52 @@ mod tests {
             file.set_times(std::fs::FileTimes::new().set_modified(old))?;
         }
         Ok(())
+    }
+
+    /// A TauPaths in a folder of its own, for the tests that do not need a session.
+    fn some_paths(dir: &tempfile::TempDir) -> tau_coding::paths::TauPaths {
+        tau_coding::paths::TauPaths::new(dir.path().join("tau"), dir.path().join("agents"))
+    }
+
+    /// An old checkpoint folder for `id`, backdated past the grace period.
+    fn old_folder(paths: &tau_coding::paths::TauPaths, id: &str) -> PathBuf {
+        let folder = paths.home.join("checkpoints").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("000001.before"), b"contents").unwrap();
+        filetime_set(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_session_whose_file_the_listing_cannot_read_keeps_its_checkpoints() {
+        // `known` is a listing, and the listing skips a file it cannot read. Without a second look
+        // at the files themselves, a session with damaged bytes is a deleted session, and prune
+        // removes the copies that exist precisely because that session kept changing files.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = some_paths(&dir);
+        let id = "11111111-2222-4222-8222-333333333333";
+        std::fs::create_dir_all(paths.sessions_dir().join("project")).unwrap();
+        std::fs::write(paths.sessions_dir().join("project").join(format!("{id}.jsonl")), [0xff_u8, 0xfe, 0xff]).unwrap();
+        let folder = old_folder(&paths, id);
+
+        let report = prune(&paths, 0).unwrap();
+        assert!(folder.exists(), "the copies of a session whose file is on disk were pruned: {report}");
+        assert!(!report.contains(id), "{report}");
+        assert!(report.contains("the listing did not show"), "{report}");
+    }
+
+    #[test]
+    fn nothing_is_pruned_when_the_sessions_tree_cannot_be_read() {
+        // Every id looks unknown with no sessions folder to ask, and unknown is the reason to
+        // delete. A file where the folder should be stands in for an unreadable tree on any OS.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = some_paths(&dir);
+        std::fs::create_dir_all(&paths.home).unwrap();
+        std::fs::write(paths.sessions_dir(), "not a folder").unwrap();
+        let folder = old_folder(&paths, "session-of-mine");
+
+        let result = prune(&paths, 0);
+        assert!(result.is_err(), "prune reported success without being able to see the sessions: {result:?}");
+        assert!(folder.exists(), "the folder survived a prune that could not read the tree");
     }
 }

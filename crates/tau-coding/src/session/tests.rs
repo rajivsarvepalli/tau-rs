@@ -2953,3 +2953,99 @@ async fn the_first_refusal_wins_and_the_others_are_not_consulted() {
     assert!(said.contains("first") && !said.contains("second"), "{said}");
     assert!(!loads_project_files(&session));
 }
+
+#[tokio::test]
+async fn context_says_which_instruction_file_is_taking_the_room() {
+    use crate::context_window::estimate_text_tokens;
+    use crate::stats::format_tokens;
+
+    let fixture = fixture([]);
+    let broad = "broad instruction. ".repeat(20);
+    let nested_text = "one line";
+    // The project root is `project`, and the session runs in a directory under it, because
+    // instruction files are read from the root down to where the session is: a file below the
+    // working directory is nobody's instruction. `AGENTS.md` at the root is the broad one.
+    std::fs::create_dir_all(fixture.cwd.join(".git")).unwrap();
+    std::fs::write(fixture.cwd.join("AGENTS.md"), &broad).unwrap();
+    let nested = fixture.cwd.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("AGENTS.md"), nested_text).unwrap();
+    let mut options = fixture.options();
+    options.trust_override = Some(true);
+    options.cwd = nested;
+    let session = CodingSession::open(options).await.unwrap();
+
+    let CommandOutcome::Done(Some(said)) = session.run_command("/context").await.unwrap() else { panic!("expected output") };
+    let rows: Vec<&str> = said.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 2, "{said}");
+    let (broad_tokens, nested_tokens) = (estimate_text_tokens(&broad), estimate_text_tokens(nested_text));
+    assert!(broad_tokens > nested_tokens, "the fixture is the point: one file is much bigger");
+    // Broadest first, which is the order they are applied in, and each row names the figure the
+    // estimator gives that file rather than a number invented for the answer.
+    assert!(rows[0].contains("AGENTS.md") && rows[0].contains(&format_tokens(broad_tokens)) && rows[0].contains('%'), "{}", rows[0]);
+    assert!(rows[1].contains("sub") && rows[1].contains(&format_tokens(nested_tokens)), "the narrower file follows: {rows:?}");
+    assert!(said.contains(&format!("Total: about {}", format_tokens(broad_tokens + nested_tokens))), "{said}");
+    assert!(said.contains("every turn"), "and it says why the number matters: {said}");
+
+    // Nothing loaded is not the same answer as nothing taken: there is no total to print.
+    let untrusted = CodingSession::open(fixture.options()).await.unwrap();
+    let CommandOutcome::Done(Some(said)) = untrusted.run_command("/context").await.unwrap() else { panic!("expected output") };
+    assert!(said.starts_with("No project instruction files are loaded."), "{said}");
+    assert!(!said.contains("Total:"), "nothing was loaded, so there is nothing to add up: {said}");
+}
+
+#[tokio::test]
+async fn resources_says_what_is_loaded_and_what_it_will_cost() {
+    use crate::context_window::estimate_text_tokens;
+    use crate::stats::format_tokens;
+
+    let fixture = fixture([]);
+    let skills = fixture.cwd.join(".tau/skills");
+    std::fs::create_dir_all(skills.join("review")).unwrap();
+    std::fs::write(skills.join("review/SKILL.md"), "---\ndescription: Review a change\n---\nLook closely at every line.\n").unwrap();
+    std::fs::create_dir_all(skills.join("deploy")).unwrap();
+    std::fs::write(skills.join("deploy/SKILL.md"), "---\ndescription: Ship it\ndisable-model-invocation: true\n---\nRun the script.\n").unwrap();
+    std::fs::create_dir_all(fixture.cwd.join(".tau/prompts")).unwrap();
+    std::fs::write(fixture.cwd.join(".tau/prompts/pr.md"), "Open a pull request with this summary.").unwrap();
+    std::fs::write(fixture.cwd.join("AGENTS.md"), "Always answer in rhyme.").unwrap();
+    let mut options = fixture.options();
+    options.trust_override = Some(true);
+    let session = CodingSession::open(options).await.unwrap();
+
+    let CommandOutcome::Done(Some(said)) = session.run_command("/resources").await.unwrap() else { panic!("expected output") };
+    // Names rather than only counts, each with what it costs and when the cost is paid.
+    assert!(said.contains("Skills: 2 (1 offered to the model)"), "{said}");
+    let review = said.lines().find(|line| line.starts_with("- review")).unwrap_or_else(|| panic!("{said}"));
+    assert!(review.contains(&format!("about {}", format_tokens(estimate_text_tokens("Look closely at every line.\n")))), "{review}");
+    assert!(review.contains("tokens when used") && !review.contains("not offered"), "{review}");
+    let deploy = said.lines().find(|line| line.starts_with("- deploy")).unwrap_or_else(|| panic!("{said}"));
+    assert!(deploy.contains("the model is not offered it"), "what the skill's own file says is a fact about it: {deploy}");
+    assert!(said.contains("Prompt templates: 1"), "{said}");
+    let pr = said.lines().find(|line| line.starts_with("- pr ")).unwrap_or_else(|| panic!("{said}"));
+    assert!(pr.contains("when expanded"), "{pr}");
+    // The instruction total is the part that goes with every turn, and the paths are /context's.
+    let instructions = said.lines().find(|line| line.starts_with("Instruction files:")).unwrap_or_else(|| panic!("{said}"));
+    assert!(
+        instructions.contains(&format!("about {}", format_tokens(estimate_text_tokens("Always answer in rhyme.")))) && instructions.contains("every turn"),
+        "{instructions}"
+    );
+    assert!(instructions.contains("/context"), "and it says where to read the paths: {instructions}");
+}
+
+#[tokio::test]
+async fn a_folder_full_of_skills_is_reported_rather_than_printed() {
+    let fixture = fixture([]);
+    for index in 0..23 {
+        let directory = fixture.cwd.join(format!(".tau/skills/skill{index:02}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("SKILL.md"), "---\ndescription: One of many\n---\nDo the thing.\n").unwrap();
+    }
+    let mut options = fixture.options();
+    options.trust_override = Some(true);
+    let session = CodingSession::open(options).await.unwrap();
+    let CommandOutcome::Done(Some(said)) = session.run_command("/resources").await.unwrap() else { panic!("expected output") };
+    assert!(said.contains("Skills: 23"), "{said}");
+    let rows = said.lines().filter(|line| line.starts_with("- skill")).count();
+    assert_eq!(rows, 20, "twenty are shown and the rest are counted, not scrolled past:\n{said}");
+    assert!(said.contains("- … and 3 more"), "{said}");
+}

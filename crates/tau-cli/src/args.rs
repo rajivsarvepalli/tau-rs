@@ -17,6 +17,17 @@ pub enum Mode {
     Rpc,
 }
 
+/// What one row of `tau usage` stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum UsageGroup {
+    /// One row per provider and model that answered.
+    Model,
+    /// One row per local calendar date, oldest first.
+    Day,
+    /// One row per project directory.
+    Project,
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "tau",
@@ -137,9 +148,30 @@ pub struct RunArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub max_turns: Option<u32>,
 
+    /// Stop a run that is taking too long, after this many seconds. Print mode only: what the
+    /// agent had done when the time ran out is saved, and the status is 124, the one `timeout(1)`
+    /// gives a command that outlived its limit.
+    #[arg(long, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
+    pub timeout: Option<u64>,
+
+    /// Where to write the answer instead of printing it. Print mode only. The file is created;
+    /// one that already exists is left alone, so say `--force` to replace it.
+    #[arg(short = 'o', long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+
+    /// Let `--output` replace a file that is already there.
+    #[arg(long)]
+    pub force: bool,
+
     /// Summarize older conversation once the context is above this many tokens, for this run.
     #[arg(long, value_name = "TOKENS")]
     pub auto_compact_threshold: Option<u64>,
+
+    /// Do not summarize older conversation during this run, however full the context gets. The
+    /// interface says so in `/session`, and a run that fills up stops rather than quietly losing
+    /// detail; `/compact` still works when you decide what to keep.
+    #[arg(long, conflicts_with = "auto_compact_threshold")]
+    pub no_auto_compact: bool,
 
     /// Use the network for model requests only: providers are not asked about their models.
     #[arg(long)]
@@ -160,6 +192,26 @@ pub enum Command {
         /// name. Reads the sessions, so it is slower than listing them.
         #[arg(long, value_name = "WORDS")]
         query: Option<String>,
+        /// Only sessions whose file last changed more than this many whole days ago. At least 1.
+        #[arg(long, value_name = "DAYS")]
+        older_than: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add up what the saved sessions spent: tokens and cost by model, day or project.
+    Usage {
+        /// Every project, not just this directory.
+        #[arg(long)]
+        all: bool,
+        /// The archived sessions of this directory.
+        #[arg(long, conflicts_with = "all")]
+        archived: bool,
+        /// Only answers from the last whole days. At least 1.
+        #[arg(long, value_name = "DAYS")]
+        days: Option<i64>,
+        /// One row per model, per local day, or per project.
+        #[arg(long, value_name = "WHAT", default_value = "model")]
+        by: UsageGroup,
         #[arg(long)]
         json: bool,
     },
@@ -175,8 +227,13 @@ pub enum Command {
     },
     /// Delete a session's file for good. Archiving hides one; this removes it.
     Delete {
-        /// A session id, unique id prefix, or path to a session file.
-        session: String,
+        /// A session id, unique id prefix, or path to a session file. Left out with
+        /// `--older-than`, which chooses the sessions itself.
+        session: Option<String>,
+        /// Every session of this directory whose file last changed more than this many whole days
+        /// ago. Without `--yes` these are listed and nothing is deleted.
+        #[arg(long, value_name = "DAYS")]
+        older_than: Option<i64>,
         /// Delete without being asked. Required when there is no terminal to ask in.
         #[arg(long)]
         yes: bool,

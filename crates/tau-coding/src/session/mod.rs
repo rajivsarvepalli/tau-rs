@@ -1224,6 +1224,12 @@ impl CodingSession {
         *self.shared.ui.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = ui;
     }
 
+    /// The provider this session was given instead of one built from the catalog, if it was given
+    /// one. See [`ExtensionSession::provider_override`] for why an extension needs it.
+    pub fn provider_override(&self) -> Option<Arc<dyn ModelProvider>> {
+        self.shared.options.provider_override.clone()
+    }
+
     // ----- the run -----
 
     /// Whether the agent, or the bookkeeping around a run, is still busy.

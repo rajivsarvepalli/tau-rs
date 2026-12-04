@@ -39,7 +39,7 @@ const fn spec_with(
 pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("help", "/help", "List the commands.", &["?"], &["commands"]),
     spec_with("new", "/new", "Start a new session.", &[], &["clear", "reset"]),
-    spec_with("resume", "/resume [session-id]", "Resume a previous session.", &[], &["history", "previous", "sessions"]),
+    spec_with("resume", "/resume [id or name]", "Resume a previous session.", &[], &["history", "previous", "sessions"]),
     spec_with("tree", "/tree", "Go back to an earlier point of this session.", &[], &["branch", "history", "fork"]),
     spec_with(
         "retry",
@@ -69,6 +69,7 @@ pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("theme", "/theme [name]", "Show or set the theme.", &[], &["light", "dark", "contrast", "colors"]),
     spec_with("sidebar", "/sidebar", "Show or hide the sidebar.", &[], &["toggle", "panel"]),
     spec_with("hotkeys", "/hotkeys", "Show keyboard shortcuts.", &[], &["keys", "shortcuts", "bindings"]),
+    spec_with("find", "/find <words>", "Search this conversation, and go to the thing that said it.", &[], &["search", "transcript", "jump", "scroll back"]),
     spec("copy", "/copy", "Copy the last answer to the clipboard."),
     spec_with(
         "edit",
@@ -252,6 +253,10 @@ pub enum FrontendAction {
     ShowHotkeys,
     /// Put this text on the clipboard.
     Copy(String),
+    /// Search what this frontend has already drawn, and go to the thing that said it. The words are
+    /// handed over rather than a list of matches, because only the frontend has the transcript: the
+    /// session knows the messages, and the interface knows the lines they were drawn into.
+    Find(String),
     /// The conversation moved somewhere the frontend did not ask it to, so rebuild what is on screen
     /// from the session. `/retry` answers this way: it goes back before the last question, and the
     /// transcript -- built from events as they arrived -- has already drawn the branch that was

@@ -11,7 +11,7 @@ choose from need the interface.
 | Command | Does |
 |---|---|
 | `/new` | Start a new session, with the same model. |
-| `/resume [session-id]` | Resume a session by id or unique id prefix, or browse, archive and restore sessions across projects. |
+| `/resume [id or name]` | Resume a session by id, unique id prefix, or the name it was given, or browse, archive and restore sessions across projects. |
 | `/tree` | Go back to an earlier point of this session. Nothing is deleted; the next message starts a new branch. |
 | `/retry [what to do differently]` | Ask the last thing you said again, from just before it. Any text you add is put after the original as its own paragraph, so `/retry focus on the locks` re-asks the same question with that said. The answer you rejected stays in the tree; `/tree` shows it. |
 | `/fork` | Copy this conversation into a new session and continue there. |
@@ -27,8 +27,8 @@ choose from need the interface.
 |---|---|
 | `/compact [instructions]` | Summarize older conversation to free room. The instructions tell the summarizer what to pay attention to. |
 | `/system` | Show the active system prompt and where each part comes from. |
-| `/context [browse]` | Show the project instruction files in use. With `browse`, open their contents in the interface. |
-| `/resources` | Show how many skills, prompt templates and instruction files are loaded, and what was wrong with any that are not. |
+| `/context [browse]` | Show the project instruction files in use, broadest first, with about how much each one takes and the total. With `browse`, open their contents in the interface. |
+| `/resources` | List the skills and prompt templates that loaded, each with about what it costs and when, the instruction total, and what was wrong with any that did not load. |
 | `/reload` | Read skills, prompt templates, instruction files and extensions again. |
 | `/trust [yes\|no\|forget]` | Show or change whether this project's own files are loaded. |
 
@@ -58,6 +58,7 @@ choose from need the interface.
 | Command | Does |
 |---|---|
 | `/help` | List the commands. Also `/?`. |
+| `/find <words>` | Search this conversation and go to the thing that said it. Every word has to be in one thing said; thinking and tool output are searched as well as answers, and each row says which it found. |
 | `/hotkeys` | Show the keys. |
 | `/theme [name]` | Switch theme, directly or from a list. |
 | `/sidebar` | Show or hide the sidebar. |

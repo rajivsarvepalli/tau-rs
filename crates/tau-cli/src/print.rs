@@ -1,6 +1,7 @@
 //! Print mode: run one prompt, write the answer, exit.
 
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use tau_coding::resources::Severity;
 use tau_coding::session::{CodingSession, PromptOptions, PromptOutcome, SessionOptions, Submission};
 use tokio::sync::mpsc;
 
-use crate::output::{say, say_aside};
+use crate::output::say_aside;
 
 /// What an interactive-only command says when it is used here.
 fn needs_interface(action: &FrontendAction) -> String {
@@ -20,7 +21,9 @@ fn needs_interface(action: &FrontendAction) -> String {
         FrontendAction::Local(_) => "Local model management is done with `tau local`",
         FrontendAction::Open(_) => "This command opens a list to choose from",
         FrontendAction::Login { .. } => "Logging in is done with `tau login`",
-        FrontendAction::SetTheme(_) | FrontendAction::ToggleSidebar | FrontendAction::ShowHotkeys => "This command changes the interactive interface",
+        FrontendAction::SetTheme(_) | FrontendAction::ToggleSidebar | FrontendAction::ShowHotkeys | FrontendAction::Find(_) => {
+            "This command changes or searches the interactive interface"
+        }
         // Nothing here can hold a half-written message, but the text is the useful part of the
         // command, so it is printed like `/copy` prints its text: print mode gives it to you and
         // your editor takes it from there.
@@ -61,6 +64,12 @@ async fn submit(session: &CodingSession, prompt: &str, piped: Option<&str>) -> R
 enum Stop {
     /// Ctrl+C: a key the user pressed.
     Interrupt,
+    /// The run outlived the `--timeout` it was given. It stops the run exactly as a key would --
+    /// the agent is cancelled, the session comes to rest, what happened is saved -- but nobody
+    /// pressed anything, so it is said as a timeout and ends with 124, the status `timeout(1)`
+    /// gives a command that ran out of time. A script that treats "interrupted" and "too slow" as
+    /// one answer cannot tell its own bug from the model's.
+    Expired(Duration),
     /// The process was asked to end, or its controlling terminal went away: a shell command
     /// the session is running is in its own process group (`tau_coding::tools::bash`), which
     /// the default action of either signal would leave running, orphaned. The number is the
@@ -95,14 +104,92 @@ fn interrupts() -> mpsc::UnboundedReceiver<Stop> {
 fn stop_status(stop: Stop) -> ExitCode {
     match stop {
         Stop::Interrupt => ExitCode::from(130),
+        Stop::Expired(_) => ExitCode::from(124),
         Stop::Ending(signal) => ExitCode::from(u8::try_from(128 + signal).unwrap_or(1)),
     }
 }
 
-pub async fn run(options: SessionOptions, prompt: &str, piped: Option<&str>, mode: OutputMode) -> Result<ExitCode, String> {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    let color = err.is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    run_with(options, prompt, piped, Output { mode, out: &mut out, err: &mut err, color }, interrupts).await
+/// The stops from `listen`, with a deadline's added: when the time is up, the same stop a key
+/// would send arrives by itself. Two tasks rather than a second `select` in three places, because
+/// a run has one idea of what "this was stopped" means and the code that answers it should stay in
+/// one piece. Without a deadline the caller's channel is handed on untouched.
+fn with_deadline(timeout: Option<Duration>, mut listen: mpsc::UnboundedReceiver<Stop>) -> mpsc::UnboundedReceiver<Stop> {
+    let Some(timeout) = timeout else { return listen };
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let forwards = sender.clone();
+    tokio::spawn(async move {
+        while let Some(stop) = listen.recv().await {
+            if forwards.send(stop).is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        let _ = sender.send(Stop::Expired(timeout));
+    });
+    receiver
+}
+
+/// One line where the run's answer goes: standard output, or the file `--output` named.
+///
+/// A closed pipe is the same story [`crate::output::line`] tells -- the reader has gone, and
+/// printing into nothing serves nobody -- so it leaves with 141. Anything else that goes wrong is
+/// said on standard error and the run goes on: a full disk is told about once, not twice by way of
+/// a panic, and the session is still worth closing.
+fn say_to(out: &mut dyn Write, text: std::fmt::Arguments<'_>) {
+    match out.write_fmt(text).and_then(|()| out.write_all(b"\n")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(crate::output::CLOSED_PIPE),
+        Err(error) => say_aside!("tau: could not write the answer: {error}"),
+    }
+}
+
+/// Open where the answer goes.
+///
+/// A file that is already there stays there unless `--force` says otherwise, which is how the other
+/// commands that write behave: an afternoon's notes are not something to discover a run replaced.
+/// The file is opened before the model is asked anything, because a path that cannot be written is
+/// worth knowing now rather than after a minute of somebody's tokens.
+fn open_destination(path: &Path, force: bool) -> Result<std::fs::File, String> {
+    let failed = |error: std::io::Error| format!("could not write {}: {error}", path.display());
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty() && !parent.is_dir()) {
+        return Err(format!("there is no directory {} to write {} in.", parent.display(), path.display()));
+    }
+    if force {
+        return std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).map_err(failed);
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("{} already exists. Tau will not write over it: name another file, or say --force to replace that one.", path.display()))
+        }
+        Err(error) => Err(failed(error)),
+    }
+}
+
+pub async fn run(
+    options: SessionOptions,
+    prompt: &str,
+    piped: Option<&str>,
+    mode: OutputMode,
+    timeout: Option<Duration>,
+    destination: Option<&Path>,
+    force: bool,
+) -> Result<ExitCode, String> {
+    let mut err = std::io::stderr();
+    // Colour belongs to a terminal. A file is not one, and neither is what a script reads.
+    let color = err.is_terminal() && destination.is_none() && std::env::var_os("NO_COLOR").is_none();
+    let mut file = destination.map(|path| open_destination(path, force)).transpose()?;
+    let mut stdout = std::io::stdout();
+    let out: &mut dyn Write = file.as_mut().map(|file| file as &mut dyn Write).unwrap_or(&mut stdout);
+    let code = run_with(options, prompt, piped, Output { mode, out, err: &mut err, color }, || with_deadline(timeout, interrupts())).await?;
+    if let Some(path) = destination {
+        // On standard error, because standard output is the file now, and a script that asked for
+        // the answer in a file does not want a sentence about it in the way.
+        say_aside!("tau: wrote the answer to {}", path.display());
+    }
+    Ok(code)
 }
 
 /// Where a run is written, and how.
@@ -164,11 +251,11 @@ async fn run_with(
         }
         Ok(Submission::Terminal(result)) => {
             let context = if result.added_to_context { "added to context" } else { "not added to context" };
-            say!("$ {}\n[{context}]\n{}", result.command, result.output.trim_end());
+            say_to(output.out, format_args!("$ {}\n[{context}]\n{}", result.command, result.output.trim_end()));
             if result.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Ok(Submission::Command(outcome)) => {
-            let Output { err, .. } = output;
+            let Output { out, err, .. } = output;
             while let Some(event) = events.try_recv() {
                 if let SessionEvent::Notice { level: tau_coding::events::NoticeLevel::Warning | tau_coding::events::NoticeLevel::Error, message, .. } = event {
                     let _ = writeln!(err, "{message}");
@@ -180,13 +267,13 @@ async fn run_with(
                 CommandOutcome::NotACommand => String::new(),
             };
             if !text.is_empty() {
-                say!("{text}");
+                say_to(out, format_args!("{text}"));
             }
             ExitCode::SUCCESS
         }
         Ok(Submission::Prompt(PromptOutcome::Handled(message))) => {
             if let Some(message) = message {
-                say!("{message}");
+                say_to(output.out, format_args!("{message}"));
             }
             ExitCode::SUCCESS
         }
@@ -202,6 +289,15 @@ async fn run_with(
     };
     if interrupted {
         code = last_stop.map_or(ExitCode::from(130), stop_status);
+    }
+    // Said after the run rather than when the stop arrives, because the stop only asks for the run
+    // to end: what was saved, and whether it saved cleanly, is known once the closing is done.
+    if let Some(Stop::Expired(after)) = last_stop {
+        say_aside!(
+            "tau: the run reached its limit of {} second{} and stopped. What it had done is saved.",
+            after.as_secs(),
+            if after.as_secs() == 1 { "" } else { "s" }
+        );
     }
     // What was asked for is over, and only the session's closing is left. An interrupt
     // now means now: Tau does not wait for a run that did not stop at the first one, nor
@@ -335,8 +431,17 @@ default_model = "fake-model"
         options.extensions = vec![Arc::new(StuckOn(stuck_on, parked.clone()))];
 
         let (sender, receiver) = mpsc::unbounded_channel();
+        // When the first interrupt went in. The tests ask whether the run *left* promptly, and the
+        // clock has to start at the press: opening the session, registering extensions and the
+        // bounded wait for the run to reach the point it cannot leave all happen before it, and on a
+        // loaded Windows runner those alone ate the budget. `windows-latest` failed
+        // `a_second_interrupt_ends_a_run_that_did_not_stop_at_the_first` and
+        // `an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close` that way -- two `took <
+        // 5s` assertions on a run that had escaped in milliseconds.
+        let pressed = Arc::new(std::sync::Mutex::new(None::<Instant>));
         let presses = {
             let parked = parked.clone();
+            let pressed = pressed.clone();
             tokio::spawn(async move {
                 // Wait for the run to reach the point it cannot leave, rather than for a fixed 150 ms.
                 // A timer measured the machine, not the run: on a loaded runner the answer had not been
@@ -352,6 +457,12 @@ default_model = "fake-model"
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 for _ in 0..times {
+                    {
+                        // The guard is dropped before the await: a held Mutex makes the spawned
+                        // future not Send, and tokio::spawn says so at the call site.
+                        let mut pressed = pressed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        *pressed = Some(pressed.unwrap_or_else(Instant::now));
+                    }
                     let _ = sender.send(Stop::Interrupt);
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -360,11 +471,15 @@ default_model = "fake-model"
             })
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let started = Instant::now();
         let output = Output { mode: OutputMode::Text, out: &mut out, err: &mut err, color: false };
         let code = run_with(options, prompt, None, output, || receiver).await.unwrap_or_else(|error| panic!("{error}"));
         presses.abort();
-        (code, String::from_utf8_lossy(&out).into_owned(), started.elapsed())
+        let since_press = pressed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map(|when| when.elapsed())
+            .unwrap_or_else(|| panic!("the test pressed no interrupt, so it measured nothing"));
+        (code, String::from_utf8_lossy(&out).into_owned(), since_press)
     }
 
     #[tokio::test]

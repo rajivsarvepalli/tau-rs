@@ -144,7 +144,7 @@ two problems, and the other two could not be shown from its code:
   pins in `.tau/pins` or with `/pin`. The Python version has no equivalent, and it is not on by
   default here either.
 
-- **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/edit`, `/retry`, `/context`, `/resources`, `/help`
+- **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/edit`, `/retry`, `/context`, `/resources`, `/find`, `/help`
   (also `/?`), and `/status` as another name for `/session`.
 - **Export to Markdown**, next to HTML and JSONL.
 - **RPC**: running any slash command (`run_command`), stopping a shell command
@@ -250,7 +250,7 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how. Six of the twenty-two examples here are the Python
+  [the guide](guides/extensions.md) shows how. Six of the twenty-three examples here are the Python
   version's own six, rewritten. The rest are things this version's examples do that it has no
   equivalent for: `search`, `checkpoints`, `background`, `plan-mode`, `recall`, `tasks`, `budget`,
   `changes`, `git-context`, `seen-before-write`, `keep-secrets`, `format-on-write`, `hands-off` and

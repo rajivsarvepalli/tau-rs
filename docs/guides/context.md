@@ -83,6 +83,11 @@ auto_compact_threshold = 120000  # compact above this many tokens instead
 
 With automatic compaction off, `/compact` and the recovery after an overflow still work.
 
+For one run, `tau --no-auto-compact` says so at the command line — the same switch, kept out of your
+configuration. A script that must not lose detail uses it, and `/session` then reads
+`Automatic compaction: off` so the next person to open the session knows why it is long. It cannot be
+combined with `--auto-compact-threshold`, which is a different answer about the same pressure.
+
 ### When compaction fails
 
 The summary is one more model request, and it can fail. Then nothing changes: the
