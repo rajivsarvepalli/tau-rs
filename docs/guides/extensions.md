@@ -34,7 +34,7 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Twenty-two extensions are in [`extensions/`](../../extensions). Six show one shape each:
+Twenty-three extensions are in [`extensions/`](../../extensions). Six show one shape each:
 [hello-tool](../../extensions/hello-tool/src/lib.rs) is a tool,
 [prompt-section](../../extensions/prompt-section/src/lib.rs) prompt text,
 [sidebar-status](../../extensions/sidebar-status/src/lib.rs) a status line,
@@ -54,6 +54,11 @@ holds back shell commands that are hard to undo. The rest are named for what the
   are held back and a command is announced before it runs.
 - [recall](../../extensions/recall/src/lib.rs) finds an earlier session of any project by what was
   said in it, from inside the one you are in.
+- [subagents](../../extensions/subagents/src/lib.rs) asks one question of a *second* session with a
+  context of its own, and hands back only what it concluded: the forty files it read on the way never
+  enter yours. The child is a clean room — not saved, no project instructions, skills, memory or
+  other extensions, no tools beyond the four built into Tau, and no children of its own — with a turn
+  limit and a time limit that are reported when hit rather than hidden.
 - [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
   can see, and reads it back from the conversation so a resume does not lose it.
 - [changes](../../extensions/changes/src/lib.rs) answers "which files did we touch" from the
@@ -65,7 +70,8 @@ holds back shell commands that are hard to undo. The rest are named for what the
 - [seen-before-write](../../extensions/seen-before-write/src/lib.rs) will not let a `write` cover
   a file nobody has been shown.
 - [keep-secrets](../../extensions/keep-secrets/src/lib.rs) keeps the contents of files whose
-  names say what they hold — `.env`, `~/.ssh/id_ed25519` — out of the conversation.
+  names, or the directories they live in, say what they hold — `.env`, `~/.ssh/id_ed25519`,
+  `~/.config/gh/hosts.yml`, `~/.kube/config`, `*.tfstate` — out of the conversation.
 - [format-on-write](../../extensions/format-on-write/src/lib.rs) formats what the agent writes
   and tells it when the file moved.
 - [hands-off](../../extensions/hands-off/src/lib.rs) keeps the agent out of the paths a project

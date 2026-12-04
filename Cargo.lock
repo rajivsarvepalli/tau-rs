@@ -2606,6 +2606,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tau-ext-subagent"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tau-agent",
+ "tau-ai",
+ "tau-coding",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "tau-ext-tasks"
 version = "0.5.0"
 dependencies = [

@@ -96,6 +96,17 @@ impl ExtensionSession {
         self.inner.catalog()
     }
 
+    /// The provider this session was given instead of one built from the catalog, if it was
+    /// handed one.
+    ///
+    /// An extension that opens a *second* session — a subagent answering one question in its own
+    /// context, a checker that re-asks the last one — has to give the child the same provider the
+    /// person is talking through. Without it the child goes to the network where the parent goes to
+    /// a scripted provider or a local proxy, which makes the child both untestable and wrong.
+    pub fn provider_override(&self) -> Option<Arc<dyn tau_ai::ModelProvider>> {
+        self.inner.provider_override()
+    }
+
     pub fn project_trust(&self) -> (ProtectedResources, TrustResolution) {
         self.inner.project_trust()
     }

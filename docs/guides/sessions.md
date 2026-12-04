@@ -24,6 +24,7 @@ which lets two Tau processes use one session without writing over each other.
 ```bash
 tau -c                 # continue the most recent session of this directory
 tau -r 0b6d            # resume by id; a unique prefix is enough
+tau -r "Payments retry"  # or by the name it was given, which no id can hold
 tau -r path/to/session.jsonl
 tau sessions           # list the sessions of this directory
 tau sessions --all     # every project
@@ -39,6 +40,11 @@ is no quoting, no negation and no pattern. What a command printed counts too, bu
 the words were said is listed before one where they only scrolled past, and each row says where its
 match was found. It reads the session files rather than the listing's cache, so it costs more than
 listing, in proportion to how many sessions there are.
+
+A name is tried only after the id rules have had their turn, so a session whose id begins like
+another's name still opens by id, and `/rename`d sessions never shadow one another. Whoever typed
+`tau -r 0b6d` gets the same session they always did. A name that fits two sessions decides nothing:
+both ids are printed and you pick, which is how an ambiguous id prefix is answered already.
 
 In the interface, `/resume` (or Ctrl+R) opens the current project's sessions. **Tab** toggles
 all projects; type to filter by name, model or directory. **F2** toggles active and archived
@@ -153,6 +159,53 @@ the path of a file, like `tau export` does. `--archived` lets it find one of the
 of this directory, because an archived session is the usual thing to be finished with, and being
 told to bring it back first in order to delete it would be a joke.
 
+### A group at a time
+
+```bash
+tau sessions --older-than 90        # what has not been touched in three months
+tau delete --older-than 90          # list them and change nothing
+tau delete --older-than 90 --yes    # and then mean it
+```
+
+Age is when a session's file last changed, not when the conversation started: a session opened once
+and left is what a retention rule is for, and one you worked in yesterday is not. A group is shown
+rather than asked about one at a time, because a prompt in front of forty files gets a yes that
+means nothing — so `--older-than` without `--yes` is the dry run, and `--yes` is the decision. Each
+session then goes exactly the way a single one goes: its lock taken, its file and its lock file
+removed, its bytes counted in the line that says how much was freed. A session written by the Python
+version is refused by name and the rest of the group still goes, so a rule that met something it
+must not touch does not stop half-done. A session the Python version wrote is left alone and named,
+and that is not a failure of the run; a session that could not be removed is, and the command exits
+1 for it so a script notices.
+
+## What it cost
+
+```bash
+tau usage                    # this directory, one row per model
+tau usage --by day           # the shape of the last few days
+tau usage --all --days 7     # every project, the answers from this week
+```
+
+`/session` totals the conversation you are in. `tau usage` totals the files: it reads the sessions
+in the scope and adds up what each provider reported for each answer, priced with the catalog the
+running `tau` has. Two things make the two numbers differ, both of them on purpose:
+
+- **The whole file, not the branch you kept.** An answer you retried away from still cost what it
+  cost, so it is in the total; `/session` shows the branch you are on.
+- **One response, wherever it is written.** `/fork` copies its parent's entries with their ids, so
+  the same answer sits in two files. The addition counts each id once and says how many were
+  copies. Adding the files together would bill the shared history twice.
+
+Where the catalog has no price for a model, that row shows `unknown` and the total shows no figure
+at all: a cost that quietly skipped the unpriced answers reads like a cheap month. `--json` says
+the same thing as `estimatedCost: null` with `unpriced: true` beside it, and reports
+`sharedResponses`, `filesUnread` and `linesSkipped` so a total that is short says how.
+
+The scope is the scope of the lists — this directory, `--all` projects, or `--archived` — and
+`--days N` keeps the answers from the last N whole days, judged by when each answer was written.
+A session with no answers in it is still counted as read, because "I looked at three sessions and
+found nothing" is a different statement from "there were no sessions".
+
 ## Sessions of the Python version
 
 If the Python version of Tau has used the same `~/.tau`, its sessions are in the lists too,
@@ -172,6 +225,17 @@ The [files reference](../reference/files.md#a-home-shared-with-the-python-versio
 rest of what the two versions share.
 
 ## When saving fails
+### When a file stops being a session
+
+A listing answers "what files are in this folder that read as sessions". A file that reads as
+nothing — a write that died before an entry landed, one emptied by hand — is therefore in no list,
+no picker, and no command's reach: the conversation has vanished while the folder still holds it.
+`tau doctor` reads the files instead of counting them, names up to three of the worst, and counts
+the lines it had to skip. Skipped lines on their own are not damage: a session of the Python version
+holds entries this version does not read, and one damaged line in the middle of a file costs that
+line and not the session.
+
+
 
 If the session file cannot be written (a full disk, a lost network mount), Tau tells you once
 and keeps working. What it could not save is written, in order, with the next entry that can

@@ -1025,6 +1025,9 @@ async fn a_question_with_choices_also_takes_the_answer_typed_in_stead() {
     let color = tokio::spawn(async move { bridge.select_or_type("Which color?", &["red".to_owned(), "green".to_owned()]).await });
     ui.until("the question", |ui| ui.shows("Which color?")).await;
     ui.clock.keyboard_goes_quiet();
+    // Two options and nothing typed: the count says 2. It said "2 of 3" while the typed row was
+    // counted in the total before there was any text to put in it.
+    assert!(!ui.shows("of 3"), "the help line does not offer a row that is not there:\n{}", ui.screen().join("\n"));
     // Typing still filters, and the words themselves are offered underneath what they match.
     ui.type_text("purple");
     ui.assert_shows("purple");
