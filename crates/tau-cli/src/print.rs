@@ -1,6 +1,7 @@
 //! Print mode: run one prompt, write the answer, exit.
 
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use tau_coding::resources::Severity;
 use tau_coding::session::{CodingSession, PromptOptions, PromptOutcome, SessionOptions, Submission};
 use tokio::sync::mpsc;
 
-use crate::output::{say, say_aside};
+use crate::output::say_aside;
 
 /// What an interactive-only command says when it is used here.
 fn needs_interface(action: &FrontendAction) -> String {
@@ -128,10 +129,65 @@ fn with_deadline(timeout: Option<Duration>, mut listen: mpsc::UnboundedReceiver<
     receiver
 }
 
-pub async fn run(options: SessionOptions, prompt: &str, piped: Option<&str>, mode: OutputMode, timeout: Option<Duration>) -> Result<ExitCode, String> {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    let color = err.is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    run_with(options, prompt, piped, Output { mode, out: &mut out, err: &mut err, color }, || with_deadline(timeout, interrupts())).await
+/// One line where the run's answer goes: standard output, or the file `--output` named.
+///
+/// A closed pipe is the same story [`crate::output::line`] tells -- the reader has gone, and
+/// printing into nothing serves nobody -- so it leaves with 141. Anything else that goes wrong is
+/// said on standard error and the run goes on: a full disk is told about once, not twice by way of
+/// a panic, and the session is still worth closing.
+fn say_to(out: &mut dyn Write, text: std::fmt::Arguments<'_>) {
+    match out.write_fmt(text).and_then(|()| out.write_all(b"\n")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(crate::output::CLOSED_PIPE),
+        Err(error) => say_aside!("tau: could not write the answer: {error}"),
+    }
+}
+
+/// Open where the answer goes.
+///
+/// A file that is already there stays there unless `--force` says otherwise, which is how the other
+/// commands that write behave: an afternoon's notes are not something to discover a run replaced.
+/// The file is opened before the model is asked anything, because a path that cannot be written is
+/// worth knowing now rather than after a minute of somebody's tokens.
+fn open_destination(path: &Path, force: bool) -> Result<std::fs::File, String> {
+    let failed = |error: std::io::Error| format!("could not write {}: {error}", path.display());
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty() && !parent.is_dir()) {
+        return Err(format!("there is no directory {} to write {} in.", parent.display(), path.display()));
+    }
+    if force {
+        return std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path).map_err(failed);
+    }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(format!("{} already exists. Tau will not write over it: name another file, or say --force to replace that one.", path.display()))
+        }
+        Err(error) => Err(failed(error)),
+    }
+}
+
+pub async fn run(
+    options: SessionOptions,
+    prompt: &str,
+    piped: Option<&str>,
+    mode: OutputMode,
+    timeout: Option<Duration>,
+    destination: Option<&Path>,
+    force: bool,
+) -> Result<ExitCode, String> {
+    let mut err = std::io::stderr();
+    // Colour belongs to a terminal. A file is not one, and neither is what a script reads.
+    let color = err.is_terminal() && destination.is_none() && std::env::var_os("NO_COLOR").is_none();
+    let mut file = destination.map(|path| open_destination(path, force)).transpose()?;
+    let mut stdout = std::io::stdout();
+    let out: &mut dyn Write = file.as_mut().map(|file| file as &mut dyn Write).unwrap_or(&mut stdout);
+    let code = run_with(options, prompt, piped, Output { mode, out, err: &mut err, color }, || with_deadline(timeout, interrupts())).await?;
+    if let Some(path) = destination {
+        // On standard error, because standard output is the file now, and a script that asked for
+        // the answer in a file does not want a sentence about it in the way.
+        say_aside!("tau: wrote the answer to {}", path.display());
+    }
+    Ok(code)
 }
 
 /// Where a run is written, and how.
@@ -193,11 +249,11 @@ async fn run_with(
         }
         Ok(Submission::Terminal(result)) => {
             let context = if result.added_to_context { "added to context" } else { "not added to context" };
-            say!("$ {}\n[{context}]\n{}", result.command, result.output.trim_end());
+            say_to(output.out, format_args!("$ {}\n[{context}]\n{}", result.command, result.output.trim_end()));
             if result.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
         Ok(Submission::Command(outcome)) => {
-            let Output { err, .. } = output;
+            let Output { out, err, .. } = output;
             while let Some(event) = events.try_recv() {
                 if let SessionEvent::Notice { level: tau_coding::events::NoticeLevel::Warning | tau_coding::events::NoticeLevel::Error, message, .. } = event {
                     let _ = writeln!(err, "{message}");
@@ -209,13 +265,13 @@ async fn run_with(
                 CommandOutcome::NotACommand => String::new(),
             };
             if !text.is_empty() {
-                say!("{text}");
+                say_to(out, format_args!("{text}"));
             }
             ExitCode::SUCCESS
         }
         Ok(Submission::Prompt(PromptOutcome::Handled(message))) => {
             if let Some(message) = message {
-                say!("{message}");
+                say_to(output.out, format_args!("{message}"));
             }
             ExitCode::SUCCESS
         }

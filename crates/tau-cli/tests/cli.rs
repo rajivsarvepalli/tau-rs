@@ -284,6 +284,51 @@ fn a_run_that_outlives_its_timeout_ends_at_124_with_its_work_saved() {
     assert!(rpc.stderr.contains("RPC mode keeps the session open"), "{}", rpc.stderr);
 }
 
+/// `--output` sends the answer to a file, and leaves a file that is already there alone.
+#[test]
+fn an_answer_can_be_written_to_a_file_instead_of_printed() {
+    let sandbox = Sandbox::new();
+    let destination = sandbox.project().join("answer.md");
+    let path = destination.to_str().unwrap();
+    let run = sandbox.tau(&["the written answer"], &["-p", "write me something", "-o", path], None);
+    assert_eq!(run.status, 0, "stdout:{}\nstderr:{}", run.stdout, run.stderr);
+    assert!(run.stdout.is_empty(), "the file is the standard output now: {:?}", run.stdout);
+    assert!(run.stderr.contains("wrote the answer to"), "{}", run.stderr);
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "the written answer\n");
+
+    // A file that is already there stays there, and the run does not happen at all: an afternoon of
+    // notes is not something to discover a command replaced.
+    let kept = sandbox.tau(&["nobody sees this"], &["-p", "again", "-o", path], None);
+    assert_eq!(kept.status, 1, "{}", kept.stdout);
+    assert!(kept.stderr.contains("already exists") && kept.stderr.contains("--force"), "{}", kept.stderr);
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "the written answer\n", "nothing was replaced");
+    assert_eq!(sandbox.sessions().len(), 1, "and the refused run never opened a session");
+
+    // `--force` is what a person says when replacing is the plan.
+    let replaced = sandbox.tau(&["the second answer"], &["-p", "again", "-o", path, "--force"], None);
+    assert_eq!(replaced.status, 0, "{}", replaced.stderr);
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "the second answer\n");
+
+    // A directory that is not there is answered before the model is asked for anything.
+    let missing = sandbox.tau(&["nothing"], &["-p", "again", "-o", sandbox.project().join("nope/answer.md").to_str().unwrap()], None);
+    assert_eq!(missing.status, 1, "{}", missing.stdout);
+    assert!(missing.stderr.contains("no directory"), "{}", missing.stderr);
+    assert_eq!(sandbox.sessions().len(), 2, "the refused run cost no turn: {:?}", sandbox.sessions());
+
+    // An event stream goes to the file too, because that is what the flag says.
+    let events = sandbox.project().join("events.jsonl");
+    let streamed = sandbox.tau(&["answered"], &["--mode", "json", "-p", "once", "-o", events.to_str().unwrap()], None);
+    assert_eq!(streamed.status, 0, "{}", streamed.stderr);
+    assert!(streamed.stdout.is_empty());
+    let written = std::fs::read_to_string(&events).unwrap();
+    assert!(written.contains("agent_start"), "the events are in the file:\n{written}");
+
+    // RPC mode has no one answer to write, and says so rather than ignoring the flag.
+    let refused = sandbox.tau(&[], &["--mode", "rpc", "-o", path], None);
+    assert_eq!(refused.status, 1, "{}", refused.stdout);
+    assert!(refused.stderr.contains("streams events for its client"), "{}", refused.stderr);
+}
+
 #[test]
 fn a_session_is_found_by_what_was_said_in_it() {
     let sandbox = Sandbox::new();

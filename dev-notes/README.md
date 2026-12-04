@@ -2888,3 +2888,37 @@ deadline is the only thing that can end the run: it exits 124 in about a second,
 hit, and `tau sessions --query` still finds what was asked — proof the stop saved rather than killed.
 The same test checks a run that finishes far inside its limit says nothing about deadlines, and that
 both refusals happen.
+
+### 73. An answer can be written to a file instead of printed
+
+`tau -p "…" > answer.md` works, and does the wrong thing on a rerun: the shell truncates the file
+before Tau starts, so a run that fails halfway leaves half an answer where last week's good one was.
+The other workaround, `set -o noclobber`, is a shell setting nobody remembers to set. `-o, --output
+<PATH>` moves the decision inside the command, where it can be made the way the rest of Tau makes
+them.
+
+Three rules, all of them the same instinct the file-moving commands already follow.
+
+**A file that is there stays there.** Without `--force` the answer is "X already exists", the run
+never happens, and the exit status is 1. Not a warning and a replacement: an afternoon of notes is
+not something to discover a command replaced, and a refusal that still runs the model has already
+spent the turn it is apologising for.
+
+**A path that cannot be written is answered before anything runs.** The file is opened before the
+session is opened, so a typo in a directory costs nothing. `-o nope/answer.md` has never asked a
+model a question.
+
+**What goes to standard output goes to the file, and only that.** Diagnostics, warnings and the
+"where it wrote" line stay on standard error, so the file holds the answer and nothing else — for
+`--mode json` that means the whole event stream lands in the file, which is what "the answer" is
+there. Colour is turned off, because a file is not a terminal.
+
+Two places refuse the flag rather than ignoring it: the interface, which prints no answer to leave,
+and RPC mode, whose client takes an answer at a time from the very standard output this would have
+taken over.
+
+`tau: could not write the answer: …` is the one new failure mode, and it is reported once and the run
+finishes: a full disk is a fact about the machine, and the session is still worth closing. The test
+checks each rule against the real binary — the file's exact contents, the untouched file after a
+refusal, no session opened for a run that never happened, the event stream in the file, and both
+refusals.
