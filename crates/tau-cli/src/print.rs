@@ -373,8 +373,17 @@ default_model = "fake-model"
         options.extensions = vec![Arc::new(StuckOn(stuck_on, parked.clone()))];
 
         let (sender, receiver) = mpsc::unbounded_channel();
+        // When the first interrupt went in. The tests ask whether the run *left* promptly, and the
+        // clock has to start at the press: opening the session, registering extensions and the
+        // bounded wait for the run to reach the point it cannot leave all happen before it, and on a
+        // loaded Windows runner those alone ate the budget. `windows-latest` failed
+        // `a_second_interrupt_ends_a_run_that_did_not_stop_at_the_first` and
+        // `an_interrupt_ends_the_wait_for_a_session_that_is_slow_to_close` that way -- two `took <
+        // 5s` assertions on a run that had escaped in milliseconds.
+        let pressed = Arc::new(std::sync::Mutex::new(None::<Instant>));
         let presses = {
             let parked = parked.clone();
+            let pressed = pressed.clone();
             tokio::spawn(async move {
                 // Wait for the run to reach the point it cannot leave, rather than for a fixed 150 ms.
                 // A timer measured the machine, not the run: on a loaded runner the answer had not been
@@ -390,6 +399,12 @@ default_model = "fake-model"
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 for _ in 0..times {
+                    {
+                        // The guard is dropped before the await: a held Mutex makes the spawned
+                        // future not Send, and tokio::spawn says so at the call site.
+                        let mut pressed = pressed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        *pressed = Some(pressed.unwrap_or_else(Instant::now));
+                    }
                     let _ = sender.send(Stop::Interrupt);
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
@@ -398,11 +413,15 @@ default_model = "fake-model"
             })
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let started = Instant::now();
         let output = Output { mode: OutputMode::Text, out: &mut out, err: &mut err, color: false };
         let code = run_with(options, prompt, None, output, || receiver).await.unwrap_or_else(|error| panic!("{error}"));
         presses.abort();
-        (code, String::from_utf8_lossy(&out).into_owned(), started.elapsed())
+        let since_press = pressed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map(|when| when.elapsed())
+            .unwrap_or_else(|| panic!("the test pressed no interrupt, so it measured nothing"));
+        (code, String::from_utf8_lossy(&out).into_owned(), since_press)
     }
 
     #[tokio::test]

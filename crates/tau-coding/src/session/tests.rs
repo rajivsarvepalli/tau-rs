@@ -2913,3 +2913,43 @@ async fn the_first_refusal_wins_and_the_others_are_not_consulted() {
     assert!(said.contains("first") && !said.contains("second"), "{said}");
     assert!(!loads_project_files(&session));
 }
+
+#[tokio::test]
+async fn context_says_which_instruction_file_is_taking_the_room() {
+    use crate::context_window::estimate_text_tokens;
+    use crate::stats::format_tokens;
+
+    let fixture = fixture([]);
+    let broad = "broad instruction. ".repeat(20);
+    let nested_text = "one line";
+    // The project root is `project`, and the session runs in a directory under it, because
+    // instruction files are read from the root down to where the session is: a file below the
+    // working directory is nobody's instruction. `AGENTS.md` at the root is the broad one.
+    std::fs::create_dir_all(fixture.cwd.join(".git")).unwrap();
+    std::fs::write(fixture.cwd.join("AGENTS.md"), &broad).unwrap();
+    let nested = fixture.cwd.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("AGENTS.md"), nested_text).unwrap();
+    let mut options = fixture.options();
+    options.trust_override = Some(true);
+    options.cwd = nested;
+    let session = CodingSession::open(options).await.unwrap();
+
+    let CommandOutcome::Done(Some(said)) = session.run_command("/context").await.unwrap() else { panic!("expected output") };
+    let rows: Vec<&str> = said.lines().filter(|line| line.starts_with("- ")).collect();
+    assert_eq!(rows.len(), 2, "{said}");
+    let (broad_tokens, nested_tokens) = (estimate_text_tokens(&broad), estimate_text_tokens(nested_text));
+    assert!(broad_tokens > nested_tokens, "the fixture is the point: one file is much bigger");
+    // Broadest first, which is the order they are applied in, and each row names the figure the
+    // estimator gives that file rather than a number invented for the answer.
+    assert!(rows[0].contains("AGENTS.md") && rows[0].contains(&format_tokens(broad_tokens)) && rows[0].contains('%'), "{}", rows[0]);
+    assert!(rows[1].contains("sub") && rows[1].contains(&format_tokens(nested_tokens)), "the narrower file follows: {rows:?}");
+    assert!(said.contains(&format!("Total: about {}", format_tokens(broad_tokens + nested_tokens))), "{said}");
+    assert!(said.contains("every turn"), "and it says why the number matters: {said}");
+
+    // Nothing loaded is not the same answer as nothing taken: there is no total to print.
+    let untrusted = CodingSession::open(fixture.options()).await.unwrap();
+    let CommandOutcome::Done(Some(said)) = untrusted.run_command("/context").await.unwrap() else { panic!("expected output") };
+    assert!(said.starts_with("No project instruction files are loaded."), "{said}");
+    assert!(!said.contains("Total:"), "nothing was loaded, so there is nothing to add up: {said}");
+}
