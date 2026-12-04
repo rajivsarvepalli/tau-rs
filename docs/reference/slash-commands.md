@@ -58,6 +58,7 @@ choose from need the interface.
 | Command | Does |
 |---|---|
 | `/help` | List the commands. Also `/?`. |
+| `/find <words>` | Search this conversation and go to the thing that said it. Every word has to be in one thing said; thinking and tool output are searched as well as answers, and each row says which it found. |
 | `/hotkeys` | Show the keys. |
 | `/theme [name]` | Switch theme, directly or from a list. |
 | `/sidebar` | Show or hide the sidebar. |

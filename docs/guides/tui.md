@@ -97,12 +97,37 @@ paste belongs to a command, Enter first expands it for review.
   from the right. A question on screen is not shown there — a question asks to be answered, and
   holds the title still.
 
+## Finding what scrolled past
+
+The transcript is a scrollback, and the useful thing in it is usually above the fold. `/find`
+searches the conversation you are in and goes to what said it:
+
+```text
+/find rate limiter
+/find vault schedule
+```
+
+Every word has to turn up in one thing said — one message, one answer, one tool's output — which is
+the same rule `tau sessions --query` uses across sessions, so the two do not mean different things by
+the same shape of question. It searches the conversation rather than the screen: thinking, and the
+whole of a tool's output even when the transcript is showing ten lines of it, are included, and each
+row says what kind of thing said it. Finding the words inside a test's failure output is a different
+answer from finding them in an answer, and the row tells you which.
+
+Choosing a row puts that thing at the top of the view. Nothing else changes: the conversation is not
+re-folded, re-sorted or marked up, because what scrolled past is the record of what happened. Typing
+narrows the list from the words you already gave, and Esc comes back to where the view had gone.
+
+
 ## Reading the conversation
 
 - **PageUp / PageDown** scroll, **Ctrl+Home / Ctrl+End** jump to the start and the end, and
   the mouse wheel scrolls. While you are scrolled up, new output does not move what you are
   reading.
 - Tool output is cut to six lines. **Ctrl+O** shows it in full, and opens summaries.
+- To go back to something already read rather than scroll to it, use
+  [ `/find`](#finding-what-scrolled-past): it searches the whole conversation, collapsed output
+  included.
 - The calls of one answer are grouped under one headline — `┌ 3 tool calls · read ×2, bash` —
   and the rows hang off it. An answer that asks for three files did one thing three times, and
   five unconnected rows make you work that out yourself. A single call gets no headline; there is

@@ -239,6 +239,99 @@ async fn commands_complete_as_they_are_typed_and_run_in_the_session() {
     ui.assert_shows("show or hide thinking");
 }
 
+/// `/find` answers "what scrolled past", so it is asked of the conversation and not of the lines
+/// still on screen: the answer must be reachable after it has gone, and a match inside a collapsed
+/// tool output must be found where the transcript itself is not showing it.
+#[tokio::test]
+async fn find_goes_back_to_a_thing_that_scrolled_past() {
+    let filler = |which: &str| {
+        (0..40).map(|index| format!("{which} line {index}, long enough on its own to take a row of the frame and then some")).collect::<Vec<_>>().join("\n\n")
+    };
+    let mut ui = Harness::start(
+        vec![
+            FakeTurn::text(format!("the rate limiter watches the queue\n\n{}", filler("first"))),
+            FakeTurn::text(format!("the weather is fine here\n\n{}", filler("second"))),
+        ],
+        |_, _| {},
+    )
+    .await;
+    ui.enter("explain the module").await;
+    ui.enter("and now briefly?").await;
+    ui.assert_shows("second line 39");
+    // The fixture has to overflow the frame, or it is testing nothing.
+    assert!(!ui.shows("rate limiter watches the queue"), "the first answer should have scrolled off:\n{}", ui.screen().join("\n"));
+
+    ui.type_text("/find rate limiter");
+    ui.press(KeyCode::Enter);
+    ui.until("the find picker", |ui| ui.app.has_modal() && ui.shows("Find: rate limiter")).await;
+    // The row says what kind of thing said it, so a match inside a test failure is not mistaken for
+    // an answer, and the words typed are already the filter: narrowing starts from here.
+    ui.assert_shows("answer");
+    ui.assert_shows("the rate limiter watches the queue");
+    ui.press(KeyCode::Enter);
+    ui.settle().await;
+    assert!(!ui.app.has_modal(), "the choice closes the list");
+    ui.assert_shows("the rate limiter watches the queue");
+    // The end of the conversation is no longer what is on screen, which is what going back means.
+    assert!(!ui.shows("second line 39"), "the view moved to the match:\n{}", ui.screen().join("\n"));
+}
+
+#[tokio::test]
+async fn find_reaches_inside_a_collapsed_tool_output() {
+    // The marker is deep in what `read` returned, past the lines the transcript draws collapsed. A
+    // search of the screen would miss it; this is a search of the conversation, and it says so by
+    // naming the match as a tool's output rather than as something the model said.
+    let mut lines = (0..200).map(|index| format!("filler line {index}")).collect::<Vec<_>>();
+    lines[150] = "the vault schedule is rotated on the first of each month".to_owned();
+    let content = lines.join("\n");
+    let mut ui = Harness::start(vec![FakeTurn::tool_call("read", json!({"path": "notes.txt"})), FakeTurn::text("noted")], |_, cwd| {
+        std::fs::write(cwd.join("notes.txt"), &content).unwrap();
+    })
+    .await;
+    ui.enter("read the notes").await;
+    ui.assert_shows("noted");
+    assert!(!ui.shows("rotated on the first"), "the output is collapsed on screen, as it should be:\n{}", ui.screen().join("\n"));
+
+    ui.type_text("/find rotated");
+    ui.press(KeyCode::Enter);
+    ui.until("the find picker", |ui| ui.app.has_modal() && ui.shows("Find: rotated")).await;
+    ui.assert_shows("tool output");
+    ui.assert_shows("the vault schedule is rotated on the first of each month");
+}
+
+#[tokio::test]
+async fn a_search_that_finds_something_says_so() {
+    let mut ui = Harness::start(vec![FakeTurn::text("the answer is twelve")], |_, _| {}).await;
+    ui.enter("how many?").await;
+    ui.type_text("/find purple otter");
+    ui.press(KeyCode::Enter);
+    ui.settle().await;
+    assert!(!ui.app.has_modal(), "no list to choose from when there is nothing to choose: {:?}", ui.screen());
+    ui.assert_shows("Nothing in this conversation says \"purple otter\"");
+    // And asking with no words says what to type, rather than opening an empty list.
+    ui.enter("/find").await;
+    ui.assert_shows("Ask for something to look for");
+}
+
+#[tokio::test]
+async fn find_wants_every_word_in_the_same_thing_said() {
+    // The rule `tau sessions --query` uses, so the two do not mean different things by the same
+    // shape of question.
+    let mut ui = Harness::start(vec![FakeTurn::text("the limiter is generous"), FakeTurn::text("the weather is fine")], |_, _| {}).await;
+    ui.enter("ask about the rate and the weather").await;
+    ui.type_text("/find limiter weather");
+    ui.press(KeyCode::Enter);
+    ui.settle().await;
+    ui.assert_shows("Nothing in this conversation says \"limiter weather\"");
+
+    let mut again = Harness::start(vec![FakeTurn::text("the rate limiter watches the weather closely")], |_, _| {}).await;
+    again.enter("one thing says both").await;
+    again.type_text("/find limiter weather");
+    again.press(KeyCode::Enter);
+    again.until("the picker", |ui| ui.app.has_modal()).await;
+    again.assert_shows("the rate limiter watches the weather closely");
+}
+
 #[tokio::test]
 async fn files_complete_after_an_at_sign_and_ignored_files_stay_out() {
     let mut ui = Harness::start(Vec::new(), |_, cwd| {

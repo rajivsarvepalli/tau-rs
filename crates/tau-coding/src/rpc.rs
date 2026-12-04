@@ -419,6 +419,9 @@ impl Server {
                 FrontendAction::ToggleSidebar => json!({"action": "toggle_sidebar"}),
                 FrontendAction::ShowHotkeys => json!({"action": "show_hotkeys"}),
                 FrontendAction::Open(picker) => json!({"action": "open_picker", "picker": format!("{picker:?}").to_lowercase()}),
+                // A client with a transcript of its own can do what the terminal interface does; the
+                // words are what it needs, and this side has no drawing to search.
+                FrontendAction::Find(words) => json!({"action": "find", "words": words}),
             },
         })
     }

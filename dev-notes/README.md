@@ -2237,3 +2237,53 @@ is put above the matches instead of under them. The picker's three cover the row
 text, disappearing without it, and surviving `replace_items`. The extension's cover a typed answer
 reaching the model as the words themselves, an index past the options being "nobody answered"
 rather than a panic, and a `select`-only bridge still answering.
+
+### 79. /find goes back to what scrolled past
+
+The transcript is a scrollback and the useful thing in it is usually above the fold. The interface
+had `PageUp`, `Ctrl+Home`, and a scrollbar — everything needed to *get there by hand* — and no way to
+say what you were looking for. Searching with `bash` and `grep` cannot work: the conversation is not a
+file on disk, and a tool's output is not the same thing as what the transcript drew for it.
+
+`/find <words>` searches the conversation you are in and goes to the thing that said it. Three
+decisions in it are worth keeping in mind when it is changed.
+
+**It searches the items, not the drawn lines.** Rendering depends on the width of the frame and on
+what is folded, so a search of drawn text would find different things in a narrow window than in a
+wide one, and would miss whatever a collapsed tool output is not showing. `Transcript::says` walks
+the items — messages, answers, thinking, tool output, shell output, notices, summaries, extension
+entries — and each hit carries the *item*, not a line number.
+
+**Every word has to be in one thing said.** The rule `tau sessions --query` already uses across
+sessions, deliberately repeated here: two shapes of question that mean different things in two
+places is the sort of thing nobody discovers until it has misled them once.
+
+**A jump moves the view and nothing else.** Choosing a row puts that item at the top of the frame; the
+conversation is not re-folded, re-sorted or marked up, because what scrolled past is the record of
+what happened. The row says what *kind* of thing said it (`answer`, `tool output`, `thinking`, `you`,
+`command output, kept out of the model's context`), which is the difference between an answer and a
+clue: the words "vault schedule" inside a test's failure output are not a note that the vault
+schedule is fine.
+
+`goto_found` repeats the frame's own scroll arithmetic (`start = max_scroll - scroll`) rather than
+being told a line number, and that is the reason the item index is what travels: resizing the window
+re-wraps every line, so a line number found when the list was built can be three lines off by the time
+a row is chosen. The item is the same either way, and its line is looked up after the last layout.
+
+The excerpt is the line that holds the first word, cut around it and marked with `…` at both ends when
+it had to be cut. Quoting the *start* of a two-hundred-line tool output would produce rows that are
+technically from the match and useless as answers to what someone is looking at — and, said the other
+way, an excerpt that loses the matched word is a row about something else. When the words do not share
+a line, the whole item is collapsed to one rather than pretending a line was chosen.
+
+Print mode and RPC have no transcript of their own: `needs_interface` says so for `-p`, and RPC hands
+the words to its client with `{"action": "find"}`, because a client that drew the conversation can
+search what it drew.
+
+Tests: a first answer that has scrolled off is found, named as an `answer`, chosen, and is on the
+screen while the tail of the conversation is not (`find_goes_back_to_a_thing_that_scrolled_past`); a
+marker on line 151 of a `read` the transcript had collapsed to six lines is found and named as
+`tool output`; an empty result says so with the words that were asked, `/find` with no words explains
+itself, and two words held by two different things said do not match while one thing saying both does.
+`an_excerpt_is_the_line_that_said_it_and_not_the_start_of_the_item` covers the cutting, including that
+the cut is marked at both ends.
