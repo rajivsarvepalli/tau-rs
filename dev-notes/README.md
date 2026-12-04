@@ -2385,3 +2385,60 @@ Three tests fail against the old exact-match handler
 `a_note_that_merely_contains_the_words_is_shown_and_kept`) and two hold the old behaviour in place
 alongside it. The message names the *whole* note that went, not the fragment that asked for it: if
 you learn what was deleted by reading it back, you should read the real thing.
+
+### 60. The checkpoint folder that deleted the copies it could not read
+
+Same shape as phase 56, one crate over, and with a sharper edge. `Store::load` reads
+`index.jsonl` tolerantly — `filter_map(serde_json::from_str(…).ok())`, an unparseable line simply
+not there — because opening a session must not fail over a bookkeeping file. `Store::save` then
+rewrote the index from what survived and deleted every `.before` file the new list did not name.
+So a damaged line cost the person the copy that line described, silently, and the deletion is the
+one part of `/undo` you cannot take back.
+
+Reading it again there was a second, worse half: `record` chose the next sequence number as
+
+```rust
+let seq = checkpoints.iter().map(|checkpoint| checkpoint.seq).max().unwrap_or(0) + 1;
+```
+
+— from the lines that parsed. A line that did not parse had already used a number, and its snapshot
+was sitting on disk under it, so the *new* copy was `rename`d over the old one before any pruning.
+The test says so in bytes: `000001.before` must still hold `the original x` after a second write.
+
+**What reading it found is now stated rather than assumed**, and stated once:
+
+```rust
+enum Index { Absent, Read { checkpoints, damaged: Vec<String> }, Unreadable(String) }
+enum Writing { Replace, Keep, Refused }
+```
+
+`Replace` means every line was accounted for, so pruning is safe. `Keep` means some were not: the
+index is rewritten with the unreadable lines preserved verbatim — they are one JSON object per line
+by design, so a person can mend them — and no file is deleted. `Refused` means the index is not
+text: `save` returns an error rather than making whatever it holds the only content the file will
+ever have again. `next_seq` counts the numbers on disk as well as the ones in the index, which is
+the difference between keeping an orphan and overwriting it.
+
+`save` refuses on `Refused` itself rather than leaving it to its callers, because my first version
+did leave it to them and a test found the hole: the two call sites checked, and a third added later
+would not have.
+
+Also said out loud now, rather than quietly: `/checkpoints` on a folder with unreadable lines used
+to answer "No checkpoints yet." — which is what phase 56's memory tool said over a file full of
+notes, and wrong for the same reason. It names the lines it could not read and says the copies were
+kept. `/undo` appends the same note to "Nothing to undo", because that sentence is about the reader
+as much as the files.
+
+Three tests added and one rewritten — the old one asserted the lie, that a folder with a copy in it
+has "No checkpoints yet" — and all four are disconnected from the fix:
+
+| Mutation | Test that fails |
+|---|---|
+| `seq` back to `max(parsed) + 1`, callers always `Replace` | `a_line_that_cannot_be_read_does_not_cost_the_copy_it_described` |
+| `save`'s own `Refused` guard removed | `an_index_that_is_not_text_is_left_as_it_is` |
+| `save` ignoring `Keep` | `pruning_deletes_what_the_index_no_longer_names_and_keeping_it_does_not` |
+| the damage count forced to zero | `an_index_line_that_cannot_be_read_is_said_rather_than_forgotten` |
+
+`only_the_newest_fifty_are_held_and_their_snapshots_with_them` passes under every one of them, which
+is the point: pruning a healthy index is the feature, and this change must only stop it from
+guessing.
