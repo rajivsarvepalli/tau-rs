@@ -254,6 +254,93 @@ fn a_session_opens_by_the_name_it_was_given() {
     assert!(missing.stderr.contains("name it was given"), "the refusal lists what it could have been: {}", missing.stderr);
 }
 
+/// A session is archived, brought back, and deleted by the name it was given: the id is what Tau
+/// keeps, and the name is what the person does.
+#[test]
+fn a_session_is_archived_and_deleted_by_the_name_it_was_given() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.tau(&["an answer"], &["-p", "fix the payments retry"], None);
+    assert_eq!(first.status, 0, "{}", first.stderr);
+    let id = sandbox.sessions()[0]["id"].as_str().unwrap().to_owned();
+    let named = sandbox.tau(&[], &["rename", &id, "Payments", "retry"], None);
+    assert_eq!(named.status, 0, "{}", named.stderr);
+
+    // The name opens the archive.
+    let archived = sandbox.tau(&[], &["archive", "Payments retry"], None);
+    assert_eq!(archived.status, 0, "{}", archived.stderr);
+    assert!(archived.stdout.contains("Archived"), "{}", archived.stdout);
+    assert!(sandbox.sessions().is_empty(), "it is out of the lists: {:?}", sandbox.sessions());
+
+    // And the name does not delete it behind the archive: the refusal says where it is, which is
+    // the sentence an archived id has always got.
+    let refused = sandbox.tau(&[], &["delete", "Payments retry", "--yes"], None);
+    assert_eq!(refused.status, 1, "{}", refused.stdout);
+    assert!(refused.stderr.contains("is archived") && refused.stderr.contains("tau unarchive"), "{:?}", refused.stderr);
+    assert_eq!(sandbox.tau(&[], &["sessions", "--archived", "--json"], None).stdout.matches("Payments").count(), 1, "still in the archive");
+
+    // Case and spacing are remembered, not typed back exactly, as `--resume` forgives them.
+    let back = sandbox.tau(&[], &["unarchive", "  payments   RETRY"], None);
+    assert_eq!(back.status, 0, "{}", back.stderr);
+    assert_eq!(sandbox.sessions().len(), 1, "and it came back: {:?}", sandbox.sessions());
+
+    // The wrong state is still named by where the session actually is, for a name as for an id.
+    sandbox.tau(&[], &["archive", "Payments retry"], None);
+    let twice = sandbox.tau(&[], &["archive", "Payments retry"], None);
+    assert_eq!(twice.status, 1, "{}", twice.stdout);
+    assert!(twice.stderr.contains("is already archived"), "{:?}", twice.stderr);
+    assert!(sandbox.tau(&[], &["unarchive", "Payments retry"], None).status == 0, "and it is still there to unarchive");
+
+    // `tau delete` takes the name, with `--yes` doing the deciding as it does for an id.
+    let deleted = sandbox.tau(&[], &["delete", "Payments retry", "--yes"], None);
+    assert_eq!(deleted.status, 0, "{}", deleted.stderr);
+    assert!(deleted.stdout.contains("Deleted"), "{}", deleted.stdout);
+    assert!(sandbox.sessions().is_empty());
+
+    // A name nobody has is refused with the sentence that says what it tried, rather than an
+    // complaint about the grammar of session ids.
+    let missing = sandbox.tau(&[], &["delete", "no such thing", "--yes"], None);
+    assert_eq!(missing.status, 1, "{}", missing.stdout);
+    assert!(missing.stderr.contains("No session of this directory is called no such thing"), "{:?}", missing.stderr);
+    let missing_archive = sandbox.tau(&[], &["archive", "no such thing"], None);
+    assert_eq!(missing_archive.status, 1, "{}", missing_archive.stdout);
+    assert!(missing_archive.stderr.contains("No saved session of this directory is called"), "{:?}", missing_archive.stderr);
+}
+
+/// Two sessions can be called the same thing, and then a name is not enough to say which. The one
+/// command that cannot be undone refuses to choose, and deletes nothing.
+#[test]
+fn a_name_fitting_two_sessions_deletes_neither_and_archives_neither() {
+    let sandbox = Sandbox::new();
+    for prompt in ["the first tidy", "the second tidy"] {
+        sandbox.tau(&["an answer"], &["-p", prompt], None);
+    }
+    let ids: Vec<String> = sandbox.sessions().iter().map(|session| session["id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(ids.len(), 2);
+    for id in &ids {
+        let named = sandbox.tau(&[], &["rename", id, "Tidy up"], None);
+        assert_eq!(named.status, 0, "{}", named.stderr);
+    }
+
+    let deleted = sandbox.tau(&[], &["delete", "Tidy up", "--yes"], None);
+    assert_eq!(deleted.status, 1, "{}", deleted.stdout);
+    assert!(deleted.stderr.contains("More than one session is named tidy up"), "{:?}", deleted.stderr);
+    assert!(deleted.stderr.contains(&ids[0]) && deleted.stderr.contains(&ids[1]), "the answer names both to choose between: {:?}", deleted.stderr);
+    assert_eq!(sandbox.sessions().len(), 2, "nothing was deleted: {:?}", sandbox.sessions());
+
+    // `archive` is reversible, and is refused the same way: the person chooses, not the listing.
+    let archived = sandbox.tau(&[], &["archive", "Tidy up"], None);
+    assert_eq!(archived.status, 1, "{}", archived.stdout);
+    assert!(archived.stderr.contains("More than one session is named"), "{:?}", archived.stderr);
+    assert_eq!(sandbox.sessions().len(), 2, "and nothing moved either");
+
+    // An id says which one, and then the name is theirs alone.
+    let named = sandbox.tau(&[], &["rename", &ids[0], "First tidy"], None);
+    assert_eq!(named.status, 0, "{}", named.stderr);
+    let archived = sandbox.tau(&[], &["archive", "Tidy up"], None);
+    assert_eq!(archived.status, 0, "{}", archived.stderr);
+    assert_eq!(sandbox.sessions().len(), 1, "the other one is still here: {:?}", sandbox.sessions());
+}
+
 /// A run that outlives `--timeout` stops the way a stopped run stops, and says it was the clock.
 #[test]
 fn a_run_that_outlives_its_timeout_ends_at_124_with_its_work_saved() {
