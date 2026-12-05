@@ -3217,3 +3217,29 @@ prose than it tested: the test names the exact ranking, because I found the wron
 `edits` counts characters, not bytes (`é` against `e` plus a combining acute is two, not the three its
 five bytes would say), and the whole comparison is lowercase because no model id in the catalog
 distinguishes case in a way anyone wants to think about at a typo.
+
+### 82. A name that fits two sessions asked the clock which one was newer
+
+`two_sessions_with_one_name_are_decided_by_the_person_and_not_by_the_clock` wrote two session
+files back to back and expected the listing to answer them newest first:
+
+```text
+assertion `left == right` failed
+  left:  AmbiguousName { name: "tidy up", matches: ["aaa-1", "bbb-2"] }
+  right: AmbiguousName { name: "tidy up", matches: ["bbb-2", "aaa-1"] }
+```
+
+It passed on every machine that ran it until the merge of the day landed it on `ubuntu-latest`,
+where 372 tests run at once and the two writes came out with the *same* modification time. The
+listing orders by that time and falls back to the id when it is equal, which is the right rule and
+the opposite answer: the test had made "newest" mean "whichever file the machine happened to write
+second", and a millisecond is not a fact about the session.
+
+The test now says the ages it means, with `File::set_modified` — two minutes and one minute ago —
+and keeps the ambiguous-name assertion as it was. The equality the race used to hit by accident is
+tested on purpose as well: both files set to the same instant, and the answer is `aaa-1` first,
+every time. That second half is the one that would have failed before, which is the check that the
+mechanism is understood and not merely slept on.
+
+Phase 41 is the same lesson from the other side — *the same millisecond is not an ordering* — and
+it applies to a filesystem listing exactly as it does to two tasks finishing at once.
