@@ -1,13 +1,16 @@
 //! Running slash commands.
 
 use super::{CodingSession, SessionError, SessionTarget};
-use crate::commands::{CommandOutcome, FrontendAction, Picker, find_builtin, help_text, parse_command, parse_export_args};
+use crate::commands::{
+    CommandOutcome, FrontendAction, ParsedCommand, Picker, find_builtin, help_text, parse_command, parse_export_args, reserved_command_names,
+};
 use crate::context_files::ContextFile;
 use crate::context_window::estimate_text_tokens;
 use crate::extensions::ExtensionContext;
 use crate::login::{login_aliases, resolve_login_name};
 use crate::prompt_templates::expand_prompt_template;
 use crate::stats::{SessionStats, calculate_session_stats, format_cost, format_tokens};
+use crate::suggest::closest;
 use crate::thinking::ThinkingLevel;
 use crate::trust::{TrustDecision, TrustSource};
 
@@ -185,6 +188,51 @@ impl CodingSession {
         find_builtin(&parsed.name).is_some() || self.extension_commands().iter().any(|command| command.answers_to(&parsed.name))
     }
 
+    /// What to answer a `/word` that is nobody's command: the command it was a typo of, or `None`
+    /// to send the line on as text.
+    ///
+    /// Only a plain word is answered. `/etc/hosts are world readable?` is a question about a path,
+    /// and taking the slash away from it would be Tau deciding what the person meant to say — the
+    /// same mistake in the other direction. The candidates are every name and alias a built-in
+    /// command answers to plus the extensions', and the comparison is
+    /// [`crate::suggest::closest`]: the bound that grows with the word, with the containment
+    /// shortcut the model list uses left out, because `/me` sits inside `/memory` and is nobody's
+    /// idea of that command.
+    fn suggest_command(&self, parsed: &ParsedCommand) -> Option<String> {
+        let name = parsed.name.as_str();
+        if name.is_empty() || name.contains(['/', '\\', '.']) {
+            return None;
+        }
+        let extension_commands = self.extension_commands();
+        let mut names: Vec<&str> = reserved_command_names();
+        names.extend(extension_commands.iter().flat_map(|command| command.names()));
+        let mut found: Vec<&str> = Vec::new();
+        // An alias is offered as the command it belongs to: `/exit` and `/quit` are the same
+        // answer, and listing both reads as a choice between two things that are not different.
+        for candidate in closest(name, &names, 3) {
+            let wanted: &str = match find_builtin(candidate) {
+                Some(spec) => spec.name,
+                None => extension_commands
+                    .iter()
+                    .find(|command| command.names().any(|held| held == candidate))
+                    .map(|command| command.name.as_str())
+                    .unwrap_or(candidate),
+            };
+            if !found.contains(&wanted) {
+                found.push(wanted);
+            }
+        }
+        let first = *found.first()?;
+        Some(match found.len() {
+            1 if parsed.args.is_empty() => format!("There is no /{name} command. Did you mean /{first}?"),
+            1 => format!("There is no /{name} command. Did you mean /{first} {}?", parsed.args),
+            _ => format!(
+                "There is no /{name} command. Did you mean {}? `/help` lists them.",
+                found.iter().map(|candidate| format!("/{candidate}")).collect::<Vec<_>>().join(" or ")
+            ),
+        })
+    }
+
     /// Run `text` if it is a slash command.
     ///
     /// Commands that only need the session run here and return their output. Commands that
@@ -200,7 +248,17 @@ impl CodingSession {
         }
         let Some(spec) = find_builtin(&parsed.name) else {
             let command = self.extension_commands().into_iter().find(|command| command.answers_to(&parsed.name));
-            let Some(command) = command else { return Ok(CommandOutcome::NotACommand) };
+            let Some(command) = command else {
+                // A word that is one or two characters from a command is answered with the command it
+                // meant. Sending it on is the wrong answer here: the model gets a sentence starting
+                // with a slash that meant nothing, and the person gets an answer to a question they
+                // did not ask. A word that is *nobody's* command is still sent on — see
+                // [`suggest_command`] for what counts as one.
+                return Ok(match self.suggest_command(&parsed) {
+                    Some(said) => message(said),
+                    None => CommandOutcome::NotACommand,
+                });
+            };
             let context = ExtensionContext::new(self.clone(), &command.source);
             let outcome = self.guarded(&command.source, "a command", || command.handler.run(&parsed.args, &context)).await;
             if self.is_closed() && outcome.is_none() {

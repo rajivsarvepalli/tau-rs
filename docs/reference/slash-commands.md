@@ -4,6 +4,11 @@ A line that starts with `/` is a command. Commands work in the interface, in pri
 (`tau -p "/session"`) and over [RPC](rpc.md) (`run_command`). Commands that open a list to
 choose from need the interface.
 
+A command typed slightly wrong is answered with the one it resembled: `/resorces` says
+"Did you mean /resources?" instead of sending the line to the model, and an extension's
+commands are in the list of what it might have meant. A slash that opens a path is a sentence
+about a file, and goes to the model as it always has.
+
 `/help` prints this list.
 
 ## Sessions

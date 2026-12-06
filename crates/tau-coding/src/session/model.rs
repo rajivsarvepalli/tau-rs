@@ -19,6 +19,7 @@ use crate::provider_runtime::{
 };
 use crate::resources::{ResourceDiagnostic, Severity};
 use crate::state::{ModelRef, State};
+use crate::suggest::{edits, nearest};
 use crate::thinking::ThinkingLevel;
 use crate::tools::ImageSupport;
 
@@ -50,57 +51,6 @@ impl ModelChoice {
 
 fn default_model(entry: &ProviderEntry) -> Result<String, String> {
     entry.default_model.clone().or_else(|| entry.models.first().cloned()).ok_or_else(|| format!("Provider {} has no models configured.", entry.name))
-}
-
-/// The names from `names` that whoever typed `wanted` may have meant, closest first.
-///
-/// A typo is answered today by every name there is, which for a provider with forty models turns one
-/// wrong character into a wall of text with the useful line somewhere inside it. This picks out the
-/// three that are close, by two tests: edit distance within a bound that grows with the length of
-/// what was typed, and containment either way, because `sonnet` is a prefix of three names the
-/// catalog has and `gpt-4o-mini` is what someone typing `gpt-4o` usually means.
-///
-/// A bound rather than a score: below one edit for a short name nothing is worth saying, and above
-/// a third of the length the "suggestion" is a guess wearing a question mark.
-fn nearest<'a>(wanted: &str, names: &'a [String], limit: usize) -> Vec<&'a str> {
-    let wanted = wanted.to_lowercase();
-    if wanted.is_empty() {
-        return Vec::new();
-    }
-    let bound = wanted.chars().count() / 3 + 1;
-    let mut scored: Vec<(usize, &'a str)> = names
-        .iter()
-        .filter_map(|name| {
-            let lower = name.to_lowercase();
-            let distance = edits(&wanted, &lower);
-            let close = distance <= bound || lower.contains(&wanted) || wanted.contains(&lower);
-            close.then_some((distance, name.as_str()))
-        })
-        .collect();
-    scored.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
-    scored.truncate(limit);
-    scored.into_iter().map(|(_, name)| name).collect()
-}
-
-/// How many single-character edits apart two lowercase names are, capped at `stop`: nothing above
-/// the bound anyone is comparing to is worth counting exactly, and a model list is long enough to
-/// do the arithmetic on without a full matrix per pair.
-fn edits(a: &str, b: &str) -> usize {
-    let (left, right): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    if left.is_empty() {
-        return right.len();
-    }
-    let mut previous: Vec<usize> = (0..=right.len()).collect();
-    let mut current = vec![0usize; right.len() + 1];
-    for (i, x) in left.iter().enumerate() {
-        current[0] = i + 1;
-        for (j, y) in right.iter().enumerate() {
-            let cost = usize::from(x != y);
-            current[j + 1] = (previous[j] + cost).min(previous[j + 1] + 1).min(current[j] + 1);
-        }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    previous[right.len()]
 }
 
 /// `provider/model` for the catalog models that `wanted` may have been, closest first.

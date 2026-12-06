@@ -390,6 +390,42 @@ async fn commands_run_in_the_session_or_ask_the_frontend() {
 }
 
 #[tokio::test]
+async fn a_mistyped_slash_command_names_the_one_it_meant() {
+    let fixture = fixture([FakeTurn::text("an answer")]);
+    let session = fixture.open().await;
+    let done = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Done(Some(text)) => text,
+        other => panic!("expected a message, got {other:?}"),
+    };
+    let sent_on = |outcome: CommandOutcome| matches!(outcome, CommandOutcome::NotACommand);
+
+    // A letter out of place in a command is answered with the command. The person knows what they
+    // meant; the model has nothing to go on but a slash, and would answer a question nobody asked.
+    assert_eq!(done(session.run_command("/resorces").await.unwrap()), "There is no /resorces command. Did you mean /resources?");
+    // The arguments travel with the suggestion, because the line to type next is the whole answer.
+    assert_eq!(done(session.run_command("/exportt --format md").await.unwrap()), "There is no /exportt command. Did you mean /export --format md?");
+
+    // A slash that opens a path is a question about a file, and the line goes to the model as it
+    // always has: taking the slash away would be Tau deciding what the person meant to say.
+    assert!(sent_on(session.run_command("/etc/hosts has the localhost line?").await.unwrap()));
+    // A word close to nothing is sent on rather than guessed at.
+    assert!(sent_on(session.run_command("/zebra").await.unwrap()));
+    assert!(sent_on(session.run_command("/no-such-command x").await.unwrap()));
+    // `/me` is contained in `/memory`, which is exactly why the command list compares edit distance
+    // alone: this is the first word of a sentence, not an abbreviation of a command.
+    assert!(sent_on(session.run_command("/me is tired").await.unwrap()));
+    // Nothing about a command that exists changed, aliases included.
+    assert!(matches!(session.run_command("/help").await.unwrap(), CommandOutcome::Done(Some(_))));
+
+    // An extension's commands are in the list as well: `/greet` belongs to one, and a typo of it is
+    // answered by the extension's own name for it.
+    let mut options = fixture.options();
+    options.extensions = vec![Arc::new(Guard)];
+    let guarded = CodingSession::open(options).await.unwrap();
+    assert_eq!(done(guarded.run_command("/great world").await.unwrap()), "There is no /great command. Did you mean /greet world?");
+}
+
+#[tokio::test]
 async fn going_back_starts_a_new_branch_and_keeps_the_old_one() {
     let fixture = fixture([FakeTurn::text("answer one"), FakeTurn::text("answer two"), FakeTurn::text("## Goal\ntried two"), FakeTurn::text("answer three")]);
     let session = fixture.open().await;

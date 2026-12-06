@@ -3244,6 +3244,85 @@ mechanism is understood and not merely slept on.
 Phase 41 is the same lesson from the other side — *the same millisecond is not an ordering* — and
 it applies to a filesystem listing exactly as it does to two tasks finishing at once.
 
+### 83. A command typed slightly wrong names the one it meant
+
+`/resorces` was nobody's command, so it became a prompt: the model read a line beginning with a
+slash it had no way to decode, and answered *that*. The person got a reply to a question they had
+not asked, about a command they had already mistyped. `run_command`'s fallback has always been
+`NotACommand`, and for most of what arrives there it is the right answer — `/etc/hosts are world
+readable?` is a sentence about a file, and text that starts with a slash has to reach the model
+intact.
+
+So the work was to answer the typo while leaving the sentence alone, which is two rules rather than
+one:
+
+**Only a plain word is guessed at.** A name holding a slash, a backslash or a dot is a path or a
+file, and no distance measure gets to overrule that.
+
+**Distance alone, without the containment the model list uses.** The `nearest` helper of phase 81
+also matches a stem either way round, which is what makes `sonnet` answer with the `claude-sonnet-*`
+family. Loose among commands, that answers `/me is tired` with `/memory` — `me` is inside `memory`.
+A catalog of four hundred long names and a command list of thirty-five short ones are not the same
+problem, so `suggest::closest` is the same bound (`len / 3 + 1` edits, ties broken by the name) with
+containment left out. Both now live in one module with the reason written between them, because the
+interesting thing about the pair is which list gets which.
+
+The candidates are every name and alias a built-in command answers to plus every extension's, so a
+typo of an extension's `/greet` is answered with it, and arguments are carried into the suggestion —
+the line to type next is a whole line. An alias is named as the command it belongs to: showing
+`/exit or /quit` reads as a choice between two things that are not different.
+
+Five tests, four in `suggest.rs` and one through `run_command`. The disconnection check is
+asymmetric in a way worth noting: with `suggest_command` taken out, the mistyped-command assertions
+fail — while the five lines that must *not* be answered (`/etc/hosts …`, `/zebra`, `/no-such-command x`,
+`/me is tired`, and the existing `/no-such-command x` in the older test) pass with the fix in or out.
+A guard that only bites one way is not a guard, so the negatives are pinned in both modules.
+
+Try it: `tau`, then type `/resorces`.
+### 84. The commands that take a session take its name too
+
+Phase 71 let `--resume` open a session by the name it was given, and `tau rename` answered it too.
+`tau archive`, `tau unarchive` and `tau delete` did not, so one session had two fair ways to be
+named and three commands that would only hear one of them:
+
+```text
+$ tau archive "Payments retry"
+tau: invalid session id: Payments retry
+```
+
+An id cannot hold a space, which is precisely why a name can. The grammar rule that exists to stop
+`ab` being taken for the beginning of forty ids was being asked of a string that was never trying to
+be an id. The fix is phase 71's distinction again — ask the id rules only of something that could be
+an id, and reach for the name after the ids are done with, never before. `tau export` and `/resume`
+already worked that way; these three were the last ones out of step.
+
+`SessionManager::find` knew the name rule but searches saved sessions and then everything else,
+while `tau unarchive "old notes"` has to look in the archive and nowhere else. The pool is the
+command's business and the matching is the manager's, so `named(sessions, wanted)` exposes the name
+rule over a pool the caller picked. That is what lets each command keep its own refusal, and the
+refusals are the part worth writing down:
+
+| typed | answered |
+|---|---|
+| `tau delete "Payments retry"` while it is archived | it is archived: bring it back with `tau unarchive`, or say `--archived`. Nothing is deleted |
+| `tau archive "Payments retry"` when it is already archived | `Session Payments retry is already archived.` |
+| either, a name two sessions share | `More than one session is named tidy up: bbb-2, aaa-1. Name one by its id.` Nothing moves |
+| `tau archive "old notes"` from the wrong project | `Session old notes belongs to another directory. Run this where the session was made.` |
+
+The ambiguous row is the one that mattered. `tau delete` is the one command here that cannot be
+undone, and a name that fits two sessions used to be a grammar error; now it is a refusal that names
+both ids and leaves both files where they are. The person decides which conversation to lose, not
+whichever one the listing happened to sort first.
+
+Two tests. One walks a session through archive, back out — typed as `  payments   RETRY`, because
+that is what typing a name from memory does — and deletion by name, checking the wrong-state
+refusals on the way. The other gives two sessions one name and asserts nothing was deleted, nothing
+was archived, and that renaming one of them is what unlocks the other. Both fail against the code
+before the change: `subcommands.rs` was put back to main's with the tests left in, and they failed
+on their first assertions.
+
+Try it: `tau rename <id> three words`, then `tau archive "three words"`.
+
 ### 85. A prompt handed in now, run when the session is quiet
 
 Tau already queues a message sent while the agent works — *steering*, which the agent reads after
