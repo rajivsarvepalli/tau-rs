@@ -204,6 +204,16 @@ impl CodingSession {
                 None => message(format!("/{} failed: the extension {} panicked.", command.name, command.source)),
             });
         };
+        // A command that takes nothing, handed a word, has to say so. Dropping the word is the
+        // failure someone finds out about later: `/new take me back to the tests` started a fresh
+        // session and the rest of the sentence went nowhere. Answering `NotACommand` would be worse —
+        // the frontend would send the line on as a prompt that begins with a slash nobody typed.
+        if !spec.takes_arguments() && !parsed.args.is_empty() {
+            return Ok(message(format!(
+                "/{} takes nothing after it, so {:?} was not used. `/help` lists the commands and what each takes.",
+                parsed.name, parsed.args
+            )));
+        }
         match self.run_builtin(spec.name, &parsed.args).await {
             // A command that cannot do what was asked says so; it is not a failure of Tau.
             Err(SessionError::Invalid(error) | SessionError::Busy(error)) => Ok(message(error)),
