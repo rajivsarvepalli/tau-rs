@@ -51,6 +51,14 @@ impl CodingSession {
             Some(path) => lines.push(format!("Session file: {}", path.display())),
             None => lines.push("Session file: not written yet".to_owned()),
         }
+        // The durable queue belongs in the session's own report: "what is still going to happen
+        // here" is the question `/session` is asked, and a prompt queued with `/later` is part of
+        // the answer even when nothing is running to say so.
+        match self.later().len() {
+            0 => {}
+            1 => lines.push("Queued to run when this session is quiet: 1 prompt (`/later`)".to_owned()),
+            count => lines.push(format!("Queued to run when this session is quiet: {count} prompts (`/later`)")),
+        }
         match self.thinking_level() {
             Some(level) => lines.push(format!("Thinking: {level}")),
             None => lines.push("Thinking: not available for this model".to_owned()),
@@ -303,6 +311,7 @@ impl CodingSession {
                 Err(SessionError::Invalid(error) | SessionError::Busy(error)) => message(error),
                 Err(error) => return Err(error),
             },
+            "later" => self.later_command(args).await?,
             "fork" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.fork(None).await?)),
             "label" => {
                 let Some(point) = self.tree().into_iter().find(|row| row.active) else { return Ok(message("There is nothing to bookmark yet.")) };

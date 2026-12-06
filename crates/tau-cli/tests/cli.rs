@@ -341,6 +341,40 @@ fn a_name_fitting_two_sessions_deletes_neither_and_archives_neither() {
     assert_eq!(sandbox.sessions().len(), 1, "the other one is still here: {:?}", sandbox.sessions());
 }
 
+/// A prompt handed in with `/later` is kept in the session file: it waits there for a session that
+/// is quiet, in this process or a later one.
+#[test]
+fn a_prompt_handed_in_with_later_waits_in_the_session_file() {
+    let sandbox = Sandbox::new();
+    // Print mode answers the command and leaves, which is the whole point of handing something in.
+    let queued = sandbox.tau(&["not asked in this run"], &["-p", "/later check the flaky test"], None);
+    assert_eq!(queued.status, 0, "{}", queued.stderr);
+    assert!(queued.stdout.contains("Queued to run when this session is quiet: \"check the flaky test\""), "{}", queued.stdout);
+    let sessions = sandbox.sessions();
+    assert_eq!(sessions.len(), 1, "the command left a session behind: {sessions:?}");
+    let id = sessions[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(sessions[0]["messageCount"].as_u64().unwrap_or(99), 0, "handing a prompt in asks nothing of the model");
+
+    // A second process, opening the same file: the queue came with it, and nothing has run.
+    let listed = sandbox.tau(&["nobody asked"], &["-r", &id, "-p", "/later"], None);
+    assert_eq!(listed.status, 0, "{}", listed.stderr);
+    assert!(listed.stdout.contains("Waiting to run when this session is quiet (1)"), "{}", listed.stdout);
+    assert!(listed.stdout.contains("check the flaky test"), "{}", listed.stdout);
+
+    // `/later run` is the person saying now.
+    let started = sandbox.tau(&["the queued answer"], &["-r", &id, "-p", "/later run"], None);
+    assert_eq!(started.status, 0, "{}", started.stderr);
+    assert!(started.stdout.contains("Starting what you queued"), "{}", started.stdout);
+    let emptied = sandbox.tau(&["nobody asked"], &["-r", &id, "-p", "/later"], None);
+    assert!(emptied.stdout.contains("Nothing is queued to run later"), "{}", emptied.stdout);
+
+    // And `/session` says what is owed, so the count is visible without asking for it.
+    let with_two = sandbox.tau(&["nobody asked"], &["-r", &id, "-p", "/later sweep the tests"], None);
+    assert_eq!(with_two.status, 0, "{}", with_two.stderr);
+    let status = sandbox.tau(&["nobody asked"], &["-r", &id, "-p", "/session"], None);
+    assert!(status.stdout.contains("Queued to run when this session is quiet: 1 prompt"), "{}", status.stdout);
+}
+
 /// A run that outlives `--timeout` stops the way a stopped run stops, and says it was the clock.
 #[test]
 fn a_run_that_outlives_its_timeout_ends_at_124_with_its_work_saved() {
