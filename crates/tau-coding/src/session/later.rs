@@ -74,11 +74,64 @@ pub(crate) struct LaterPrompt {
     pub text: String,
 }
 
-/// What one `later` entry holds: the whole queue as it stood when it was written.
+/// What one `later` entry holds: the whole queue as it stood when it was written, and which
+/// session wrote it.
+///
+/// The origin is there because `/fork` copies entries verbatim, queue included. Without it a fork
+/// inherits a prompt its parent asked for, runs it, and the parent runs the same one when it is next
+/// resumed - two answers, two bills, and nothing said either time. The session that asked is the one
+/// that owes the answer; a copy is a copy.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LaterQueue {
     items: Vec<LaterPrompt>,
+    /// Empty for a queue written before this existed, which is read as belonging to the file it is
+    /// in: those prompts were never copied anywhere, because nothing copied them.
+    #[serde(default)]
+    origin: String,
+}
+
+/// What a session says when it opens with prompts waiting: said rather than run, because opening a
+/// session to look at something else must not start a run nobody asked for.
+pub(crate) fn waiting_note(count: usize) -> String {
+    format!(
+        "{count} prompt{} queued with /later {} still waiting to run when this session is quiet. /later lists {}; `/later run` starts {} now.",
+        if count == 1 { "" } else { "s" },
+        if count == 1 { "is" } else { "are" },
+        if count == 1 { "it" } else { "them" },
+        if count == 1 { "it" } else { "one" }
+    )
+}
+
+/// What a session says when its file holds a queue written by the session it was copied from. Both
+/// halves matter and they are opposite: the prompts are not gone, and they are not this session's to
+/// run. Silent on either one, and the person finds out by watching which session answers.
+pub(crate) fn forked_queue_note(count: usize) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!(
+        "{count} queued prompt{plural} {} in the session this one was forked from, and will not run here. Resume that session and /later lists {}.",
+        if count == 1 { "stays" } else { "stay" },
+        if count == 1 { "it" } else { "them" }
+    )
+}
+
+/// How many prompts a session's entries still hold queued, read without opening the session.
+///
+/// `tau delete` is the place this matters: the file goes and the queue goes with it. The newest
+/// `later` entry is the queue, and a queue written by a *different* session - which is what a fork's
+/// file holds - is not this one's to lose.
+pub fn pending_prompts(entries: &[tau_agent::session::SessionEntry], session_id: &str) -> usize {
+    entries
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.kind {
+            tau_agent::session::EntryKind::Custom { custom_type, data } if custom_type == LATER_ENTRY => {
+                serde_json::from_value::<LaterQueue>(data.clone()).ok()
+            }
+            _ => None,
+        })
+        .filter(|queue| queue.origin.is_empty() || queue.origin == session_id)
+        .map_or(0, |queue| queue.items.len())
 }
 
 impl CodingSession {
@@ -221,18 +274,24 @@ impl CodingSession {
     }
 
     /// The queue to carry over from a session file: the last `later` entry on the line the session
-    /// is on.
-    pub(crate) fn load_later(&self) -> VecDeque<LaterPrompt> {
-        self.custom_data(LATER_ENTRY)
-            .last()
-            .and_then(|value| serde_json::from_value::<LaterQueue>(value.clone()).ok())
-            .map(|queue| queue.items)
-            .unwrap_or_default()
-            .into()
+    /// is on, and how many prompts in there belong to a session this one was copied from.
+    ///
+    /// The second number is what a fork has waiting in its file but does not owe, so the person can
+    /// be told where those prompts will run rather than finding out when they do not.
+    pub(crate) fn load_later(&self) -> (VecDeque<LaterPrompt>, usize) {
+        let here = self.session_id();
+        let queues = self.custom_data(LATER_ENTRY).iter().filter_map(|value| serde_json::from_value::<LaterQueue>(value.clone()).ok()).collect::<Vec<_>>();
+        // Prompts copied in from another session: written down in this file, owed somewhere else.
+        let left_behind = queues.iter().filter(|queue| !queue.origin.is_empty() && queue.origin != here).map(|queue| queue.items.len()).sum();
+        // The newest entry decides what is waiting here, as it always did - and if that one belongs
+        // to a session this is a copy of, nothing is.
+        let mine = queues.last().filter(|queue| queue.origin.is_empty() || queue.origin == here).map(|queue| queue.items.clone()).unwrap_or_default();
+        (mine.into(), left_behind)
     }
 
     async fn write_later(&self, queue: &[LaterPrompt]) -> Result<(), SessionError> {
-        let data = serde_json::to_value(LaterQueue { items: queue.to_vec() }).map_err(|error| SessionError::Setup(error.to_string()))?;
+        let data =
+            serde_json::to_value(LaterQueue { items: queue.to_vec(), origin: self.session_id() }).map_err(|error| SessionError::Setup(error.to_string()))?;
         self.append_custom_entry(LATER_ENTRY, data).await?;
         Ok(())
     }

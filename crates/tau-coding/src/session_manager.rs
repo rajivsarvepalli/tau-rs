@@ -117,6 +117,21 @@ impl SessionHealth {
 
 /// Read these files and say what they turned out to hold.
 ///
+/// The prompts a session still has queued with `/later`, read from its file.
+///
+/// `tau delete` discards them with everything else, and "is this old session worth keeping?" is a
+/// different question once you know a prompt is still waiting inside it. The figure is what *this*
+/// session owes: a queue copied in from the session a fork was made from belongs over there, and is
+/// not counted twice.
+pub fn queued_prompts(path: &Path, session_id: &str) -> usize {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        // A file that cannot be read is not a file with prompts in it. The delete reports what it
+        // can; this line is about not losing something silently, and nothing is claimed here.
+        return 0;
+    };
+    crate::pending_prompts(&tau_agent::session::parse_session(&text).entries, session_id)
+}
+
 /// This costs a read of every file, which is what `tau sessions --query` already pays and `tau
 /// doctor` can too: the alternative is a check that reports the folder is fine because it never
 /// looked inside anything.

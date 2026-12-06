@@ -101,7 +101,12 @@ async fn remove_older_than(manager: &SessionManager, cwd: &Path, days: i64, yes:
             vec![
                 session.id.clone(),
                 format_time(session.updated_at),
-                format!("{} msgs", session.message_count),
+                match tau_coding::session_manager::queued_prompts(&session.path, &session.id) {
+                    0 => format!("{} msgs", session.message_count),
+                    // The column a person reads before adding `--yes`, which is the moment the
+                    // question "is anything still waiting in there?" is worth answering.
+                    waiting => format!("{} msgs · {} queued", session.message_count, waiting),
+                },
                 if session.archived { "archived".to_owned() } else { String::new() },
                 session.title().to_owned(),
             ]
@@ -117,6 +122,7 @@ async fn remove_older_than(manager: &SessionManager, cwd: &Path, days: i64, yes:
     // retention rule that stopped at the first oddity would quietly never finish.
     let (mut deleted, mut freed) = (0usize, 0u64);
     let (mut refused, mut left_alone) = (Vec::new(), Vec::new());
+    let (mut dropped, mut dropped_sessions) = (0usize, 0usize);
     for session in &old {
         // A session the Python version wrote is not this program's to remove -- that version keeps
         // its own index of the folder and would go on listing a file that is not there. It is not a
@@ -127,15 +133,27 @@ async fn remove_older_than(manager: &SessionManager, cwd: &Path, days: i64, yes:
             left_alone.push(session.id.clone());
             continue;
         }
+        // Read the queue before the file is gone: afterwards there is nothing left to ask, and a
+        // count taken from a deleted file is a silent zero.
+        let waiting = tau_coding::session_manager::queued_prompts(&session.path, &session.id);
         match manager.delete(session) {
             Ok(bytes) => {
                 deleted += 1;
                 freed += bytes;
+                dropped += waiting;
+                dropped_sessions += usize::from(waiting > 0);
             }
             Err(error) => refused.push(error),
         }
     }
     say!("Deleted {deleted} session(s) of {} last changed {} and freed {}.", scope(false, also_archived), when, format_size(freed));
+    if dropped > 0 {
+        say!(
+            "{dropped} prompt{} queued with /later {} never run, in {dropped_sessions} of those session(s), and went with the files.",
+            if dropped == 1 { "" } else { "s" },
+            if dropped == 1 { "was" } else { "were" }
+        );
+    }
     for id in left_alone {
         say!("Left alone: {id} was written by the Python version of Tau, which keeps its own index of this folder. Remove it with that version.");
     }
@@ -218,8 +236,32 @@ async fn remove_named(manager: &SessionManager, cwd: &Path, wanted: &str, yes: b
     ))
 }
 
+/// What a session still has queued with `/later`, in the words a delete says it in.
+///
+/// A queued prompt is the one thing in a session file that was never asked, so a delete that counts
+/// only bytes is a delete that throws away a question. Said before the asking, because a person
+/// deciding whether an old session is worth keeping asks a different question once they know one is
+/// waiting inside it; and said again after, because `--yes` never asked.
+fn queued_prompts_note(count: usize, deleted: bool) -> Option<String> {
+    if count == 0 {
+        return None;
+    }
+    let plural = if count == 1 { "" } else { "s" };
+    Some(match deleted {
+        true => format!("{count} prompt{plural} queued with /later {} never run, and went with the file.", if count == 1 { "was" } else { "were" }),
+        false => format!(
+            "Also in there: {count} prompt{plural} queued with /later {} never run. {} go with the file.",
+            if count == 1 { "has" } else { "have" },
+            if count == 1 { "It" } else { "They" }
+        ),
+    })
+}
+
 /// The shown line, the asking, and the removal of one resolved session.
 async fn remove_one(manager: &SessionManager, session: &SessionInfo, yes: bool) -> Result<ExitCode, String> {
+    // Read it once, before anything is removed: the file will not be there to ask afterwards, and a
+    // count taken from a deleted session is a silent zero.
+    let queued = tau_coding::session_manager::queued_prompts(&session.path, &session.id);
     let what = format!(
         "{} ({}) — {}, {} {} messages, {}",
         session.id,
@@ -235,6 +277,9 @@ async fn remove_one(manager: &SessionManager, session: &SessionInfo, yes: bool) 
         }
         say!("About to delete: {what}");
         say!("Its file: {}", session.path.display());
+        if let Some(note) = queued_prompts_note(queued, false) {
+            say!("{note}");
+        }
         let answer = login::read_line("Type yes to delete it: ".to_owned()).await?;
         if !matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y") {
             say!("Nothing was deleted.");
@@ -243,6 +288,11 @@ async fn remove_one(manager: &SessionManager, session: &SessionInfo, yes: bool) 
     }
     let bytes = manager.delete(session)?;
     say!("Deleted {what}.");
+    // The asking was the chance to change your mind; past that, the least the command can do is say
+    // what left with the file. A `--yes` run gets this line and no other.
+    if let Some(note) = queued_prompts_note(queued, true) {
+        say!("{note}");
+    }
     say!("Freed {} and {} of data.", session.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), format_size(bytes));
     Ok(ExitCode::SUCCESS)
 }
