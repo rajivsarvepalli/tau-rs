@@ -3446,3 +3446,40 @@ still passes untouched, which is the check that the two additions agree where th
 
 Try it: ask a subagent something, then `tau usage` — the note about answers with no session file is
 the new line.
+
+### 88. A command that takes nothing says so
+
+`/new take me back to the tests` started a new session. The rest of the sentence was dropped, and
+nothing said it had been. `/quit now please` quit, `/session in detail` printed the ordinary totals,
+`/hotkeys please` opened the keys. The rule these three shared was the one nobody wrote down: a
+command that does not read its arguments throws them away and carries on.
+
+The alternative to dropping them is not `NotACommand` either — that hands the line to the model as a
+prompt beginning with a slash, which is a different wrong answer. So the command answers, in the
+place the person typed it:
+
+```text
+> /new take me back to the tests
+/new takes nothing after it, so "take me back to the tests" was not used.
+`/help` lists the commands and what each takes.
+```
+
+**The rule lives in the usage string, not in a list.** `CommandSpec::takes_arguments` is `usage`
+containing a `[` or a `<`, and every command that reads `args` already advertises a placeholder —
+`/copy [n]`, `/context [browse]`, `/label [text]`, fifteen of them. That makes `/help` the place the
+contract is written rather than a comment somewhere, and one of the tests enforces it both ways: it
+walks `BUILTIN_COMMANDS`, and *any* command whose usage advertises nothing must refuse
+`/<name> a word`. A command added next week that reads its arguments without saying so in its usage
+fails that test, which is the point of writing it that way round.
+
+Echoing what was not used is deliberate. The question a person has when a command refuses is "did it
+eat my text?", and a refusal that quotes the text answers it without making them scroll back. An
+alias is answered under the name that was typed (`/exit takes nothing after it`), because that is the
+word in their prompt, and the command it belongs to is the one they can look up.
+
+Three tests: the refusals and the untouched forms at the session, the whole-list check described
+above, and one at the terminal that the line is *shown* rather than swallowed — `is_answered_on_screen`
+is its own name because a note that reaches the session and not the person is the same bug wearing a
+different hat.
+
+Try it: `/new with a reason`, then `/new`.

@@ -95,6 +95,16 @@ fn normalize_name(name: &str) -> String {
     name.trim().trim_start_matches('/').to_lowercase()
 }
 
+impl CommandSpec {
+    /// Whether `/help` advertises anything to put after this command — a `[placeholder]` or a
+    /// `<required>` word. Every command that reads its arguments says so in its usage, which is what
+    /// lets the session refuse a word a command has no way to use (see
+    /// [`CodingSession::run_command`](crate::CodingSession::run_command)) rather than drop it.
+    pub fn takes_arguments(&self) -> bool {
+        self.usage.contains(['[', '<'])
+    }
+}
+
 /// The built-in command with this name or alias.
 pub fn find_builtin(name: &str) -> Option<&'static CommandSpec> {
     let name = normalize_name(name);
