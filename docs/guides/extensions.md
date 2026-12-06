@@ -61,7 +61,7 @@ holds back shell commands that are hard to undo. The rest are named for what the
   limit and a time limit that are reported when hit rather than hidden. Each run is written into the
   session that asked for it — the question, the outcome, the tokens and the cost — because the child
   is not saved anywhere and Tau's own totals read the files on disk; `/subagents` reads those records
-  back and adds them up, saying plainly that `/session` and `tau usage` do not include them.
+  back and adds them up, saying plainly that `/session` does not include them and `tau usage` does.
 - [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
   can see, and reads it back from the conversation so a resume does not lose it.
 - [changes](../../extensions/changes/src/lib.rs) answers "which files did we touch" from the

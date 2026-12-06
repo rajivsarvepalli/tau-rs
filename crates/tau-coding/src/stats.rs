@@ -1,8 +1,9 @@
 //! Activity and usage totals for a conversation.
 
+use serde_json::Value;
 use tau_agent::AgentMessage;
 use tau_agent::session::{EntryKind, SessionEntry};
-use tau_ai::Usage;
+use tau_ai::{Usage, UsageCost};
 
 use crate::catalog::Cost;
 
@@ -165,6 +166,13 @@ pub struct UsageRecord {
     pub provider: String,
     pub model: String,
     pub usage: Usage,
+    /// How many responses this record stands for: one for a message, and however many for a record
+    /// of work that happened in another session — see [`recorded_spend`].
+    pub responses: u64,
+    /// Whether the work was done somewhere else and is only *vouched for* here. `tau usage` adds
+    /// these to its totals and says how much of a total came from them; a conversation's own
+    /// [`calculate_session_stats`] does not, because the answers are not part of it.
+    pub recorded_elsewhere: bool,
 }
 
 /// Every response a branch paid for, in the order its file recorded them.
@@ -195,9 +203,86 @@ pub fn usage_records(path: &[SessionEntry]) -> Vec<UsageRecord> {
             }
             _ => continue,
         };
-        records.push(UsageRecord { entry_id: entry.id.clone(), timestamp: entry.timestamp, provider: used_provider, model: used_model, usage });
+        records.push(UsageRecord {
+            entry_id: entry.id.clone(),
+            timestamp: entry.timestamp,
+            provider: used_provider,
+            model: used_model,
+            usage,
+            responses: 1,
+            recorded_elsewhere: false,
+        });
     }
     records
+}
+
+/// The custom field names that mean "this entry vouches for a model's answers somewhere else".
+const SPEND_INPUT: &str = "inputTokens";
+const SPEND_OUTPUT: &str = "outputTokens";
+const SPEND_RESPONSES: &str = "responses";
+const SPEND_COST: &str = "estimatedCost";
+const SPEND_MODEL: &str = "model";
+
+/// The work another session did, as recorded by the entries that speak for it.
+///
+/// A subagent answering one question in a context of its own is never saved: its own session file
+/// does not exist, and the figures live in the parent's file as a custom entry. So a total that
+/// reads the files on disk and looks only at messages is missing whatever the children spent — a
+/// cost the person paid with no record anywhere. This is the reading that closes that hole.
+///
+/// **The shape is the convention, not the type name.** `tau-coding` does not know which extensions
+/// a build has, and an extension that writes down what a model answered should not have to register
+/// with the usage report to be counted in it. What it has to write is `inputTokens` and
+/// `outputTokens` as numbers; it may also write `responses` (defaulting to one), `estimatedCost` as
+/// US dollars or null, and `model` as `provider/model`.
+pub fn recorded_spend(path: &[SessionEntry]) -> Vec<UsageRecord> {
+    let mut records = Vec::new();
+    for entry in path {
+        let EntryKind::Custom { data, .. } = &entry.kind else { continue };
+        let (Some(input), Some(output)) = (number(data, SPEND_INPUT), number(data, SPEND_OUTPUT)) else { continue };
+        if input == 0 && output == 0 {
+            // Nothing to bill and nothing to show: the same rule the response walk uses.
+            continue;
+        }
+        let usage = Usage {
+            input,
+            output,
+            total_tokens: input + output,
+            cost: UsageCost { total: amount(data, SPEND_COST).unwrap_or(0.0), ..UsageCost::default() },
+            ..Usage::default()
+        };
+        let (provider, model) = match data.get(SPEND_MODEL).and_then(Value::as_str).map(str::to_owned) {
+            // A gateway's model names hold slashes of their own, so the provider is what comes
+            // before the first one and the model all the rest.
+            Some(key) => match key.split_once('/') {
+                Some((provider, model)) => (provider.to_owned(), model.to_owned()),
+                None => ("unknown".to_owned(), key),
+            },
+            None => ("unknown".to_owned(), "unknown".to_owned()),
+        };
+        records.push(UsageRecord {
+            entry_id: entry.id.clone(),
+            timestamp: entry.timestamp,
+            provider,
+            model,
+            usage,
+            responses: number(data, SPEND_RESPONSES).unwrap_or(1),
+            recorded_elsewhere: true,
+        });
+    }
+    records
+}
+
+/// A field read as a count. A record that spells its figures as text is not a spend record, and
+/// guessing from `"1234"` would put a number in a total that nobody reported.
+fn number(data: &Value, field: &str) -> Option<u64> {
+    data.get(field).and_then(|value| value.as_u64().or_else(|| value.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as u64)))
+}
+
+/// A field read as an amount of money, which unlike a count is not a whole number. A cost reported
+/// as `null` — the way an unpriced answer is written down — reads as `None`, not as zero.
+fn amount(data: &Value, field: &str) -> Option<f64> {
+    data.get(field).and_then(|value| value.as_f64()).filter(|value| *value >= 0.0)
 }
 
 /// `1234567` as `1.2M`, `45300` as `45.3k`.
