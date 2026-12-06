@@ -22,7 +22,7 @@ use tau_ai::providers::fake::{FakeProvider, FakeTurn};
 use tau_ai::{BoxFuture, Message, StopReason, ToolCall};
 
 use super::*;
-use crate::commands::{CommandOutcome, FrontendAction};
+use crate::commands::{BUILTIN_COMMANDS, CommandOutcome, FrontendAction};
 use crate::compaction::{CompactionReason, SUMMARIZATION_SYSTEM_PROMPT};
 use crate::extensions::{ExtensionApi, InputAction, InputEvent};
 use crate::trust::{TrustDecision, TrustPrompt, TrustStore};
@@ -386,6 +386,65 @@ async fn commands_run_in_the_session_or_ask_the_frontend() {
     assert_ne!(next.session_id(), session.session_id());
     assert_eq!(next.model().key(), "fake/fake-model");
     assert!(next.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_command_that_takes_nothing_says_so_rather_than_dropping_the_rest() {
+    let fixture = fixture([FakeTurn::text("an answer")]);
+    let session = fixture.open().await;
+    let said = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Done(Some(text)) => text,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    // Each of these used to swallow whatever was typed after it and do its usual thing.
+    for (typed, name, echo) in [
+        ("/new take me back to the tests", "new", "take me back to the tests"),
+        ("/quit now please", "quit", "now please"),
+        ("/session in detail", "session", "in detail"),
+        ("/hotkeys please", "hotkeys", "please"),
+    ] {
+        let answer = said(session.run_command(typed).await.unwrap());
+        assert!(answer.starts_with(&format!("/{name} takes nothing after it")), "{typed}: {answer}");
+        assert!(answer.contains(&format!("{echo:?}")), "the words that went unused are named: {answer}");
+        assert!(answer.contains("lists the commands and what each takes"), "the refusal says where to look: {answer}");
+    }
+
+    // Nothing happened, which is the point: no session switched, no run started, nothing asked.
+    assert!(session.messages().is_empty());
+    assert!(!session.is_running());
+
+    // An alias is answered under the name that was typed, because that is the word in the prompt.
+    assert!(said(session.run_command("/exit now").await.unwrap()).starts_with("/exit takes nothing after it"));
+
+    // The commands that do take something are untouched, including a usage whose only argument is a
+    // fixed word, and the bare forms of the commands above.
+    assert!(matches!(session.run_command("/context browse").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Open(_))));
+    assert!(matches!(session.run_command("/label a point").await.unwrap(), CommandOutcome::Done(Some(_))));
+    assert!(matches!(session.run_command("/session").await.unwrap(), CommandOutcome::Done(Some(_))));
+    assert!(matches!(session.run_command("/quit").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Quit)));
+}
+
+#[tokio::test]
+async fn every_command_that_ignores_its_arguments_says_it_takes_none() {
+    let fixture = fixture([FakeTurn::text("an answer")]);
+    let session = fixture.open().await;
+    // The rule and the list are checked against each other rather than against a hand-written set:
+    // a command added later that reads its arguments without saying so in its usage is refused here,
+    // and that is the pressure that keeps `/help` telling the truth.
+    let mut checked = 0;
+    for command in BUILTIN_COMMANDS {
+        if command.takes_arguments() {
+            continue;
+        }
+        let outcome = session.run_command(&format!("/{} a word", command.name)).await.unwrap();
+        let CommandOutcome::Done(Some(text)) = outcome else {
+            panic!("/{} accepted an argument it does not advertise: {outcome:?}", command.name);
+        };
+        assert!(text.starts_with(&format!("/{} takes nothing after it", command.name)), "{text}");
+        checked += 1;
+    }
+    assert!(checked >= 10, "the check found only {checked} commands with no arguments, which is not plausible");
 }
 
 #[tokio::test]

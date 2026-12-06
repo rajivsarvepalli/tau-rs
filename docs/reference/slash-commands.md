@@ -4,6 +4,10 @@ A line that starts with `/` is a command. Commands work in the interface, in pri
 (`tau -p "/session"`) and over [RPC](rpc.md) (`run_command`). Commands that open a list to
 choose from need the interface.
 
+A command that takes nothing says so when it is handed something: `/new take me back to the tests`
+is refused, rather than starting a new session and dropping the rest of the sentence somewhere. Its
+usage in `/help` is the rule — a command that reads what you typed shows a placeholder after its name.
+
 `/help` prints this list.
 
 ## Sessions

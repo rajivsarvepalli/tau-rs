@@ -248,6 +248,20 @@ async fn commands_complete_as_they_are_typed_and_run_in_the_session() {
     ui.assert_shows("show or hide thinking");
 }
 
+/// The refusal is shown, not swallowed: a person who typed a sentence after a command has to be told
+/// the sentence was not used, in the same place they typed it.
+#[tokio::test]
+async fn a_word_after_a_command_that_takes_nothing_is_answered_on_screen() {
+    let mut ui = Harness::start(vec![FakeTurn::text("an answer")], |_, _| {}).await;
+    ui.enter("/new take me back to the tests").await;
+    ui.assert_shows("/new takes nothing after it");
+    ui.assert_shows("was not used");
+    assert!(ui.app.editor_text().is_empty(), "the line was taken, not left in the way");
+    // And no new session was started: what would have been a silent switch is a refusal instead.
+    ui.enter("/session").await;
+    ui.assert_shows("Model: fake/fake-model");
+}
+
 /// What the harness's own quiet depends on: a command that has been asked and not answered is not
 /// an idle interface. This is the invariant `settle` waits on, so it is checked rather than trusted
 /// — the race it replaces failed `"Session renamed: Parser work" is not on screen` twice on
