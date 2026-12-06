@@ -144,8 +144,8 @@ two problems, and the other two could not be shown from its code:
   pins in `.tau/pins` or with `/pin`. The Python version has no equivalent, and it is not on by
   default here either.
 
-- **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/edit`, `/retry`, `/context`, `/resources`, `/find`, `/help`
-  (also `/?`), and `/status` as another name for `/session`.
+- **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/edit`, `/retry`, `/context`, `/resources`, `/find`, `/later`
+  (also `/queue`), `/help` (also `/?`), and `/status` as another name for `/session`.
 - **Export to Markdown**, next to HTML and JSONL.
 - **RPC**: running any slash command (`run_command`), stopping a shell command
   (`abort_bash`, a name the Python version has and answers with "not supported"), images in

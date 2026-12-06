@@ -3243,3 +3243,53 @@ mechanism is understood and not merely slept on.
 
 Phase 41 is the same lesson from the other side — *the same millisecond is not an ordering* — and
 it applies to a filesystem listing exactly as it does to two tasks finishing at once.
+
+### 85. A prompt handed in now, run when the session is quiet
+
+Tau already queues a message sent while the agent works — *steering*, which the agent reads after
+its current step, and a *follow-up*, which it reads when it would otherwise stop. Both are in memory
+and both belong to the run that is going. Two things they cannot do: run something when there is no
+run, and outlive `tau` closing. `/later <prompt>` is the third queue — written to the session file,
+spent one prompt per settle oldest first, and on reopen it *says* what waits rather than starting a
+run nobody asked for.
+
+**The queue is one entry, rewritten.** A custom entry of type `later` holds the prompts still
+waiting; the last one on the current line is the queue. Reading it through `custom_data`, which walks
+the branch the person is actually on, means an abandoned branch takes its queue with it the way it
+takes its messages: a prompt handed in before `/tree` went back is not something the new branch owes
+an answer to.
+
+**The drain hangs off the settle, not off a clock.** `release_or_next` is where a run already decides
+whether a message is waiting; when nothing was and the session goes free, the next queued prompt is
+started the way any other prompt is — through `start_or_queue`, so it claims the session under the
+same lock and the driver that just ended ends as it always does. There is no scheduler, no idle
+timeout, nothing that wakes up to poll. A settle is a real event in this program, so it is the only
+trigger.
+
+**An interrupt spends nothing.** A cancelled run already releases the session without taking a
+message, and the drain asks the same signal: an interrupt is the person saying *stop*, and the
+in-memory queues hand their messages back to the prompt. The durable queue is not handed back — it
+is the person's own note, kept until a settle that was not forced. Checked by taking only that guard
+out: `an_interrupted_run_leaves_the_queue_alone` fails and the other six pass, which is the shape of
+disconnection test worth having. With the whole drain removed the settle tests do not fail, they
+*hang*: they are waiting for a run that will now never start. A test that hangs when the feature is
+taken away is a test that would have passed silently against nothing.
+
+**`run` and `clear` are only commands when they stand alone or carry a number**, because the
+commonest thing worth queueing is an instruction that starts with a verb: `/later run the tests
+before merging` hands in a prompt, it does not start the queue.
+
+**The prompt leaves the file only after its run has started**, so the failure mode of a crash in
+between is the same question asked twice — visible in the transcript as a message — rather than one
+that vanished in silence.
+
+**It is deliberately not in `QueueUpdate`.** The queue events a frontend draws are messages the
+person can take back with Up; this is not one of those, and folding it in would make the interrupt
+promise something it does not do. Where it shows instead: `/later`, a line in `/session`, and the
+notice a reopened session opens with.
+
+Eight tests — seven in `session/tests/later.rs` over the real run machinery, and one through the
+binary, which queues in one process and finds the prompt in the next (`a_prompt_handed_in_with_later_waits_in_the_session_file`).
+
+Try it: `/later check the flaky test`, then ask something else; it runs when that settles. `/later`
+lists what waits, `/later run` starts one now, `/later clear` drops them.
