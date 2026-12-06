@@ -3372,3 +3372,37 @@ binary, which queues in one process and finds the prompt in the next (`a_prompt_
 
 Try it: `/later check the flaky test`, then ask something else; it runs when that settles. `/later`
 lists what waits, `/later run` starts one now, `/later clear` drops them.
+
+### 86. `/copy` says which answer it took
+
+`/copy` read the last assistant message and ignored its arguments. `/copy 3` copied the last answer,
+and nothing said so. That is the shape of bug that is not found where it is made: the clipboard *is*
+the interface, and what is on it is discovered later, in another program, by someone else.
+
+Two changes, one of them structural:
+
+**The line about what happened travels with the text.** `FrontendAction::Copy(String)` became
+`Copy { text, said }`, because the note was written in the terminal frontend — *"Copied the last
+answer to the clipboard."* — and once the command can take a number, that sentence is the frontend
+guessing about the session. It is the same reason `/export` hands back the path instead of letting a
+frontend invent a sentence about where the file went. Print mode says the line on standard error:
+standard output is the answer itself, and a script piping it somewhere must not have a note stuck to
+the front of it.
+
+**Refuse rather than do something slightly different.** A number nobody has is answered with how many
+answers there are and how the counting works; a word where a number goes is quoted back. `/copy` alone
+still behaves exactly as it did, including the old "There is no answer to copy yet".
+
+Counting is from the back — `/copy 1` is what `/copy` takes, and `/copy 3` of three is the first thing
+the session ever said — because "the last one" is what people reach for, and a number should mean
+*how far back* rather than an index into a list nobody has counted. It reads the active branch, so
+after `/tree` went back you copy what this branch answers: the same rule `/retry` and the context
+figures already follow.
+
+Three tests. The session one covers the numbering, both refusals, and that `/copy 1` and `/copy` take
+the same answer. The terminal one (`copying_an_earlier_answer_says_which_one_it_took`) is the reason
+for the struct change: it asserts the note on the screen is the note the command sent, which the
+frontend used to write for itself. The copy assertions in the older command test now pin the sentence
+as well as the text.
+
+Try it: ask two questions, then `/copy 2` — and then `/copy 7`.

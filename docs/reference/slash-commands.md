@@ -68,7 +68,7 @@ about a file, and goes to the model as it always has.
 | `/hotkeys` | Show the keys. |
 | `/theme [name]` | Switch theme, directly or from a list. |
 | `/sidebar` | Show or hide the sidebar. |
-| `/copy` | Copy the last answer to the clipboard, in terminals that let programs set it. |
+| `/copy [n]` | Copy an answer to the clipboard, in terminals that let programs set it. Without a number the last answer; `/copy 2` the one before it, counting back through this conversation. The note that comes back says which one went, because the clipboard cannot show it. A number nobody has — or anything that is not a number — is refused: the wrong text on a clipboard is found out later, somewhere else. |
 | `/edit <template> [arguments]` | Expand a [prompt template](../guides/skills-and-prompts.md) and put it in the input to change before you send it. Print mode prints it instead. |
 
 ## Shell commands

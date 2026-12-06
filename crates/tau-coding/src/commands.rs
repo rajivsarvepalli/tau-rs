@@ -77,7 +77,7 @@ pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("sidebar", "/sidebar", "Show or hide the sidebar.", &[], &["toggle", "panel"]),
     spec_with("hotkeys", "/hotkeys", "Show keyboard shortcuts.", &[], &["keys", "shortcuts", "bindings"]),
     spec_with("find", "/find <words>", "Search this conversation, and go to the thing that said it.", &[], &["search", "transcript", "jump", "scroll back"]),
-    spec("copy", "/copy", "Copy the last answer to the clipboard."),
+    spec("copy", "/copy [n]", "Copy an answer to the clipboard: the last one, or the nth counting back."),
     spec_with(
         "edit",
         "/edit <template> [arguments]",
@@ -258,8 +258,12 @@ pub enum FrontendAction {
     SetTheme(String),
     ToggleSidebar,
     ShowHotkeys,
-    /// Put this text on the clipboard.
-    Copy(String),
+    /// Put this text on the clipboard. `said` travels with it because only the command knows which
+    /// answer this is: a frontend that guessed would say "the last answer" over one from three back.
+    Copy {
+        text: String,
+        said: String,
+    },
     /// Search what this frontend has already drawn, and go to the thing that said it. The words are
     /// handed over rather than a list of matches, because only the frontend has the transcript: the
     /// session knows the messages, and the interface knows the lines they were drawn into.
