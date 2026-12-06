@@ -32,6 +32,10 @@
 //!   show — a file it could not read this time — keeps its folder, and with the sessions tree
 //!   unreadable nothing is pruned at all. Deleting copies because a directory could not be opened
 //!   is the same mistake the index makes one level up, and bigger.
+//! - **A number that cannot be read stops the command.** `--older-than 7x` used to prune at the
+//!   thirty-day default, `--older-than -1` put the cutoff in the future — every copy there is — and
+//!   `/undo l2` undid one change when twelve were asked for. Each now names the word it could not
+//!   read and leaves the files alone. A command that deletes files does not guess.
 //! - **`bash` is not checkpointed.** A command can change anything, and there is no promise to
 //!   keep. `/undo` is a command rather than a tool because it is the person's safety valve: a
 //!   model that made a bad change should say so and fix it on the record, not take it back
@@ -516,6 +520,76 @@ fn listing(store: &Store) -> String {
 /// can belong to a session that is still being opened.
 const DEFAULT_PRUNE_DAYS: i64 = 30;
 
+/// The most grace a prune can be asked for. Past ten years the number is a slip of the hand rather
+/// than a period anyone means, and a prune that believes it keeps every copy forever — which looks
+/// exactly like working.
+const MAX_PRUNE_DAYS: i64 = 3_650;
+
+/// The grace period `/checkpoints prune` was asked for, or why it cannot say.
+///
+/// The days used to be read `...parse::<i64>().ok().unwrap_or(DEFAULT_PRUNE_DAYS)`, so
+/// `--older-than 7x` — a hand that slipped on the number row — pruned at *thirty* days, and a
+/// negative number put the cutoff in the future, which is every copy the extension has ever kept.
+/// A command that deletes files does not guess at a number it was handed. The default survives only
+/// where it was always honest: nothing asked for a grace period.
+fn prune_days(words: &[&str]) -> Result<i64, String> {
+    if words.is_empty() {
+        return Ok(DEFAULT_PRUNE_DAYS);
+    }
+    if !matches!(words[0], "--older-than" | "-o") {
+        return Err(format!("`prune` takes `--older-than DAYS` and nothing else; {:?} is not a flag it has. Nothing was pruned.", words[0]));
+    }
+    if words.len() > 2 {
+        return Err(format!("`{}` takes one number of days after it, not {} words. Nothing was pruned.", words[0], words.len() - 1));
+    }
+    let Some(value) = words.get(1) else {
+        return Err(format!("`{}` needs a number of days after it. Nothing was pruned.", words[0]));
+    };
+    let Ok(days) = value.parse::<i64>() else {
+        return Err(format!("`--older-than` takes a whole number of days, not {value:?}. Nothing was pruned."));
+    };
+    if days < 0 {
+        return Err(format!(
+            "`--older-than {days}` is a grace period that ends before today, so the cutoff falls in              the future: every copy this extension keeps is older than it. Nothing was pruned."
+        ));
+    }
+    if days > MAX_PRUNE_DAYS {
+        return Err(format!(
+            "`--older-than {days}` is a grace of about {} years, which is a number typed by mistake              rather than meant. Nothing was pruned.",
+            days / 365
+        ));
+    }
+    Ok(days)
+}
+
+/// What `/undo` was asked to put back, or why it cannot say. A count that did not parse used to mean
+/// one, so `/undo l2` — a hand on the letter row — undid a *different* change than the one asked
+/// for, and the files only said so afterwards.
+fn undo_request(words: &[&str]) -> Result<(usize, bool), String> {
+    let mut count: Option<usize> = None;
+    let mut force = false;
+    for word in words {
+        if *word == "--force" || *word == "-f" {
+            if force {
+                return Err("`--force` was given twice, which is one force too many. Nothing was put back.".to_owned());
+            }
+            force = true;
+            continue;
+        }
+        match word.parse::<usize>() {
+            Ok(value) if count.is_none() => count = Some(value),
+            Ok(value) => return Err(format!("/undo takes one number of changes to put back, not {value} as well as the other. Nothing was put back.")),
+            Err(_) => return Err(format!("`/undo` takes how many changes to put back as a number, or `--force`; {word:?} is neither. Nothing was put back.")),
+        }
+    }
+    match count {
+        // Not "the last change", which is what a 0 used to fall through to by way of `unwrap_or(1)`.
+        Some(0) => Err("A count of 0 puts nothing back. `/undo` undoes the last change; `/undo 2` the last two.".to_owned()),
+        Some(value) => Ok((value, force)),
+        None => Ok((1, force)),
+    }
+}
+
 /// Remove the checkpoint folders of sessions that no longer exist.
 ///
 /// Every session this installation knows about -- of any project, archived included -- is a reason
@@ -701,16 +775,19 @@ impl Extension for CheckpointsExtension {
             &[],
             |args: String, context: ExtensionContext| async move {
                 let words: Vec<&str> = args.split_whitespace().collect();
-                if !words.first().is_some_and(|word| *word == "prune") {
+                let Some(first) = words.first() else {
                     let store = store_of(&context)?;
                     return Ok(Some(listing(&store)));
+                };
+                // A word that is not `prune` is refused rather than read as "just list them": the
+                // person asked for something, and the listing they get in answer says nothing about
+                // the thing they meant.
+                if *first != "prune" {
+                    return Err(format!(
+                        "/checkpoints lists your checkpoints, or clears copies of sessions that are                          gone with `prune`. {first:?} is neither, and nothing was done."
+                    ));
                 }
-                let grace_days = words
-                    .iter()
-                    .position(|word| *word == "--older-than" || *word == "-o")
-                    .and_then(|at| words.get(at + 1))
-                    .and_then(|value| value.parse::<i64>().ok())
-                    .unwrap_or(DEFAULT_PRUNE_DAYS);
+                let grace_days = prune_days(&words[1..])?;
                 let paths = context.session.paths().clone();
                 let report =
                     tokio::task::spawn_blocking(move || prune(&paths, grace_days)).await.map_err(|error| format!("the prune did not finish: {error}"))??;
@@ -726,8 +803,7 @@ impl Extension for CheckpointsExtension {
             |args: String, context: ExtensionContext| async move {
                 let store = store_of(&context)?;
                 let words: Vec<&str> = args.split_whitespace().collect();
-                let force = words.iter().any(|word| *word == "--force" || *word == "-f");
-                let count = words.iter().find_map(|word| word.parse::<usize>().ok()).unwrap_or(1);
+                let (count, force) = undo_request(&words)?;
                 let env = ToolEnv::new(context.session.cwd());
                 let restoration = tokio::task::spawn_blocking(move || restore(&store, &env, count, force)).await.map_err(|error| error.to_string())??;
                 // What was put back belongs in the conversation. The session says the model wrote
@@ -836,6 +912,73 @@ mod tests {
 
     fn read(path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+
+    #[tokio::test]
+    async fn a_grace_period_that_cannot_be_read_does_not_prune_anything() -> Result<(), Box<dyn std::error::Error>> {
+        // The proof is the folder that has to still be there. `--older-than -1` used to parse as -1,
+        // which puts the cutoff in the future, which is every copy the extension has kept;
+        // `--older-than 7x` used to fall through to the thirty-day default. Both were asked to delete
+        // files, and one of them was a slip of the hand on the number row.
+        let scripted = ScriptedSession::open(vec![FakeTurn::text("done")], vec![extension()]).await?;
+        // A session has to exist on disk for a prune to be allowed at all — the guard from journal 67
+        // refuses to delete copies when the sessions tree cannot be read, and a test that never
+        // prompted would be testing that guard rather than the grace period.
+        scripted.ask("a line").await?;
+        let paths = scripted.session.paths().clone();
+        let gone = old_folder(&paths, "deadc0de-0000-4000-8000-000000000000");
+
+        for line in [
+            "/checkpoints prune --older-than -1",
+            "/checkpoints prune --older-than 7x",
+            "/checkpoints prune --older-than",
+            "/checkpoints prune --older-than 40000",
+            "/checkpoints prune --olderthan 7",
+            "/checkpoints prune 30",
+        ] {
+            let answer = command(&scripted.session, line).await;
+            assert!(answer.contains("Nothing was pruned"), "{line}: {answer}");
+            assert!(gone.is_dir(), "{line} reached the files: {answer}");
+        }
+        // The word it could not read is named, so the person can see which of theirs it was.
+        assert!(command(&scripted.session, "/checkpoints prune --older-than 7x").await.contains("7x"));
+        // And what was asked for properly is done.
+        let report = command(&scripted.session, "/checkpoints prune --older-than 30").await;
+        assert!(!report.contains("Nothing was pruned"), "{report}");
+        assert!(!gone.is_dir(), "a prune that was asked for left the folder there: {report}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_undo_that_cannot_be_read_puts_nothing_back() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("write", json!({"path": "notes.md", "content": "second"})), FakeTurn::text("done")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        std::fs::write(scripted.cwd.join("notes.md"), "first")?;
+        scripted.ask("overwrite the note").await?;
+        assert_eq!(read(&scripted.cwd.join("notes.md")).as_deref(), Some("second"));
+
+        // `/undo l2` used to mean `/undo 1`: a different change than the one asked for, undone.
+        for line in ["/undo l2", "/undo --forcex", "/undo 2 3", "/undo 0", "/undo -1"] {
+            let answer = command(&scripted.session, line).await;
+            assert!(answer.contains("Nothing was put back") || answer.contains("puts nothing back"), "{line}: {answer}");
+            assert_eq!(read(&scripted.cwd.join("notes.md")).as_deref(), Some("second"), "{line} changed the file anyway");
+        }
+        assert!(command(&scripted.session, "/undo l2").await.contains("l2"));
+        assert!(command(&scripted.session, "/undo").await.contains("notes.md"));
+        assert_eq!(read(&scripted.cwd.join("notes.md")).as_deref(), Some("first"), "the form that parses still puts the change back");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_word_checkpoints_does_not_know_is_not_read_as_a_request_to_list() -> Result<(), Box<dyn std::error::Error>> {
+        let scripted = ScriptedSession::open(vec![FakeTurn::text("done")], vec![extension()]).await?;
+        let answer = command(&scripted.session, "/checkpoints everything").await;
+        assert!(answer.contains("\"everything\" is neither"), "{answer}");
+        assert!(answer.contains("nothing was done"), "{answer}");
+        assert!(command(&scripted.session, "/checkpoints prun").await.contains("\"prun\""), "a mistyped `prune` is not a listing either");
+        // The bare command keeps its meaning.
+        assert!(command(&scripted.session, "/checkpoints").await.contains("checkpoint"));
+        Ok(())
     }
 
     #[tokio::test]
