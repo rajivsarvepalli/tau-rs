@@ -169,6 +169,10 @@ tau delete --older-than 90          # list them and change nothing
 tau delete --older-than 90 --yes    # and then mean it
 ```
 
+Prompts queued with `/later` are counted and said: `queued` appears beside the message count in the
+dry run, and the report totals how many were never asked. A queued prompt is the one thing in a
+session file that was not answered, so it is not something to discard inside a sentence about bytes.
+
 Age is when a session's file last changed, not when the conversation started: a session opened once
 and left is what a retention rule is for, and one you worked in yesterday is not. A group is shown
 rather than asked about one at a time, because a prompt in front of forty files gets a yes that

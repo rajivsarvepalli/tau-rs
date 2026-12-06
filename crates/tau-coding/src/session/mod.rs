@@ -9,7 +9,7 @@
 
 mod commands;
 mod extension_session;
-mod later;
+pub(crate) mod later;
 mod lifecycle;
 mod local;
 mod model;
@@ -876,7 +876,7 @@ impl CodingSession {
         session.append(settings, false).await;
         session.discover_model_limits();
         // A prompt queued in an earlier life of this session still has its turn coming.
-        let waiting = session.load_later();
+        let (waiting, left_behind) = session.load_later();
         let count = waiting.len();
         *lock(&session.shared.later) = waiting;
         session.emit(SessionEvent::SessionStart { reason, session_id: Some(session.session_id()) }).await;
@@ -884,16 +884,13 @@ impl CodingSession {
         // look at something else must not start a run nobody asked for. The next settle takes it
         // from here, and `/later run` starts one for whoever would rather not wait.
         if count > 0 {
-            session.notice(
-                NoticeLevel::Info,
-                format!(
-                    "{count} prompt{} queued with /later {} still waiting to run when this session is quiet. /later lists {}; `/later run` starts {} now.",
-                    if count == 1 { "" } else { "s" },
-                    if count == 1 { "is" } else { "are" },
-                    if count == 1 { "it" } else { "them" },
-                    if count == 1 { "it" } else { "one" }
-                ),
-            );
+            session.notice(NoticeLevel::Info, later::waiting_note(count));
+        }
+        // A fork's file holds the queue of the session it was copied from. It runs none of it - the
+        // session that asked is the one that owes the answer - and saying so here is what keeps
+        // "my prompt vanished" from being the thing you learn next.
+        if left_behind > 0 {
+            session.notice(NoticeLevel::Info, later::forked_queue_note(left_behind));
         }
         Ok(session)
     }

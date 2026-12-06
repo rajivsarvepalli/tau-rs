@@ -54,4 +54,8 @@ pub mod usage;
 
 pub use events::SessionEvent;
 pub use extensions::{Extension, ExtensionApi, ExtensionContext};
+/// How many prompts a session's entries have queued with `/later` and not spent, for whoever is
+/// about to delete the file and take them with it. See [`session`](crate::session) for the queue
+/// itself, and [`session_manager::queued_prompts`] for reading it off disk.
+pub use session::later::pending_prompts;
 pub use session::{CodingSession, PromptOptions, PromptOutcome, SessionError, SessionOptions, SessionTarget};

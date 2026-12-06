@@ -652,6 +652,33 @@ fn backdate(path: &Path) {
     assert!(done.status.success(), "could not move {} into the past: {}", path.display(), String::from_utf8_lossy(&done.stderr));
 }
 
+/// A queued prompt is the one thing in a session file that was never asked. A delete that counts only
+/// bytes throws a question away without mentioning it, so both the group listing and the removal say
+/// how much was waiting.
+#[test]
+fn a_delete_names_the_prompts_still_queued_in_the_session_it_removes() {
+    let sandbox = Sandbox::new();
+    let made = sandbox.tau(&[], &["-p", "/later check the flaky test"], None);
+    assert_eq!(made.status, 0, "{}{} ", made.stdout, made.stderr);
+    let listed = sandbox.sessions();
+    assert_eq!(listed.len(), 1, "the queue is kept in the session file: {}", serde_json::to_string(&listed).unwrap());
+    let id = listed[0]["id"].as_str().unwrap().to_owned();
+    let path = PathBuf::from(listed[0]["path"].as_str().unwrap());
+
+    // The dry run of a group, which is the moment the question is worth asking.
+    backdate(&path);
+    let preview = sandbox.tau(&[], &["delete", "--older-than", "30"], None);
+    let shown = format!("{}{}", preview.stdout, preview.stderr);
+    assert!(preview.stdout.contains("queued") || preview.stderr.contains("queued"), "{shown}");
+
+    // And the delete after, because `--yes` never asked and there is no second chance.
+    let gone = sandbox.tau(&[], &["delete", "--yes", &id], None);
+    let said = format!("{}{}", gone.stdout, gone.stderr);
+    assert_eq!(gone.status, 0, "{said}");
+    assert!(said.contains("1 prompt queued with /later was never run, and went with the file."), "{said}");
+    assert!(!path.exists(), "the session is gone: {said}");
+}
+
 /// The whole point of the flag: the old ones are listed, and only go when `--yes` says so.
 #[test]
 fn an_old_group_of_sessions_is_listed_and_then_deleted() {

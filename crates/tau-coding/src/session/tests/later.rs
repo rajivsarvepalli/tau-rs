@@ -172,3 +172,52 @@ async fn the_queue_shows_in_session_and_help() {
     assert!(matches!(session.run_command("/later").await.unwrap(), CommandOutcome::Done(Some(_))));
     assert!(session.is_command("/later"));
 }
+
+#[tokio::test]
+async fn a_fork_leaves_the_queue_with_the_session_that_asked() {
+    let fixture = fixture([FakeTurn::text("the first answer"), FakeTurn::text("the fork's answer")]);
+    let session = fixture.open().await;
+    let parent = session.session_id();
+    let mut events = session.subscribe();
+    session.prompt("question one", PromptOptions::default()).await.unwrap();
+    events.until_settled().await;
+    session.run_command("/later check the flaky test").await.unwrap();
+    assert_eq!(session.later().len(), 1);
+
+    // `/fork` copies the entries, queue included - it is an entry like any other. What it must not
+    // copy is the obligation: the prompt was asked in one session, and running it in two would be
+    // two answers, two bills, and edits applied twice.
+    let forked = session.fork(None).await.unwrap();
+    assert_ne!(forked.session_id(), parent, "the fork is its own session");
+    assert!(forked.later().is_empty(), "and it owes nothing to this queue");
+    assert!(!forked.has_later());
+
+    // What the open path reads, and what it says with it. A notice published while a session is
+    // opening belongs to a bus nobody outside has subscribed to yet - `fork` hands back a session
+    // with its own - so the two halves are checked where they are decided: the count, and the words.
+    let (mine, left_behind) = forked.load_later();
+    assert!(mine.is_empty(), "the fork owes nothing to the queue in its own file");
+    assert_eq!(left_behind, 1, "and it knows one prompt is in there belonging to somewhere else");
+    let said = crate::session::later::forked_queue_note(left_behind);
+    assert!(said.contains("1 queued prompt stays in the session this one was forked from"), "{said}");
+    assert!(said.contains("will not run here"), "{said}");
+    assert!(!said.contains("  "), "the sentence has no hole in it: {said}");
+    assert_eq!(
+        crate::session::later::forked_queue_note(2),
+        crate::session::later::forked_queue_note(2).replace("2 queued prompt ", "2 queued prompts ").replace(" stays ", " stay "),
+        "two of them read as two"
+    );
+
+    // And the fork's runs ask only what was asked in the fork.
+    forked.prompt("continue over here", PromptOptions::default()).await.unwrap();
+    let mut forked_events = forked.subscribe();
+    forked_events.until_settled().await;
+    assert_eq!(asked(&forked), ["question one", "continue over here"], "the queued prompt did not run in the fork");
+
+    // The session that asked still owes it.
+    let mut options = fixture.options();
+    options.target = SessionTarget::Resume(parent);
+    let back = CodingSession::open(options).await.unwrap();
+    assert_eq!(back.later().iter().map(|prompt| prompt.text.as_str()).collect::<Vec<_>>(), ["check the flaky test"], "the queue stayed where it was left");
+    assert!(back.has_later(), "and it is still waiting to run there");
+}

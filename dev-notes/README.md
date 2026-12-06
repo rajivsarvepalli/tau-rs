@@ -3548,3 +3548,63 @@ Three things worth separating out:
 The same pattern can sit anywhere a message was wrapped this way, so the files the last seven PRs touched were searched for a literal with two spaces between words. Three hits, all here; the rest were test inputs that mean their double spaces (`/name  Parser   work` is checking the trimming).
 
 Try it: `/checkpoints prune --older-than -1`.
+
+### 91. A fork copies the conversation, not the obligation
+
+`/later` writes its queue into the session file, and `/fork` copies a session's entries into a new
+file. Those two facts were each fine on their own and monstrous together: the queue was among the
+copied entries, so a fork **ran the parent's prompts**, and the parent still had them, so resuming the
+parent ran them *again*. Two answers, two bills, and in a session whose prompts edit files, the edits
+applied twice. Three keystrokes from a clean session: `/later <prompt>`, `/fork`, and let it settle.
+
+Nothing was wrong with either feature. `/fork` copies entries because a fork that lost the
+conversation's shape would be a new session rather than a branch of one; `later` stores its queue as
+an entry because the whole point is that it survives Tau closing. The bug was that "is this entry part
+of the conversation?" and "does this session owe this prompt?" are different questions, and `/fork`
+answered the second one by accident.
+
+**The queue now says who asked for it.** `LaterQueue` carries the `origin` session id alongside the
+prompts, and a session loads a queue only when it wrote it. A fork's file still *contains* the parent's
+prompts — it is a copy, and rewriting the copy's contents to be empty would mean a `/tree` rewind
+inside the fork resurrecting them, which is the same trap through a side door. Instead the copied queue
+is simply not the fork's, and the fork says so on opening:
+
+```text
+1 queued prompt stays in the session this one was forked from, and will not run here.
+Resume that session and /later lists it.
+```
+
+Both halves are the point. Quietly dropping the queue would be a prompt vanishing, which is the failure
+`/later` exists to prevent; running it twice is worse. So the fork names what stayed behind, in the
+same channel a resumed session uses to say what is waiting.
+
+The origin is `#[serde(default)]`: a queue written before this has no origin and is read as belonging
+to the file it sits in, because nothing had copied it anywhere. A migration that turns existing work
+into a bug is not a migration.
+
+The same reading serves `tau delete`, which had the mirror version of the hole: it reported id, title,
+message count and freed bytes for a file that also held questions nobody had asked yet. Queued prompts
+are counted **before** the file is removed — after, there is nothing left to ask, and a count taken from
+a deleted session is a silent zero, which is how the first draft of this was wrong until the test
+pointed at it. The dry run of `--older-than` names them in the column a person reads before adding
+`--yes`, and both delete paths say it in the report:
+
+```text
+Deleted 0b6d… (3 days ago) — Payments retry, 14 messages, this directory.
+1 prompt queued with /later was never run, and went with the file.
+```
+
+One test could not be written where I first tried it: the notice is published while a session opens,
+and a subscription attached after `fork` returns is on a bus that missed it. So `waiting_note` and
+`forked_queue_note` are functions, and the test asserts what they say next to the counts the open path
+decides from. A behaviour that cannot be observed from where you are standing is usually a sign to move
+where you are standing, not to skip the check.
+
+Tests: the fork owes nothing and still holds the parent's queue (`a_fork_leaves_the_queue_with_the_
+session_that_asked`), verified by removing the origin rule — it fails with *and it owes nothing to this
+queue*; and the delete naming them (`a_delete_names_the_prompts_still_queued_in_the_session_it_removes`),
+verified by neutering the note, which fails on the report line. The eight `/later` session tests still
+pass unchanged, which is the check that pre-existing queues keep working.
+
+Try it: `/later anything`, `/fork`, then `tau delete --older-than 0` in a directory with an old session
+that has a prompt waiting.
