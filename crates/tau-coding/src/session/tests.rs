@@ -377,7 +377,10 @@ async fn commands_run_in_the_session_or_ask_the_frontend() {
     assert!(matches!(session.run_command("plain text").await.unwrap(), CommandOutcome::NotACommand));
 
     ask(&session, "question").await;
-    assert!(matches!(session.run_command("/copy").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Copy(text)) if text == "an answer"));
+    assert!(
+        matches!(session.run_command("/copy").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Copy { text, said }) if text == "an answer" && said.contains("last of 1 answers")),
+        "/copy takes the last answer and says which"
+    );
     let exported = done(session.run_command("/export --format md").await.unwrap());
     let path = exported.strip_prefix("Exported the session to ").unwrap();
     assert!(std::fs::read_to_string(path).unwrap().contains("## Tau\n\nan answer"));
@@ -386,6 +389,41 @@ async fn commands_run_in_the_session_or_ask_the_frontend() {
     assert_ne!(next.session_id(), session.session_id());
     assert_eq!(next.model().key(), "fake/fake-model");
     assert!(next.messages().is_empty());
+}
+
+#[tokio::test]
+async fn copy_names_which_answer_went_and_refuses_a_number_nobody_has() {
+    let fixture = fixture([FakeTurn::text("the first answer"), FakeTurn::text("the second answer"), FakeTurn::text("the third answer")]);
+    let session = fixture.open().await;
+    let copied = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Frontend(FrontendAction::Copy { text, said }) => (text, said),
+        CommandOutcome::Done(Some(text)) => panic!("refused rather than copied: {text}"),
+        other => panic!("expected a copy, got {other:?}"),
+    };
+    let refused = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Done(Some(text)) => text,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    // Nothing said yet, and the answer has always been the same.
+    assert!(refused(session.run_command("/copy").await.unwrap()).contains("no answer"));
+
+    ask(&session, "question one").await;
+    ask(&session, "question two").await;
+    ask(&session, "question three").await;
+
+    let (text, said) = copied(session.run_command("/copy").await.unwrap());
+    assert_eq!((text.as_str(), said.as_str()), ("the third answer", "Copied the last of 3 answers to the clipboard."));
+    // `/copy 1` is the answer `/copy` takes, and `/copy 3` is the first thing this session said.
+    assert_eq!(copied(session.run_command("/copy 1").await.unwrap()).0, "the third answer");
+    let (first, said) = copied(session.run_command("/copy 3").await.unwrap());
+    assert_eq!((first.as_str(), said.as_str()), ("the first answer", "Copied the answer 3 back of 3 to the clipboard."));
+
+    // A number nobody has, and a word where a number goes: refused, and the clipboard untouched.
+    let beyond = refused(session.run_command("/copy 4").await.unwrap());
+    assert!(beyond.contains("There are 3 answers in this conversation, so /copy 4 is none of them"), "{beyond}");
+    assert!(beyond.contains("`/copy 3` takes the first"), "the refusal says how the counting works: {beyond}");
+    assert!(refused(session.run_command("/copy please").await.unwrap()).contains("not \"please\""));
 }
 
 #[tokio::test]

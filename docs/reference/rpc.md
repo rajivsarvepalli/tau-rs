@@ -52,7 +52,7 @@ was trusted before or `--approve` is given: RPC mode does not ask.
 | `abort` | | Stops the run. It still ends with `agent_end` and `agent_settled`. |
 | `bash` | `command`; `excludeFromContext` | `command`, `output`, `exitCode`, `cancelled`, `addedToContext`. Runs a shell command as the user, like `!` and `!!`. |
 | `abort_bash` | | Stops that shell command. |
-| `run_command` | `text`: a slash command, as typed | `output`, or an `action` only a frontend can carry out (`quit`, `copy`, `login`, `open_picker`, ...), or the new session after `/new`, `/resume` and `/fork` |
+| `run_command` | `text`: a slash command, as typed | `output`, or an `action` only a frontend can carry out (`quit`, `copy`, `login`, `open_picker`, ...) — `copy` carries the `text` and the `note` saying which answer it was, or the new session after `/new`, `/resume` and `/fork` |
 
 ### Reading state
 
