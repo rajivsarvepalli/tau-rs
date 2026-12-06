@@ -139,9 +139,9 @@ prompt. Both attachments are off by default, and the HTML footer says which are 
 
 ```bash
 tau rename 0b6d Payments retry   # name it from outside, as many words as the name needs
-tau archive 0b6d       # hide a session from the lists
+tau archive "Payments retry"     # hide a session from the lists, named or numbered
 tau sessions --archived
-tau unarchive 0b6d
+tau unarchive "Payments retry"
 tau delete 0b6d        # remove its file, after saying which one
 ```
 
@@ -153,11 +153,13 @@ advance, and is required when there is no terminal to ask in, because a prompt t
 line as consent would delete conversations nobody agreed to lose. The lock file beside a session
 goes with it, and the answer closes with how many bytes were freed.
 
-All three take a session of the current directory by its id or by the beginning of one — an id that
-is some session's whole id is never taken for the beginning of another — and `tau delete` also takes
-the path of a file, like `tau export` does. `--archived` lets it find one of the archived sessions
-of this directory, because an archived session is the usual thing to be finished with, and being
-told to bring it back first in order to delete it would be a joke.
+All three take a session of the current directory by its id, by the beginning of one, or by the name
+it was given — an id that is some session's whole id is never taken for the beginning of another, and
+a name never displaces an id — and `tau delete` also takes the path of a file, like `tau export`
+does. A name that fits two sessions of this directory is refused with both ids and nothing moves:
+`tau delete` in particular will not choose which conversation to lose. `--archived` lets it find one
+of the archived sessions of this directory, because an archived session is the usual thing to be
+finished with, and being told to bring it back first in order to delete it would be a joke.
 
 ### A group at a time
 

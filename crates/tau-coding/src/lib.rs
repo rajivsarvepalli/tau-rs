@@ -43,6 +43,7 @@ pub mod session_search;
 pub mod skills;
 pub mod state;
 pub mod stats;
+mod suggest;
 pub mod system_prompt;
 #[cfg(feature = "testing")]
 pub mod testing;

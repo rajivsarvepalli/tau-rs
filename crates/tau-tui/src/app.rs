@@ -1049,10 +1049,12 @@ impl App {
                     self.editor.set_text(&text);
                     self.note(NoticeLevel::Info, "Ready to edit. Enter sends it.");
                 }
-                FrontendAction::Copy(text) => {
-                    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+                FrontendAction::Copy { text, said } => {
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&text);
                     self.terminal_output.push(format!("\x1b]52;c;{encoded}\x07"));
-                    self.note(NoticeLevel::Info, "Copied the last answer to the clipboard.");
+                    // The line comes with the text. `/copy 2` did not copy the last answer, and a
+                    // note saying it had would be the frontend guessing about the session.
+                    self.note(NoticeLevel::Info, said);
                 }
                 FrontendAction::SwitchSession(session) => self.attach(session),
             },

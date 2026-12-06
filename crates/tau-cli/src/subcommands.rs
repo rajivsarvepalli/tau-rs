@@ -148,7 +148,7 @@ async fn remove_older_than(manager: &SessionManager, cwd: &Path, days: i64, yes:
     })
 }
 
-/// One session named by id, id prefix or path.
+/// One session named by id, id prefix, the name it was given, or a path.
 async fn remove_named(manager: &SessionManager, cwd: &Path, wanted: &str, yes: bool, also_archived: bool) -> Result<ExitCode, String> {
     // A path first, and before any id rule: a path is a fair way to name a session and an invalid
     // way to spell an id, so checking the id rules over it would refuse the thing the person typed
@@ -158,7 +158,10 @@ async fn remove_named(manager: &SessionManager, cwd: &Path, wanted: &str, yes: b
         let info = manager.info_of(&path).ok_or_else(|| format!("{} holds no session.", path.display()))?;
         return remove_one(manager, &info, yes).await;
     }
-    tau_coding::session_manager::validate_session_id(wanted)?;
+    // Nothing typed is nobody's name either; see `archive` for the same line of reasoning.
+    if wanted.trim().is_empty() {
+        tau_coding::session_manager::validate_session_id(wanted)?;
+    }
     // The saved sessions, and the archived ones when asked for — `--archived` because an archived
     // session is the usual thing to be finished with, and being told to bring it back first in
     // order to delete it would be a joke.
@@ -166,19 +169,53 @@ async fn remove_named(manager: &SessionManager, cwd: &Path, wanted: &str, yes: b
     if also_archived {
         candidates.extend(manager.list_archived(cwd));
     }
-    // The whole id of a session in another project is never taken for the beginning of one here.
-    if candidates.iter().all(|session| session.id != wanted)
-        && (manager.list_all().iter().any(|session| session.id == wanted) || manager.list_all_archived().iter().any(|session| session.id == wanted))
+    // The id rules are asked only of a string that could be an id at all. A name with a space in it
+    // cannot be one, and this is a command that deletes files: answering it with "invalid session
+    // id" would be the one refusal that teaches the person nothing about what they typed.
+    if tau_coding::session_manager::validate_session_id(wanted).is_ok() {
+        // The whole id of a session in another project is never taken for the beginning of one here.
+        if candidates.iter().all(|session| session.id != wanted)
+            && (manager.list_all().iter().any(|session| session.id == wanted) || manager.list_all_archived().iter().any(|session| session.id == wanted))
+        {
+            return Err(format!(
+                "Session {wanted} belongs to another directory. Run this where the session was made, or name its file: `tau sessions --all --json` shows the paths."
+            ));
+        }
+        if let Some(session) = SessionManager::pick(&candidates, wanted)
+            .map_err(|error| error.to_string())?
+            .or_else(|| manager.list_all().into_iter().find(|session| session.id == wanted))
+        {
+            return remove_one(manager, &session, yes).await;
+        }
+    }
+    // Then the name it was given, which is what a person keeps and what `--resume`, `tau rename` and
+    // `tau export` all answer since phase 71.
+    if let Some(session) = SessionManager::named(&candidates, wanted).map_err(|error| error.to_string())? {
+        return remove_one(manager, &session, yes).await;
+    }
+    // An archived session's name is not deleted by a command that was not told about the archive.
+    // The refusal says where it is, as it has always said so for an id.
+    if !also_archived && SessionManager::named(&manager.list_archived(cwd), wanted).map_err(|error| error.to_string())?.is_some() {
+        return Err(format!(
+            "Session {wanted} is archived. Bring it back with `tau unarchive \"{wanted}\"`, or delete it with `tau delete --archived \"{wanted}\"`."
+        ));
+    }
+    // Somewhere else, under the same name: the same refusal the id path gives, ambiguity there
+    // included, because "a session in another project is called that" is the useful sentence and
+    // "two of them are" is not this directory's decision to make.
+    if SessionManager::named(&manager.list_all(), wanted)
+        .ok()
+        .flatten()
+        .or_else(|| SessionManager::named(&manager.list_all_archived(), wanted).ok().flatten())
+        .is_some()
     {
         return Err(format!(
             "Session {wanted} belongs to another directory. Run this where the session was made, or name its file: `tau sessions --all --json` shows the paths."
         ));
     }
-    let session = SessionManager::pick(&candidates, wanted)
-        .map_err(|error| error.to_string())?
-        .or_else(|| manager.list_all().into_iter().find(|session| session.id == wanted))
-        .ok_or_else(|| format!("No session of this directory has an id that is, or begins with, {wanted}."))?;
-    remove_one(manager, &session, yes).await
+    Err(format!(
+        "No session of this directory is called {wanted}, and no id is or begins with it. `tau sessions` lists them, and `tau sessions --query` finds one by what was said in it."
+    ))
 }
 
 /// The shown line, the asking, and the removal of one resolved session.
@@ -458,26 +495,60 @@ fn archive(paths: &TauPaths, wanted: &str, archive: bool) -> Result<ExitCode, St
     let manager = SessionManager::new(paths.clone());
     let cwd = current_dir(None)?;
     let wanted = wanted.trim();
-    // Nothing, or something no id can be, is not the beginning of every id.
-    tau_coding::session_manager::validate_session_id(wanted)?;
+    // Nothing typed, or a blank, is nobody's name either: the empty string normalizes to no name,
+    // and "no session of this directory is called " is a sentence with a hole in it. So the empty
+    // argument keeps the refusal it has always had, and anything with letters in it is allowed to
+    // be a name further down, where the id rules are asked only of a string that could be an id.
+    if wanted.is_empty() {
+        tau_coding::session_manager::validate_session_id(wanted)?;
+    }
     let (saved, archived) = (manager.list(&cwd), manager.list_archived(&cwd));
-    let (candidates, others) = if archive { (saved, archived) } else { (archived, saved) };
-    // A whole id is looked for before anything is taken for the beginning of one: the id
-    // of a session that is in the other state, or in another project, never moves a
-    // different session whose id merely begins the same way.
-    if !candidates.iter().any(|session| session.id == wanted) {
-        if others.iter().any(|session| session.id == wanted) {
-            return Err(format!("Session {wanted} is {}.", if archive { "already archived" } else { "not archived" }));
+    let (candidates, others) = if archive { (&saved, &archived) } else { (&archived, &saved) };
+    // The id rules are asked only of a string that could be an id at all: a name with a space in it
+    // cannot be one, and "invalid session id" is not the answer to "which session is called Payments
+    // retry". `--resume` gave that up in phase 71; a command that takes `<SESSION>` has no business
+    // being stricter than the one that opens one.
+    if tau_coding::session_manager::validate_session_id(wanted).is_ok() {
+        // A whole id is looked for before anything is taken for the beginning of one: the id
+        // of a session that is in the other state, or in another project, never moves a
+        // different session whose id merely begins the same way.
+        if !candidates.iter().any(|session| session.id == wanted) {
+            if others.iter().any(|session| session.id == wanted) {
+                return Err(format!("Session {wanted} is {}.", if archive { "already archived" } else { "not archived" }));
+            }
+            if manager.exists(wanted) {
+                return Err(format!("Session {wanted} belongs to another directory. Run this where the session was made."));
+            }
         }
-        if manager.exists(wanted) {
-            return Err(format!("Session {wanted} belongs to another directory. Run this where the session was made."));
+        // The session with exactly this id, or else the only one whose id begins with it.
+        if let Some(session) = SessionManager::pick(candidates, wanted).map_err(|error| error.to_string())? {
+            return move_one(&manager, &session, archive);
         }
     }
-    // The session with exactly this id, or else the only one whose id begins with it.
-    let session = SessionManager::pick(&candidates, wanted)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("no {} session of this directory has an id that is, or begins with, {wanted}", if archive { "saved" } else { "archived" }))?;
-    let path = if archive { manager.archive(&session) } else { manager.unarchive(&session) }?;
+    // Then the name it was given. The command says which pool — `tau unarchive` looks in the archive
+    // and nowhere else — so a name is asked of the offered pool, then of the other one here, then of
+    // any other project, and each refusal says where the session actually is.
+    if let Some(session) = SessionManager::named(candidates, wanted).map_err(|error| error.to_string())? {
+        return move_one(&manager, &session, archive);
+    }
+    if SessionManager::named(others, wanted).map_err(|error| error.to_string())?.is_some() {
+        return Err(format!("Session {wanted} is {}.", if archive { "already archived" } else { "not archived" }));
+    }
+    // A name that fits two sessions somewhere else is refused as the thing it is — a session of
+    // another directory — rather than as an argument this one cannot parse.
+    if SessionManager::named(&manager.list_all(), wanted).ok().flatten().is_some() {
+        return Err(format!("Session {wanted} belongs to another directory. Run this where the session was made."));
+    }
+    Err(format!(
+        "No {} session of this directory is called {wanted}, and no id is or begins with it. `tau sessions{}` lists them.",
+        if archive { "saved" } else { "archived" },
+        if archive { "" } else { " --archived" }
+    ))
+}
+
+/// The move of one resolved session, and the line that says it happened.
+fn move_one(manager: &SessionManager, session: &SessionInfo, archive: bool) -> Result<ExitCode, String> {
+    let path = if archive { manager.archive(session) } else { manager.unarchive(session) }?;
     say!("{} {} ({})", if archive { "Archived" } else { "Restored" }, session.title(), path.display());
     Ok(ExitCode::SUCCESS)
 }

@@ -1,18 +1,39 @@
 //! Running slash commands.
 
 use super::{CodingSession, SessionError, SessionTarget};
-use crate::commands::{CommandOutcome, FrontendAction, Picker, find_builtin, help_text, parse_command, parse_export_args};
+use crate::commands::{
+    CommandOutcome, FrontendAction, ParsedCommand, Picker, find_builtin, help_text, parse_command, parse_export_args, reserved_command_names,
+};
 use crate::context_files::ContextFile;
 use crate::context_window::estimate_text_tokens;
 use crate::extensions::ExtensionContext;
 use crate::login::{login_aliases, resolve_login_name};
 use crate::prompt_templates::expand_prompt_template;
 use crate::stats::{SessionStats, calculate_session_stats, format_cost, format_tokens};
+use crate::suggest::closest;
 use crate::thinking::ThinkingLevel;
 use crate::trust::{TrustDecision, TrustSource};
 
 fn message(text: impl Into<String>) -> CommandOutcome {
     CommandOutcome::Done(Some(text.into()))
+}
+
+/// What a person can copy: the answers this conversation has given, oldest first, with the empty
+/// ones left out — there is nothing to put on a clipboard in a turn that said nothing.
+fn copyable_answers(session: &CodingSession) -> Vec<String> {
+    session.messages().iter().filter_map(|message| message.as_assistant()).map(|answer| answer.text()).filter(|text| !text.trim().is_empty()).collect()
+}
+
+/// The `back`th answer counting back from the last, and the line that says which one it was. The
+/// count goes with the text because a number means nothing on its own: `/copy 2` of two answers is
+/// the *first* thing the session ever said.
+fn copy_answer(answers: &[String], back: usize) -> CommandOutcome {
+    let text = answers[answers.len() - back].clone();
+    let said = match back {
+        1 => format!("Copied the last of {} answers to the clipboard.", answers.len()),
+        back => format!("Copied the answer {back} back of {} to the clipboard.", answers.len()),
+    };
+    CommandOutcome::Frontend(FrontendAction::Copy { text, said })
 }
 
 /// One line of `/context`: the file, about how much it takes, and what share of the instruction
@@ -47,6 +68,14 @@ impl CodingSession {
         match self.session_file() {
             Some(path) => lines.push(format!("Session file: {}", path.display())),
             None => lines.push("Session file: not written yet".to_owned()),
+        }
+        // The durable queue belongs in the session's own report: "what is still going to happen
+        // here" is the question `/session` is asked, and a prompt queued with `/later` is part of
+        // the answer even when nothing is running to say so.
+        match self.later().len() {
+            0 => {}
+            1 => lines.push("Queued to run when this session is quiet: 1 prompt (`/later`)".to_owned()),
+            count => lines.push(format!("Queued to run when this session is quiet: {count} prompts (`/later`)")),
         }
         match self.thinking_level() {
             Some(level) => lines.push(format!("Thinking: {level}")),
@@ -177,6 +206,51 @@ impl CodingSession {
         find_builtin(&parsed.name).is_some() || self.extension_commands().iter().any(|command| command.answers_to(&parsed.name))
     }
 
+    /// What to answer a `/word` that is nobody's command: the command it was a typo of, or `None`
+    /// to send the line on as text.
+    ///
+    /// Only a plain word is answered. `/etc/hosts are world readable?` is a question about a path,
+    /// and taking the slash away from it would be Tau deciding what the person meant to say — the
+    /// same mistake in the other direction. The candidates are every name and alias a built-in
+    /// command answers to plus the extensions', and the comparison is
+    /// [`crate::suggest::closest`]: the bound that grows with the word, with the containment
+    /// shortcut the model list uses left out, because `/me` sits inside `/memory` and is nobody's
+    /// idea of that command.
+    fn suggest_command(&self, parsed: &ParsedCommand) -> Option<String> {
+        let name = parsed.name.as_str();
+        if name.is_empty() || name.contains(['/', '\\', '.']) {
+            return None;
+        }
+        let extension_commands = self.extension_commands();
+        let mut names: Vec<&str> = reserved_command_names();
+        names.extend(extension_commands.iter().flat_map(|command| command.names()));
+        let mut found: Vec<&str> = Vec::new();
+        // An alias is offered as the command it belongs to: `/exit` and `/quit` are the same
+        // answer, and listing both reads as a choice between two things that are not different.
+        for candidate in closest(name, &names, 3) {
+            let wanted: &str = match find_builtin(candidate) {
+                Some(spec) => spec.name,
+                None => extension_commands
+                    .iter()
+                    .find(|command| command.names().any(|held| held == candidate))
+                    .map(|command| command.name.as_str())
+                    .unwrap_or(candidate),
+            };
+            if !found.contains(&wanted) {
+                found.push(wanted);
+            }
+        }
+        let first = *found.first()?;
+        Some(match found.len() {
+            1 if parsed.args.is_empty() => format!("There is no /{name} command. Did you mean /{first}?"),
+            1 => format!("There is no /{name} command. Did you mean /{first} {}?", parsed.args),
+            _ => format!(
+                "There is no /{name} command. Did you mean {}? `/help` lists them.",
+                found.iter().map(|candidate| format!("/{candidate}")).collect::<Vec<_>>().join(" or ")
+            ),
+        })
+    }
+
     /// Run `text` if it is a slash command.
     ///
     /// Commands that only need the session run here and return their output. Commands that
@@ -192,7 +266,17 @@ impl CodingSession {
         }
         let Some(spec) = find_builtin(&parsed.name) else {
             let command = self.extension_commands().into_iter().find(|command| command.answers_to(&parsed.name));
-            let Some(command) = command else { return Ok(CommandOutcome::NotACommand) };
+            let Some(command) = command else {
+                // A word that is one or two characters from a command is answered with the command it
+                // meant. Sending it on is the wrong answer here: the model gets a sentence starting
+                // with a slash that meant nothing, and the person gets an answer to a question they
+                // did not ask. A word that is *nobody's* command is still sent on — see
+                // [`suggest_command`] for what counts as one.
+                return Ok(match self.suggest_command(&parsed) {
+                    Some(said) => message(said),
+                    None => CommandOutcome::NotACommand,
+                });
+            };
             let context = ExtensionContext::new(self.clone(), &command.source);
             let outcome = self.guarded(&command.source, "a command", || command.handler.run(&parsed.args, &context)).await;
             if self.is_closed() && outcome.is_none() {
@@ -245,6 +329,7 @@ impl CodingSession {
                 Err(SessionError::Invalid(error) | SessionError::Busy(error)) => message(error),
                 Err(error) => return Err(error),
             },
+            "later" => self.later_command(args).await?,
             "fork" => CommandOutcome::Frontend(FrontendAction::SwitchSession(self.fork(None).await?)),
             "label" => {
                 let Some(point) = self.tree().into_iter().find(|row| row.active) else { return Ok(message("There is nothing to bookmark yet.")) };
@@ -356,15 +441,26 @@ impl CodingSession {
             // the frame was, and where a thing scrolled to.
             "find" => CommandOutcome::Frontend(FrontendAction::Find(args.trim().to_owned())),
             "copy" => {
-                let last = self
-                    .messages()
-                    .iter()
-                    .rev()
-                    .filter_map(|message| message.as_assistant().map(|assistant| assistant.text()))
-                    .find(|text| !text.trim().is_empty());
-                match last {
-                    Some(text) => CommandOutcome::Frontend(FrontendAction::Copy(text)),
-                    None => message("There is no answer to copy yet."),
+                // `/copy` takes a number to count back through the answers, and says so when it is
+                // given anything else. Quietly copying the last answer in reply to `/copy 3` would
+                // be worse than refusing: the person pastes the wrong text somewhere and finds out
+                // later, from someone else.
+                let answers = copyable_answers(self);
+                let which = args.trim();
+                if answers.is_empty() {
+                    message("There is no answer to copy yet.".to_owned())
+                } else if which.is_empty() {
+                    copy_answer(&answers, 1)
+                } else {
+                    match which.parse::<usize>() {
+                        Ok(back) if (1..=answers.len()).contains(&back) => copy_answer(&answers, back),
+                        Ok(back) => message(format!(
+                            "There are {} answers in this conversation, so /copy {back} is none of them. `/copy` takes the last; `/copy {}` takes the first.",
+                            answers.len(),
+                            answers.len()
+                        )),
+                        Err(_) => message(format!("`/copy` takes a number to count back through the answers, not \"{which}\". `/copy` alone takes the last.")),
+                    }
                 }
             }
             "edit" => {
