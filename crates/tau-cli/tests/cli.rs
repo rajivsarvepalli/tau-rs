@@ -652,6 +652,23 @@ fn backdate(path: &Path) {
     assert!(done.status.success(), "could not move {} into the past: {}", path.display(), String::from_utf8_lossy(&done.stderr));
 }
 
+/// The line a delete shows is read once, by whoever is deciding. Counting the same thing twice is the
+/// kind of thing a plural that is already in the template does.
+#[test]
+fn the_deleted_session_is_described_once() {
+    let sandbox = Sandbox::new();
+    let made = sandbox.tau(&["an answer"], &["-p", "say something first"], None);
+    assert_eq!(made.status, 0, "{}{} ", made.stdout, made.stderr);
+    let listed = sandbox.sessions();
+    let id = listed[0]["id"].as_str().unwrap().to_owned();
+
+    let gone = sandbox.tau(&[], &["delete", "--yes", &id], None);
+    let said = format!("{}{}", gone.stdout, gone.stderr);
+    assert!(said.contains("2 messages, this directory"), "{said}");
+    assert!(!said.contains("messages messages") && !said.contains("message messages"), "the count is said once: {said}");
+    assert!(!said.contains("1 message, this directory") || !said.contains("1 messages"), "and it agrees with its own number: {said}");
+}
+
 /// A queued prompt is the one thing in a session file that was never asked. A delete that counts only
 /// bytes throws a question away without mentioning it, so both the group listing and the removal say
 /// how much was waiting.
