@@ -435,6 +435,12 @@ fn usage(paths: &TauPaths, all: bool, archived: bool, days: Option<i64>, by: Usa
             report.shared_responses
         ));
     }
+    if report.recorded_responses > 0 {
+        notes.push(format!(
+            "{} of these answers were paid for in a session that was never saved — a subagent's run, asked by one that was. They are counted here because the session that asked for them kept the figures, and nowhere else keeps them.",
+            report.recorded_responses
+        ));
+    }
     if report.files_unread > 0 {
         notes.push(format!("{} session file(s) were listed but could not be read, so nothing in them is in these figures.", report.files_unread));
     }
@@ -451,7 +457,7 @@ fn usage(paths: &TauPaths, all: bool, archived: bool, days: Option<i64>, by: Usa
         say!("\n{note}");
     }
     say!(
-        "\n{} session(s) of {} were read{}. Figures are what each provider reported; /session shows the same for one session.",
+        "\n{} session(s) of {} were read{}. Figures are what each provider reported; /session totals one session's own answers.",
         report.sessions_read,
         scope(all, archived),
         match days {

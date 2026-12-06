@@ -197,11 +197,18 @@ running `tau` has. Two things make the two numbers differ, both of them on purpo
 - **One response, wherever it is written.** `/fork` copies its parent's entries with their ids, so
   the same answer sits in two files. The addition counts each id once and says how many were
   copies. Adding the files together would bill the shared history twice.
+- **Work that has no file of its own.** A subagent's run is not saved — that is what makes it cheap —
+  but the session that asked for it keeps the figures it reported. Those are counted too, and the
+  total says how many of its answers came from runs nobody can open. What makes a record count is its
+  shape rather than who wrote it: an extension that writes down `inputTokens` and `outputTokens` is
+  included, because `tau` cannot know which extensions a build has and a spend should not need to
+  register itself to be added up.
 
 Where the catalog has no price for a model, that row shows `unknown` and the total shows no figure
 at all: a cost that quietly skipped the unpriced answers reads like a cheap month. `--json` says
 the same thing as `estimatedCost: null` with `unpriced: true` beside it, and reports
-`sharedResponses`, `filesUnread` and `linesSkipped` so a total that is short says how.
+`sharedResponses`, `filesUnread`, `linesSkipped`, and `recordedElsewhere` with `recordedResponses`
+so a total that is short — or larger than the sessions alone explain — says how.
 
 The scope is the scope of the lists — this directory, `--all` projects, or `--archived` — and
 `--days N` keeps the answers from the last N whole days, judged by when each answer was written.
