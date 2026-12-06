@@ -550,12 +550,14 @@ fn prune_days(words: &[&str]) -> Result<i64, String> {
     };
     if days < 0 {
         return Err(format!(
-            "`--older-than {days}` is a grace period that ends before today, so the cutoff falls in              the future: every copy this extension keeps is older than it. Nothing was pruned."
+            "`--older-than {days}` is a grace period that ends before today, so the cutoff falls in \
+             the future: every copy this extension keeps is older than it. Nothing was pruned."
         ));
     }
     if days > MAX_PRUNE_DAYS {
         return Err(format!(
-            "`--older-than {days}` is a grace of about {} years, which is a number typed by mistake              rather than meant. Nothing was pruned.",
+            "`--older-than {days}` is a grace of about {} years, which is a number typed by mistake \
+             rather than meant. Nothing was pruned.",
             days / 365
         ));
     }
@@ -784,7 +786,8 @@ impl Extension for CheckpointsExtension {
                 // the thing they meant.
                 if *first != "prune" {
                     return Err(format!(
-                        "/checkpoints lists your checkpoints, or clears copies of sessions that are                          gone with `prune`. {first:?} is neither, and nothing was done."
+                        "/checkpoints lists your checkpoints, or clears copies of sessions that are \
+                         gone with `prune`. {first:?} is neither, and nothing was done."
                     ));
                 }
                 let grace_days = prune_days(&words[1..])?;
@@ -912,6 +915,21 @@ mod tests {
 
     fn read(path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_one_sentence_without_a_hole_in_it() -> Result<(), Box<dyn std::error::Error>> {
+        // A refusal is read at a terminal, where "falls in              the future" is the first thing
+        // that makes it look written by a machine rather than said to a person. A backslash lost in an
+        // edit turns a wrapped literal into exactly that hole, and no assertion about substrings would
+        // notice.
+        let scripted = ScriptedSession::open(vec![FakeTurn::text("done")], vec![extension()]).await?;
+        for line in ["/checkpoints prune --older-than -1", "/checkpoints prune --older-than 99999", "/checkpoints everything", "/undo l2"] {
+            let answer = command(&scripted.session, line).await;
+            assert!(!answer.contains("  "), "{line} answered with a hole in it: {answer:?}");
+            assert!(answer.ends_with('.'), "{line} did not finish its sentence: {answer}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
