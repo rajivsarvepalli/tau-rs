@@ -625,6 +625,30 @@ impl CodingSession {
                     // extensions, which the session waits for from here on.
                     release.released = true;
                     settling = telling;
+                    // A prompt handed in with `/later` runs now that nothing else does, and only
+                    // after a run that ended by itself: an interrupt is the person saying stop, and
+                    // what is queued is theirs until the next settle that was not forced.
+                    if !signal.is_cancelled() && !self.is_closed() && self.has_later() {
+                        // Started the way any other prompt is, so the run claims the session through
+                        // the same lock and this driver ends as it always does. Given to a run that
+                        // began elsewhere in the moment between, it waits as a follow-up instead of
+                        // being refused, and is off the queue either way.
+                        if let Some(message) = self.take_later() {
+                            match self.start_or_queue(message, Some(StreamingBehavior::FollowUp)).await {
+                                Ok(_) => {
+                                    if let Err(error) = self.confirm_later_started().await {
+                                        self.notice(
+                                            NoticeLevel::Warning,
+                                            format!("The queued prompt is running, and the queue could not be saved to say so: {error}"),
+                                        );
+                                    }
+                                }
+                                // Not started, not forgotten: the queue in the file still holds it,
+                                // and a session that opens later picks it up again.
+                                Err(error) => self.notice(NoticeLevel::Warning, format!("The queued prompt could not start: {error}")),
+                            }
+                        }
+                    }
                 }
             }
         }

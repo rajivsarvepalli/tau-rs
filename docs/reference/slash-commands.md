@@ -4,6 +4,11 @@ A line that starts with `/` is a command. Commands work in the interface, in pri
 (`tau -p "/session"`) and over [RPC](rpc.md) (`run_command`). Commands that open a list to
 choose from need the interface.
 
+A command typed slightly wrong is answered with the one it resembled: `/resorces` says
+"Did you mean /resources?" instead of sending the line to the model, and an extension's
+commands are in the list of what it might have meant. A slash that opens a path is a sentence
+about a file, and goes to the model as it always has.
+
 `/help` prints this list.
 
 ## Sessions
@@ -15,6 +20,7 @@ choose from need the interface.
 | `/tree` | Go back to an earlier point of this session. Nothing is deleted; the next message starts a new branch. |
 | `/retry [what to do differently]` | Ask the last thing you said again, from just before it. Any text you add is put after the original as its own paragraph, so `/retry focus on the locks` re-asks the same question with that said. The answer you rejected stays in the tree; `/tree` shows it. |
 | `/fork` | Copy this conversation into a new session and continue there. |
+| `/later [prompt\|run [n]\|clear]` | Hand a prompt in now and have it run when this session is quiet: after the run that is going settles, oldest first, one prompt per settle and each as its own run. Without text it lists what waits, `run [n]` starts one now, and `clear` drops them. The queue is written to the session file, so a prompt handed in before Tau closes is still there when you come back — the session says how many wait and runs nothing until a settle or a `/later run`. An interrupt is a stop rather than a pause: what is queued keeps waiting. Also `/queue`. |
 | `/label [text]` | Bookmark this point of the conversation; without text, remove the bookmark. |
 | `/name <new name>` | Rename the current session. |
 | `/export [--format html\|jsonl\|md] [--include-jsonl] [--include-system] [destination]` | Export the current session. |

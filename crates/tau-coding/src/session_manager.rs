@@ -702,6 +702,17 @@ impl SessionManager {
         Self::by_name(&here, &everywhere, wanted)?.ok_or_else(|| FindError::NotFound(wanted.to_owned()))
     }
 
+    /// The session in `sessions` whose name is `wanted`, case and spacing forgiven: the same rule
+    /// [`find`](Self::find) reaches names by, offered over a pool the caller chose.
+    ///
+    /// `tau archive` and `tau delete` need this rather than `find` because they hold two pools,
+    /// saved and archived, and `tau unarchive "old notes"` has to look in the archive and nowhere
+    /// else. Ambiguity is refused as it is by `find`: more than one session with that name, and the
+    /// ids to choose between.
+    pub fn named(sessions: &[SessionInfo], wanted: &str) -> Result<Option<SessionInfo>, FindError> {
+        Self::by_name(sessions, &[], wanted)
+    }
+
     /// The session whose name is `wanted`, this project's first and then any other's.
     ///
     /// A name is matched as it is stored -- whitespace collapsed, case ignored -- because whoever
