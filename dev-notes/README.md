@@ -3483,3 +3483,46 @@ is its own name because a note that reaches the session and not the person is th
 different hat.
 
 Try it: `/new with a reason`, then `/new`.
+
+### 89. A prune that could not read the number deleted files anyway
+
+`/checkpoints prune --older-than 7x` pruned at thirty days. The `7x` — a hand that slipped on the
+number row — failed to parse, and `.unwrap_or(DEFAULT_PRUNE_DAYS)` answered for it. Thirty days is not
+what anyone asked, and the difference is files that are gone.
+
+`--older-than -1` was worse. It parsed fine. Negative grace puts the cutoff *after* now, so every
+copy the extension has ever kept is older than it, and the command removed them:
+
+```text
+> /checkpoints prune --older-than -1
+Removed 1 checkpoint folder, freeing 8 bytes.
+  deadc0de-0000-4000-8000-000000000000  8 bytes  90 days old
+```
+
+That is what the code did yesterday; the test that now refuses it prints the same line only when the
+guard is taken out. `/undo` had the same shape: `find_map(parse::<usize>).unwrap_or(1)`, so `/undo l2`
+put back *one* change when twelve were asked for, `/undo 0` put back one, and an unknown flag like
+`--forcex` meant "not forced" — which is the answer that refuses to overwrite a hand-edited file, so
+the mistyped word decided the outcome too.
+
+The rule is the one `/copy` and `/hotkeys` follow, and it is worth stating as the reason rather than a
+list of cases: **a command that deletes or overwrites files does not guess at what it was handed.**
+`prune_days` and `undo_request` return the parsed request or the sentence to say, and the sentences all
+end the same way — *Nothing was pruned*, *Nothing was put back* — because the question a person has
+after a refusal is whether anything happened. The default survives where it was always honest: nothing
+asked for a grace period. A cap of ten years went in beside the negative check, since a grace of forty
+thousand days keeps every copy forever, which looks exactly like working.
+
+One word `prune` does not know is refused rather than read as "just list them": `/checkpoints
+everything` used to print the listing, which is a plausible answer to the wrong question. The listing
+still answers the bare command, and `prune` still prunes — both asserted in the same tests, because the
+cost of a refusal is answering something you meant.
+
+Three tests in the extension, on top of the twenty-three there: the folders that must still exist
+after six unreadable forms of `prune`, the file that must still hold `second` after five unreadable
+forms of `/undo`, and the unknown word. The first doubles as the end-to-end proof — it plants a
+backdated folder for a session id that is not on disk, so it can only pass if the refusal happens
+*before* the deletion. (It also taught me the sessions-tree guard from 67 is doing real work: a test
+that never prompted was being refused for the wrong reason and I nearly read that as the fix failing.)
+
+Try it: `/checkpoints prune --older-than -1`, then `/checkpoints prune --older-than 30`.
