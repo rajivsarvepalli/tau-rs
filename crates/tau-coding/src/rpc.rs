@@ -405,7 +405,7 @@ impl Server {
             CommandOutcome::Frontend(action) => match action {
                 FrontendAction::SwitchSession(next) => self.adopt(next).await,
                 FrontendAction::Quit => json!({"action": "quit"}),
-                FrontendAction::Copy(text) => json!({"action": "copy", "text": text}),
+                FrontendAction::Copy { text, said } => json!({"action": "copy", "text": text, "note": said}),
                 // RPC has no box to type into, but its client does: the text is handed over for the
                 // same reason the terminal interface gets it, and a client that wants it sent can
                 // send it, which is what "in place" means here.

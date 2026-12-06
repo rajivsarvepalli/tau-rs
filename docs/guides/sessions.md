@@ -139,9 +139,9 @@ prompt. Both attachments are off by default, and the HTML footer says which are 
 
 ```bash
 tau rename 0b6d Payments retry   # name it from outside, as many words as the name needs
-tau archive 0b6d       # hide a session from the lists
+tau archive "Payments retry"     # hide a session from the lists, named or numbered
 tau sessions --archived
-tau unarchive 0b6d
+tau unarchive "Payments retry"
 tau delete 0b6d        # remove its file, after saying which one
 ```
 
@@ -153,11 +153,13 @@ advance, and is required when there is no terminal to ask in, because a prompt t
 line as consent would delete conversations nobody agreed to lose. The lock file beside a session
 goes with it, and the answer closes with how many bytes were freed.
 
-All three take a session of the current directory by its id or by the beginning of one — an id that
-is some session's whole id is never taken for the beginning of another — and `tau delete` also takes
-the path of a file, like `tau export` does. `--archived` lets it find one of the archived sessions
-of this directory, because an archived session is the usual thing to be finished with, and being
-told to bring it back first in order to delete it would be a joke.
+All three take a session of the current directory by its id, by the beginning of one, or by the name
+it was given — an id that is some session's whole id is never taken for the beginning of another, and
+a name never displaces an id — and `tau delete` also takes the path of a file, like `tau export`
+does. A name that fits two sessions of this directory is refused with both ids and nothing moves:
+`tau delete` in particular will not choose which conversation to lose. `--archived` lets it find one
+of the archived sessions of this directory, because an archived session is the usual thing to be
+finished with, and being told to bring it back first in order to delete it would be a joke.
 
 ### A group at a time
 
@@ -195,11 +197,18 @@ running `tau` has. Two things make the two numbers differ, both of them on purpo
 - **One response, wherever it is written.** `/fork` copies its parent's entries with their ids, so
   the same answer sits in two files. The addition counts each id once and says how many were
   copies. Adding the files together would bill the shared history twice.
+- **Work that has no file of its own.** A subagent's run is not saved — that is what makes it cheap —
+  but the session that asked for it keeps the figures it reported. Those are counted too, and the
+  total says how many of its answers came from runs nobody can open. What makes a record count is its
+  shape rather than who wrote it: an extension that writes down `inputTokens` and `outputTokens` is
+  included, because `tau` cannot know which extensions a build has and a spend should not need to
+  register itself to be added up.
 
 Where the catalog has no price for a model, that row shows `unknown` and the total shows no figure
 at all: a cost that quietly skipped the unpriced answers reads like a cheap month. `--json` says
 the same thing as `estimatedCost: null` with `unpriced: true` beside it, and reports
-`sharedResponses`, `filesUnread` and `linesSkipped` so a total that is short says how.
+`sharedResponses`, `filesUnread`, `linesSkipped`, and `recordedElsewhere` with `recordedResponses`
+so a total that is short — or larger than the sessions alone explain — says how.
 
 The scope is the scope of the lists — this directory, `--all` projects, or `--archived` — and
 `--days N` keeps the answers from the last N whole days, judged by when each answer was written.

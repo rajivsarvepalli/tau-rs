@@ -27,7 +27,13 @@ fn needs_interface(action: &FrontendAction) -> String {
         // Nothing here can hold a half-written message, but the text is the useful part of the
         // command, so it is printed like `/copy` prints its text: print mode gives it to you and
         // your editor takes it from there.
-        FrontendAction::Copy(text) | FrontendAction::Compose(text) => return text.clone(),
+        FrontendAction::Copy { text, said } => {
+            // Standard error, because standard output is the answer itself and a script piping it
+            // somewhere must not have a sentence about which answer it was stuck on the front.
+            crate::output::say_aside!("{said}");
+            return text.clone();
+        }
+        FrontendAction::Compose(text) => return text.clone(),
         // Print mode draws nothing that needs rebuilding.
         FrontendAction::Resync(note) => return note.clone().unwrap_or_default(),
         FrontendAction::SwitchSession(session) => return format!("Started session {}.", session.session_id()),

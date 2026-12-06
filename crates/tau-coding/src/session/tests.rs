@@ -2,6 +2,7 @@ mod edit_templates;
 mod extensions_off;
 mod huggingface;
 mod key_interceptors;
+mod later;
 mod lifecycle;
 mod naming;
 mod retry;
@@ -22,7 +23,7 @@ use tau_ai::providers::fake::{FakeProvider, FakeTurn};
 use tau_ai::{BoxFuture, Message, StopReason, ToolCall};
 
 use super::*;
-use crate::commands::{CommandOutcome, FrontendAction};
+use crate::commands::{BUILTIN_COMMANDS, CommandOutcome, FrontendAction};
 use crate::compaction::{CompactionReason, SUMMARIZATION_SYSTEM_PROMPT};
 use crate::extensions::{ExtensionApi, InputAction, InputEvent};
 use crate::trust::{TrustDecision, TrustPrompt, TrustStore};
@@ -377,7 +378,10 @@ async fn commands_run_in_the_session_or_ask_the_frontend() {
     assert!(matches!(session.run_command("plain text").await.unwrap(), CommandOutcome::NotACommand));
 
     ask(&session, "question").await;
-    assert!(matches!(session.run_command("/copy").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Copy(text)) if text == "an answer"));
+    assert!(
+        matches!(session.run_command("/copy").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Copy { text, said }) if text == "an answer" && said.contains("last of 1 answers")),
+        "/copy takes the last answer and says which"
+    );
     let exported = done(session.run_command("/export --format md").await.unwrap());
     let path = exported.strip_prefix("Exported the session to ").unwrap();
     assert!(std::fs::read_to_string(path).unwrap().contains("## Tau\n\nan answer"));
@@ -386,6 +390,77 @@ async fn commands_run_in_the_session_or_ask_the_frontend() {
     assert_ne!(next.session_id(), session.session_id());
     assert_eq!(next.model().key(), "fake/fake-model");
     assert!(next.messages().is_empty());
+}
+
+#[tokio::test]
+async fn a_mistyped_slash_command_names_the_one_it_meant() {
+    let fixture = fixture([FakeTurn::text("an answer")]);
+    let session = fixture.open().await;
+    let done = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Done(Some(text)) => text,
+        other => panic!("expected a message, got {other:?}"),
+    };
+    let sent_on = |outcome: CommandOutcome| matches!(outcome, CommandOutcome::NotACommand);
+
+    // A letter out of place in a command is answered with the command. The person knows what they
+    // meant; the model has nothing to go on but a slash, and would answer a question nobody asked.
+    assert_eq!(done(session.run_command("/resorces").await.unwrap()), "There is no /resorces command. Did you mean /resources?");
+    // The arguments travel with the suggestion, because the line to type next is the whole answer.
+    assert_eq!(done(session.run_command("/exportt --format md").await.unwrap()), "There is no /exportt command. Did you mean /export --format md?");
+
+    // A slash that opens a path is a question about a file, and the line goes to the model as it
+    // always has: taking the slash away would be Tau deciding what the person meant to say.
+    assert!(sent_on(session.run_command("/etc/hosts has the localhost line?").await.unwrap()));
+    // A word close to nothing is sent on rather than guessed at.
+    assert!(sent_on(session.run_command("/zebra").await.unwrap()));
+    assert!(sent_on(session.run_command("/no-such-command x").await.unwrap()));
+    // `/me` is contained in `/memory`, which is exactly why the command list compares edit distance
+    // alone: this is the first word of a sentence, not an abbreviation of a command.
+    assert!(sent_on(session.run_command("/me is tired").await.unwrap()));
+    // Nothing about a command that exists changed, aliases included.
+    assert!(matches!(session.run_command("/help").await.unwrap(), CommandOutcome::Done(Some(_))));
+
+    // An extension's commands are in the list as well: `/greet` belongs to one, and a typo of it is
+    // answered by the extension's own name for it.
+    let mut options = fixture.options();
+    options.extensions = vec![Arc::new(Guard)];
+    let guarded = CodingSession::open(options).await.unwrap();
+    assert_eq!(done(guarded.run_command("/great world").await.unwrap()), "There is no /great command. Did you mean /greet world?");
+}
+
+#[tokio::test]
+async fn copy_names_which_answer_went_and_refuses_a_number_nobody_has() {
+    let fixture = fixture([FakeTurn::text("the first answer"), FakeTurn::text("the second answer"), FakeTurn::text("the third answer")]);
+    let session = fixture.open().await;
+    let copied = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Frontend(FrontendAction::Copy { text, said }) => (text, said),
+        CommandOutcome::Done(Some(text)) => panic!("refused rather than copied: {text}"),
+        other => panic!("expected a copy, got {other:?}"),
+    };
+    let refused = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Done(Some(text)) => text,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    // Nothing said yet, and the answer has always been the same.
+    assert!(refused(session.run_command("/copy").await.unwrap()).contains("no answer"));
+
+    ask(&session, "question one").await;
+    ask(&session, "question two").await;
+    ask(&session, "question three").await;
+
+    let (text, said) = copied(session.run_command("/copy").await.unwrap());
+    assert_eq!((text.as_str(), said.as_str()), ("the third answer", "Copied the last of 3 answers to the clipboard."));
+    // `/copy 1` is the answer `/copy` takes, and `/copy 3` is the first thing this session said.
+    assert_eq!(copied(session.run_command("/copy 1").await.unwrap()).0, "the third answer");
+    let (first, said) = copied(session.run_command("/copy 3").await.unwrap());
+    assert_eq!((first.as_str(), said.as_str()), ("the first answer", "Copied the answer 3 back of 3 to the clipboard."));
+
+    // A number nobody has, and a word where a number goes: refused, and the clipboard untouched.
+    let beyond = refused(session.run_command("/copy 4").await.unwrap());
+    assert!(beyond.contains("There are 3 answers in this conversation, so /copy 4 is none of them"), "{beyond}");
+    assert!(beyond.contains("`/copy 3` takes the first"), "the refusal says how the counting works: {beyond}");
+    assert!(refused(session.run_command("/copy please").await.unwrap()).contains("not \"please\""));
 }
 
 #[tokio::test]
@@ -3048,4 +3123,62 @@ async fn a_folder_full_of_skills_is_reported_rather_than_printed() {
     let rows = said.lines().filter(|line| line.starts_with("- skill")).count();
     assert_eq!(rows, 20, "twenty are shown and the rest are counted, not scrolled past:\n{said}");
     assert!(said.contains("- … and 3 more"), "{said}");
+}
+#[tokio::test]
+async fn a_command_that_takes_nothing_says_so_rather_than_dropping_the_rest() {
+    let fixture = fixture([FakeTurn::text("an answer")]);
+    let session = fixture.open().await;
+    let said = |outcome: CommandOutcome| match outcome {
+        CommandOutcome::Done(Some(text)) => text,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+
+    // Each of these used to swallow whatever was typed after it and do its usual thing.
+    for (typed, name, echo) in [
+        ("/new take me back to the tests", "new", "take me back to the tests"),
+        ("/quit now please", "quit", "now please"),
+        ("/session in detail", "session", "in detail"),
+        ("/hotkeys please", "hotkeys", "please"),
+    ] {
+        let answer = said(session.run_command(typed).await.unwrap());
+        assert!(answer.starts_with(&format!("/{name} takes nothing after it")), "{typed}: {answer}");
+        assert!(answer.contains(&format!("{echo:?}")), "the words that went unused are named: {answer}");
+        assert!(answer.contains("lists the commands and what each takes"), "the refusal says where to look: {answer}");
+    }
+
+    // Nothing happened, which is the point: no session switched, no run started, nothing asked.
+    assert!(session.messages().is_empty());
+    assert!(!session.is_running());
+
+    // An alias is answered under the name that was typed, because that is the word in the prompt.
+    assert!(said(session.run_command("/exit now").await.unwrap()).starts_with("/exit takes nothing after it"));
+
+    // The commands that do take something are untouched, including a usage whose only argument is a
+    // fixed word, and the bare forms of the commands above.
+    assert!(matches!(session.run_command("/context browse").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Open(_))));
+    assert!(matches!(session.run_command("/label a point").await.unwrap(), CommandOutcome::Done(Some(_))));
+    assert!(matches!(session.run_command("/session").await.unwrap(), CommandOutcome::Done(Some(_))));
+    assert!(matches!(session.run_command("/quit").await.unwrap(), CommandOutcome::Frontend(FrontendAction::Quit)));
+}
+
+#[tokio::test]
+async fn every_command_that_ignores_its_arguments_says_it_takes_none() {
+    let fixture = fixture([FakeTurn::text("an answer")]);
+    let session = fixture.open().await;
+    // The rule and the list are checked against each other rather than against a hand-written set:
+    // a command added later that reads its arguments without saying so in its usage is refused here,
+    // and that is the pressure that keeps `/help` telling the truth.
+    let mut checked = 0;
+    for command in BUILTIN_COMMANDS {
+        if command.takes_arguments() {
+            continue;
+        }
+        let outcome = session.run_command(&format!("/{} a word", command.name)).await.unwrap();
+        let CommandOutcome::Done(Some(text)) = outcome else {
+            panic!("/{} accepted an argument it does not advertise: {outcome:?}", command.name);
+        };
+        assert!(text.starts_with(&format!("/{} takes nothing after it", command.name)), "{text}");
+        checked += 1;
+    }
+    assert!(checked >= 10, "the check found only {checked} commands with no arguments, which is not plausible");
 }
