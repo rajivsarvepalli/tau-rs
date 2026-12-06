@@ -3526,3 +3526,25 @@ backdated folder for a session id that is not on disk, so it can only pass if th
 that never prompted was being refused for the wrong reason and I nearly read that as the fix failing.)
 
 Try it: `/checkpoints prune --older-than -1`, then `/checkpoints prune --older-than 30`.
+
+### 90. A refusal is read at a terminal, so it has to fit in one
+
+The install was updated to check the merged work by eye, and this came back:
+
+```text
+> /checkpoints prune --older-than -1
+/checkpoints failed: `--older-than -1` is a grace period that ends before today, so the cutoff falls
+in              the future: every copy this extension keeps is older than it. Nothing was pruned.
+```
+
+Right words, wrong shape. Entry 89's three refusals were written as Rust line continuations — `"… falls in \` newline `             the future …"` — and the backslashes were never in the file. The patch that added them was written in Python, where a backslash at the end of a line inside a `'''…'''` string continues *Python's* line, so the next line's indent landed in the middle of the sentence. Rust compiled it happily. Every assertion in the tests checks a substring, and a run of spaces is inside every substring anyone was looking for.
+
+Three things worth separating out:
+
+- **The fix is not interesting**: three strings rewelded, no behaviour changed.
+- **How it was found is.** A test suite that all passed while the program printed something broken, and a glance at the binary on the machine, found it. That is the reason the merge run ends with running the thing rather than with `cargo test` green.
+- **What went in is the guard, not the repair.** `a_refusal_is_one_sentence_without_a_hole_in_it` asks two questions of each refusal — no double space, and does it end with its full stop — because the hole is invisible to a `contains` assertion and obvious at a terminal. It is a test about shape rather than content, which is unusual enough to be worth a comment saying why.
+
+The same pattern can sit anywhere a message was wrapped this way, so the files the last seven PRs touched were searched for a literal with two spaces between words. Three hits, all here; the rest were test inputs that mean their double spaces (`/name  Parser   work` is checking the trimming).
+
+Try it: `/checkpoints prune --older-than -1`.
