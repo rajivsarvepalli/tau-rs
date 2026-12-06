@@ -3608,3 +3608,21 @@ pass unchanged, which is the check that pre-existing queues keep working.
 
 Try it: `/later anything`, `/fork`, then `tau delete --older-than 0` in a directory with an old session
 that has a prompt waiting.
+
+### 92. The delete line counted its messages twice
+
+Installing #98 and reading its output out loud found this:
+
+```text
+Deleted b1cb1cba… (2026-12-06 18:43) — (empty session), 0 messages messages, this directory.
+```
+
+`"{} {} messages"` with an argument that was already the plural word. The template and the argument each said `messages`, and a session with one message reads `1 message messages`. It has been in `tau delete` since that command was written, and no test quoted the line — which is the whole reason a sentence like that can live: the assertions were about which sessions went and how many bytes were freed, and nobody read what it said.
+
+One character-class of bug worth checking for rather than fixing once: the same doubling would apply to any `{n} {plural} noun` template, so the CLI was searched for that shape. One hit, this one.
+
+The test that went in asserts the count *and* the absence of the doubling — `!said.contains("messages messages")` — because "described once" is the property, and a test that only pinned `2 messages, this directory` would pass again if someone re-added the noun to the argument instead of the template.
+
+Found while verifying a different fix on the installed binary, which is the argument for verifying on the installed binary.
+
+Try it: `tau delete --yes <id>` on a session with one exchange.

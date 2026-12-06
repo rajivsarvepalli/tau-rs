@@ -263,7 +263,7 @@ async fn remove_one(manager: &SessionManager, session: &SessionInfo, yes: bool) 
     // count taken from a deleted session is a silent zero.
     let queued = tau_coding::session_manager::queued_prompts(&session.path, &session.id);
     let what = format!(
-        "{} ({}) — {}, {} {} messages, {}",
+        "{} ({}) — {}, {} {}, {}",
         session.id,
         format_time(session.updated_at),
         session.title(),
