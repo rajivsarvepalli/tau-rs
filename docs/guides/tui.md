@@ -86,6 +86,11 @@ paste belongs to a command, Enter first expands it for review.
   interrupted, so the conversation stays valid.
 - **Enter** sends your message as *steering*: the agent reads it after its current step.
 - **Alt+Enter** queues a *follow-up*: it runs when the agent would otherwise stop.
+- **`/later <prompt>`** hands a message in for when the session is quiet, and it outlives the run.
+  Steering and follow-ups belong to the run that is going and live in memory; `/later` is written to
+  the session file, so a prompt you handed in before closing Tau is still waiting when you reopen.
+  The session then says how many wait and runs nothing until the next settle, or until `/later run`.
+  Interrupting spends no part of it — a stop is a stop.
 - **Up** on an empty prompt takes back a queued message, to change it or drop it: the
   follow-up you queued last, or the steering message you queued last when no follow-up waits.
 - Interrupting gives queued messages back to you: they return to the prompt.

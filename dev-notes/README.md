@@ -3244,6 +3244,209 @@ mechanism is understood and not merely slept on.
 Phase 41 is the same lesson from the other side — *the same millisecond is not an ordering* — and
 it applies to a filesystem listing exactly as it does to two tasks finishing at once.
 
+### 83. A command typed slightly wrong names the one it meant
+
+`/resorces` was nobody's command, so it became a prompt: the model read a line beginning with a
+slash it had no way to decode, and answered *that*. The person got a reply to a question they had
+not asked, about a command they had already mistyped. `run_command`'s fallback has always been
+`NotACommand`, and for most of what arrives there it is the right answer — `/etc/hosts are world
+readable?` is a sentence about a file, and text that starts with a slash has to reach the model
+intact.
+
+So the work was to answer the typo while leaving the sentence alone, which is two rules rather than
+one:
+
+**Only a plain word is guessed at.** A name holding a slash, a backslash or a dot is a path or a
+file, and no distance measure gets to overrule that.
+
+**Distance alone, without the containment the model list uses.** The `nearest` helper of phase 81
+also matches a stem either way round, which is what makes `sonnet` answer with the `claude-sonnet-*`
+family. Loose among commands, that answers `/me is tired` with `/memory` — `me` is inside `memory`.
+A catalog of four hundred long names and a command list of thirty-five short ones are not the same
+problem, so `suggest::closest` is the same bound (`len / 3 + 1` edits, ties broken by the name) with
+containment left out. Both now live in one module with the reason written between them, because the
+interesting thing about the pair is which list gets which.
+
+The candidates are every name and alias a built-in command answers to plus every extension's, so a
+typo of an extension's `/greet` is answered with it, and arguments are carried into the suggestion —
+the line to type next is a whole line. An alias is named as the command it belongs to: showing
+`/exit or /quit` reads as a choice between two things that are not different.
+
+Five tests, four in `suggest.rs` and one through `run_command`. The disconnection check is
+asymmetric in a way worth noting: with `suggest_command` taken out, the mistyped-command assertions
+fail — while the five lines that must *not* be answered (`/etc/hosts …`, `/zebra`, `/no-such-command x`,
+`/me is tired`, and the existing `/no-such-command x` in the older test) pass with the fix in or out.
+A guard that only bites one way is not a guard, so the negatives are pinned in both modules.
+
+Try it: `tau`, then type `/resorces`.
+### 84. The commands that take a session take its name too
+
+Phase 71 let `--resume` open a session by the name it was given, and `tau rename` answered it too.
+`tau archive`, `tau unarchive` and `tau delete` did not, so one session had two fair ways to be
+named and three commands that would only hear one of them:
+
+```text
+$ tau archive "Payments retry"
+tau: invalid session id: Payments retry
+```
+
+An id cannot hold a space, which is precisely why a name can. The grammar rule that exists to stop
+`ab` being taken for the beginning of forty ids was being asked of a string that was never trying to
+be an id. The fix is phase 71's distinction again — ask the id rules only of something that could be
+an id, and reach for the name after the ids are done with, never before. `tau export` and `/resume`
+already worked that way; these three were the last ones out of step.
+
+`SessionManager::find` knew the name rule but searches saved sessions and then everything else,
+while `tau unarchive "old notes"` has to look in the archive and nowhere else. The pool is the
+command's business and the matching is the manager's, so `named(sessions, wanted)` exposes the name
+rule over a pool the caller picked. That is what lets each command keep its own refusal, and the
+refusals are the part worth writing down:
+
+| typed | answered |
+|---|---|
+| `tau delete "Payments retry"` while it is archived | it is archived: bring it back with `tau unarchive`, or say `--archived`. Nothing is deleted |
+| `tau archive "Payments retry"` when it is already archived | `Session Payments retry is already archived.` |
+| either, a name two sessions share | `More than one session is named tidy up: bbb-2, aaa-1. Name one by its id.` Nothing moves |
+| `tau archive "old notes"` from the wrong project | `Session old notes belongs to another directory. Run this where the session was made.` |
+
+The ambiguous row is the one that mattered. `tau delete` is the one command here that cannot be
+undone, and a name that fits two sessions used to be a grammar error; now it is a refusal that names
+both ids and leaves both files where they are. The person decides which conversation to lose, not
+whichever one the listing happened to sort first.
+
+Two tests. One walks a session through archive, back out — typed as `  payments   RETRY`, because
+that is what typing a name from memory does — and deletion by name, checking the wrong-state
+refusals on the way. The other gives two sessions one name and asserts nothing was deleted, nothing
+was archived, and that renaming one of them is what unlocks the other. Both fail against the code
+before the change: `subcommands.rs` was put back to main's with the tests left in, and they failed
+on their first assertions.
+
+Try it: `tau rename <id> three words`, then `tau archive "three words"`.
+
+### 85. A prompt handed in now, run when the session is quiet
+
+Tau already queues a message sent while the agent works — *steering*, which the agent reads after
+its current step, and a *follow-up*, which it reads when it would otherwise stop. Both are in memory
+and both belong to the run that is going. Two things they cannot do: run something when there is no
+run, and outlive `tau` closing. `/later <prompt>` is the third queue — written to the session file,
+spent one prompt per settle oldest first, and on reopen it *says* what waits rather than starting a
+run nobody asked for.
+
+**The queue is one entry, rewritten.** A custom entry of type `later` holds the prompts still
+waiting; the last one on the current line is the queue. Reading it through `custom_data`, which walks
+the branch the person is actually on, means an abandoned branch takes its queue with it the way it
+takes its messages: a prompt handed in before `/tree` went back is not something the new branch owes
+an answer to.
+
+**The drain hangs off the settle, not off a clock.** `release_or_next` is where a run already decides
+whether a message is waiting; when nothing was and the session goes free, the next queued prompt is
+started the way any other prompt is — through `start_or_queue`, so it claims the session under the
+same lock and the driver that just ended ends as it always does. There is no scheduler, no idle
+timeout, nothing that wakes up to poll. A settle is a real event in this program, so it is the only
+trigger.
+
+**An interrupt spends nothing.** A cancelled run already releases the session without taking a
+message, and the drain asks the same signal: an interrupt is the person saying *stop*, and the
+in-memory queues hand their messages back to the prompt. The durable queue is not handed back — it
+is the person's own note, kept until a settle that was not forced. Checked by taking only that guard
+out: `an_interrupted_run_leaves_the_queue_alone` fails and the other six pass, which is the shape of
+disconnection test worth having. With the whole drain removed the settle tests do not fail, they
+*hang*: they are waiting for a run that will now never start. A test that hangs when the feature is
+taken away is a test that would have passed silently against nothing.
+
+**`run` and `clear` are only commands when they stand alone or carry a number**, because the
+commonest thing worth queueing is an instruction that starts with a verb: `/later run the tests
+before merging` hands in a prompt, it does not start the queue.
+
+**The prompt leaves the file only after its run has started**, so the failure mode of a crash in
+between is the same question asked twice — visible in the transcript as a message — rather than one
+that vanished in silence.
+
+**It is deliberately not in `QueueUpdate`.** The queue events a frontend draws are messages the
+person can take back with Up; this is not one of those, and folding it in would make the interrupt
+promise something it does not do. Where it shows instead: `/later`, a line in `/session`, and the
+notice a reopened session opens with.
+
+Eight tests — seven in `session/tests/later.rs` over the real run machinery, and one through the
+binary, which queues in one process and finds the prompt in the next (`a_prompt_handed_in_with_later_waits_in_the_session_file`).
+
+Try it: `/later check the flaky test`, then ask something else; it runs when that settles. `/later`
+lists what waits, `/later run` starts one now, `/later clear` drops them.
+
+### 86. `/copy` says which answer it took
+
+`/copy` read the last assistant message and ignored its arguments. `/copy 3` copied the last answer,
+and nothing said so. That is the shape of bug that is not found where it is made: the clipboard *is*
+the interface, and what is on it is discovered later, in another program, by someone else.
+
+Two changes, one of them structural:
+
+**The line about what happened travels with the text.** `FrontendAction::Copy(String)` became
+`Copy { text, said }`, because the note was written in the terminal frontend — *"Copied the last
+answer to the clipboard."* — and once the command can take a number, that sentence is the frontend
+guessing about the session. It is the same reason `/export` hands back the path instead of letting a
+frontend invent a sentence about where the file went. Print mode says the line on standard error:
+standard output is the answer itself, and a script piping it somewhere must not have a note stuck to
+the front of it.
+
+**Refuse rather than do something slightly different.** A number nobody has is answered with how many
+answers there are and how the counting works; a word where a number goes is quoted back. `/copy` alone
+still behaves exactly as it did, including the old "There is no answer to copy yet".
+
+Counting is from the back — `/copy 1` is what `/copy` takes, and `/copy 3` of three is the first thing
+the session ever said — because "the last one" is what people reach for, and a number should mean
+*how far back* rather than an index into a list nobody has counted. It reads the active branch, so
+after `/tree` went back you copy what this branch answers: the same rule `/retry` and the context
+figures already follow.
+
+Three tests. The session one covers the numbering, both refusals, and that `/copy 1` and `/copy` take
+the same answer. The terminal one (`copying_an_earlier_answer_says_which_one_it_took`) is the reason
+for the struct change: it asserts the note on the screen is the note the command sent, which the
+frontend used to write for itself. The copy assertions in the older command test now pin the sentence
+as well as the text.
+
+Try it: ask two questions, then `/copy 2` — and then `/copy 7`.
+
+### 87. What a subagent spent reaches the totals that read the files
+
+Phase 78 wrote a child's figures into the session that asked for it, and said plainly in the same
+breath what that did *not* cover:
+
+> `/session` and `tau usage` count the sessions on disk, so neither includes these figures.
+
+Honest at the time, and the hole it described was still a hole: `tau usage`'s whole claim is what the
+saved sessions spent, and a parent session's file does hold what its children spent. A week of
+questions asked in clean rooms added up to less than it had cost, with a true sentence explaining why.
+
+**The shape is the convention, not the name.** The obvious version — usage recognises the entry type
+`subagent` — would put an extension's name in `tau-coding`, which cannot know which extensions a
+build has. So `stats::recorded_spend` reads any custom entry that carries `inputTokens` and
+`outputTokens` as numbers, with `responses`, `estimatedCost` and `model` optional beside them, and
+that is the whole contract. An extension that writes down what a model answered is counted without
+registering with the report; one that writes something else is not mistaken for a bill. A number
+spelled as `"8000"` is not a spend record either — guessing at a figure that was reported as text is
+how a total starts lying.
+
+**`UsageRecord` grew two fields** rather than gaining a parallel path through the addition, because a
+child's run *is* a response to be counted once and priced like any other: `responses` (one for a
+message, four for a run of four) and `recorded_elsewhere`, which is what lets the report say how much
+of its total came from sessions nobody can open. The existing rules then hold by construction: `--days`
+judges by the entry's timestamp, a fork that copies the record is counted once because the id is the
+same, and a model the catalog cannot price takes the cost off the row rather than understating it.
+
+**`/session` deliberately still totals only the conversation's own answers.** The child's work is not
+part of this branch, and `/subagents` is where it is listed. So the note the extension hands out now
+says where the figures *are* rather than only where they are not, and the closing line of
+`tau usage` stopped promising that `/session` shows "the same".
+
+Five tests: the child's four answers landing in the row for the model they ran on; a fork carrying the
+same record counted once; entries that merely look like figures (text numbers, unrelated data, a
+record missing one field) staying out; an unpriced child taking the total's cost off. `the_parts_and_the_branch_sum_are_the_same_addition`
+still passes untouched, which is the check that the two additions agree where they are meant to.
+
+Try it: ask a subagent something, then `tau usage` — the note about answers with no session file is
+the new line.
+
 ### 88. A command that takes nothing says so
 
 `/new take me back to the tests` started a new session. The rest of the sentence was dropped, and

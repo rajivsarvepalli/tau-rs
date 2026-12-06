@@ -198,7 +198,7 @@ async fn a_child_run_is_recorded_in_the_session_that_asked_for_it() {
     assert!(said.contains("scripted/scripted-model"), "{said}");
     assert!(said.contains("cost unknown"), "an unpriced model is not shown as free: {said}");
     // And it says where these numbers are *not*, which is the thing a person comparing costs needs.
-    assert!(said.contains("not saved") && said.contains("tau usage"), "the limits of the record: {said}");
+    assert!(said.contains("not saved") && said.contains("adds them in"), "the limits of the record, and where they end: {said}");
 
     // The question text lives in the session's own entries, so `tau sessions --query` and `/recall`
     // can find a session by a question it asked somewhere else.
