@@ -9,6 +9,7 @@
 
 mod commands;
 mod extension_session;
+mod later;
 mod lifecycle;
 mod local;
 mod model;
@@ -22,7 +23,7 @@ mod tree;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
@@ -370,6 +371,9 @@ pub(crate) struct Shared {
     pub queue_telling: tokio::sync::Mutex<()>,
     /// The queue may have changed since it was last looked at for a telling.
     pub queue_changed: AtomicBool,
+    /// Prompts handed in with `/later`, oldest first. The queue that runs when the session is
+    /// quiet, and that outlives a close because every change to it is written to the session file.
+    pub later: Mutex<VecDeque<later::LaterPrompt>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -849,6 +853,7 @@ impl CodingSession {
                 queue_told: Mutex::new((Vec::new(), Vec::new())),
                 queue_telling: tokio::sync::Mutex::new(()),
                 queue_changed: AtomicBool::new(false),
+                later: Mutex::new(VecDeque::new()),
                 options,
                 extensions,
             }
@@ -870,7 +875,26 @@ impl CodingSession {
         }
         session.append(settings, false).await;
         session.discover_model_limits();
+        // A prompt queued in an earlier life of this session still has its turn coming.
+        let waiting = session.load_later();
+        let count = waiting.len();
+        *lock(&session.shared.later) = waiting;
         session.emit(SessionEvent::SessionStart { reason, session_id: Some(session.session_id()) }).await;
+        // Said after the session has been announced, and said rather than run: opening a session to
+        // look at something else must not start a run nobody asked for. The next settle takes it
+        // from here, and `/later run` starts one for whoever would rather not wait.
+        if count > 0 {
+            session.notice(
+                NoticeLevel::Info,
+                format!(
+                    "{count} prompt{} queued with /later {} still waiting to run when this session is quiet. /later lists {}; `/later run` starts {} now.",
+                    if count == 1 { "" } else { "s" },
+                    if count == 1 { "is" } else { "are" },
+                    if count == 1 { "it" } else { "them" },
+                    if count == 1 { "it" } else { "one" }
+                ),
+            );
+        }
         Ok(session)
     }
 

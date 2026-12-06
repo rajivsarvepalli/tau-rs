@@ -48,6 +48,13 @@ pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
         &[],
         &["again", "regenerate", "redo"],
     ),
+    spec_with(
+        "later",
+        "/later [prompt|run [n]|clear]",
+        "Hand a prompt in now and run it when the session is quiet; without text, list what waits.",
+        &["queue"],
+        &["follow-up", "backlog", "todo"],
+    ),
     spec_with("fork", "/fork", "Copy this conversation into a new session and continue there.", &[], &["copy", "duplicate"]),
     spec_with("label", "/label [text]", "Bookmark this point of the conversation; without text, remove the bookmark.", &[], &["bookmark", "mark"]),
     spec_with("name", "/name <new name>", "Rename the current session.", &[], &["rename", "title"]),

@@ -292,7 +292,25 @@ fn the_slash_and_rpc_commands_are_the_python_versions_and_the_page_names_the_res
     only_here.sort_unstable();
     assert_eq!(
         only_here,
-        ["?", "context", "copy", "edit", "favorites", "find", "fork", "help", "label", "resources", "retry", "status", "think", "thinking", "trust"]
+        [
+            "?",
+            "context",
+            "copy",
+            "edit",
+            "favorites",
+            "find",
+            "fork",
+            "help",
+            "label",
+            "later",
+            "queue",
+            "resources",
+            "retry",
+            "status",
+            "think",
+            "thinking",
+            "trust"
+        ]
     );
     for name in &only_here {
         assert!(page.contains(&format!("`/{name}`")), "docs/upstream.md does not name /{name}, which only this version has");
