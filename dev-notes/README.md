@@ -3244,6 +3244,41 @@ mechanism is understood and not merely slept on.
 Phase 41 is the same lesson from the other side — *the same millisecond is not an ordering* — and
 it applies to a filesystem listing exactly as it does to two tasks finishing at once.
 
+### 83. A command typed slightly wrong names the one it meant
+
+`/resorces` was nobody's command, so it became a prompt: the model read a line beginning with a
+slash it had no way to decode, and answered *that*. The person got a reply to a question they had
+not asked, about a command they had already mistyped. `run_command`'s fallback has always been
+`NotACommand`, and for most of what arrives there it is the right answer — `/etc/hosts are world
+readable?` is a sentence about a file, and text that starts with a slash has to reach the model
+intact.
+
+So the work was to answer the typo while leaving the sentence alone, which is two rules rather than
+one:
+
+**Only a plain word is guessed at.** A name holding a slash, a backslash or a dot is a path or a
+file, and no distance measure gets to overrule that.
+
+**Distance alone, without the containment the model list uses.** The `nearest` helper of phase 81
+also matches a stem either way round, which is what makes `sonnet` answer with the `claude-sonnet-*`
+family. Loose among commands, that answers `/me is tired` with `/memory` — `me` is inside `memory`.
+A catalog of four hundred long names and a command list of thirty-five short ones are not the same
+problem, so `suggest::closest` is the same bound (`len / 3 + 1` edits, ties broken by the name) with
+containment left out. Both now live in one module with the reason written between them, because the
+interesting thing about the pair is which list gets which.
+
+The candidates are every name and alias a built-in command answers to plus every extension's, so a
+typo of an extension's `/greet` is answered with it, and arguments are carried into the suggestion —
+the line to type next is a whole line. An alias is named as the command it belongs to: showing
+`/exit or /quit` reads as a choice between two things that are not different.
+
+Five tests, four in `suggest.rs` and one through `run_command`. The disconnection check is
+asymmetric in a way worth noting: with `suggest_command` taken out, the mistyped-command assertions
+fail — while the five lines that must *not* be answered (`/etc/hosts …`, `/zebra`, `/no-such-command x`,
+`/me is tired`, and the existing `/no-such-command x` in the older test) pass with the fix in or out.
+A guard that only bites one way is not a guard, so the negatives are pinned in both modules.
+
+Try it: `tau`, then type `/resorces`.
 ### 84. The commands that take a session take its name too
 
 Phase 71 let `--resume` open a session by the name it was given, and `tau rename` answered it too.
