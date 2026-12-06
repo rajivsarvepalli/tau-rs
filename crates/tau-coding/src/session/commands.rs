@@ -15,6 +15,24 @@ fn message(text: impl Into<String>) -> CommandOutcome {
     CommandOutcome::Done(Some(text.into()))
 }
 
+/// What a person can copy: the answers this conversation has given, oldest first, with the empty
+/// ones left out — there is nothing to put on a clipboard in a turn that said nothing.
+fn copyable_answers(session: &CodingSession) -> Vec<String> {
+    session.messages().iter().filter_map(|message| message.as_assistant()).map(|answer| answer.text()).filter(|text| !text.trim().is_empty()).collect()
+}
+
+/// The `back`th answer counting back from the last, and the line that says which one it was. The
+/// count goes with the text because a number means nothing on its own: `/copy 2` of two answers is
+/// the *first* thing the session ever said.
+fn copy_answer(answers: &[String], back: usize) -> CommandOutcome {
+    let text = answers[answers.len() - back].clone();
+    let said = match back {
+        1 => format!("Copied the last of {} answers to the clipboard.", answers.len()),
+        back => format!("Copied the answer {back} back of {} to the clipboard.", answers.len()),
+    };
+    CommandOutcome::Frontend(FrontendAction::Copy { text, said })
+}
+
 /// One line of `/context`: the file, about how much it takes, and what share of the instruction
 /// text that is. The share is left out when there is nothing to share out, because "0%" of an
 /// empty context is a number with no meaning in it.
@@ -356,15 +374,26 @@ impl CodingSession {
             // the frame was, and where a thing scrolled to.
             "find" => CommandOutcome::Frontend(FrontendAction::Find(args.trim().to_owned())),
             "copy" => {
-                let last = self
-                    .messages()
-                    .iter()
-                    .rev()
-                    .filter_map(|message| message.as_assistant().map(|assistant| assistant.text()))
-                    .find(|text| !text.trim().is_empty());
-                match last {
-                    Some(text) => CommandOutcome::Frontend(FrontendAction::Copy(text)),
-                    None => message("There is no answer to copy yet."),
+                // `/copy` takes a number to count back through the answers, and says so when it is
+                // given anything else. Quietly copying the last answer in reply to `/copy 3` would
+                // be worse than refusing: the person pastes the wrong text somewhere and finds out
+                // later, from someone else.
+                let answers = copyable_answers(self);
+                let which = args.trim();
+                if answers.is_empty() {
+                    message("There is no answer to copy yet.".to_owned())
+                } else if which.is_empty() {
+                    copy_answer(&answers, 1)
+                } else {
+                    match which.parse::<usize>() {
+                        Ok(back) if (1..=answers.len()).contains(&back) => copy_answer(&answers, back),
+                        Ok(back) => message(format!(
+                            "There are {} answers in this conversation, so /copy {back} is none of them. `/copy` takes the last; `/copy {}` takes the first.",
+                            answers.len(),
+                            answers.len()
+                        )),
+                        Err(_) => message(format!("`/copy` takes a number to count back through the answers, not \"{which}\". `/copy` alone takes the last.")),
+                    }
                 }
             }
             "edit" => {
