@@ -3243,3 +3243,43 @@ mechanism is understood and not merely slept on.
 
 Phase 41 is the same lesson from the other side — *the same millisecond is not an ordering* — and
 it applies to a filesystem listing exactly as it does to two tasks finishing at once.
+
+### 87. What a subagent spent reaches the totals that read the files
+
+Phase 78 wrote a child's figures into the session that asked for it, and said plainly in the same
+breath what that did *not* cover:
+
+> `/session` and `tau usage` count the sessions on disk, so neither includes these figures.
+
+Honest at the time, and the hole it described was still a hole: `tau usage`'s whole claim is what the
+saved sessions spent, and a parent session's file does hold what its children spent. A week of
+questions asked in clean rooms added up to less than it had cost, with a true sentence explaining why.
+
+**The shape is the convention, not the name.** The obvious version — usage recognises the entry type
+`subagent` — would put an extension's name in `tau-coding`, which cannot know which extensions a
+build has. So `stats::recorded_spend` reads any custom entry that carries `inputTokens` and
+`outputTokens` as numbers, with `responses`, `estimatedCost` and `model` optional beside them, and
+that is the whole contract. An extension that writes down what a model answered is counted without
+registering with the report; one that writes something else is not mistaken for a bill. A number
+spelled as `"8000"` is not a spend record either — guessing at a figure that was reported as text is
+how a total starts lying.
+
+**`UsageRecord` grew two fields** rather than gaining a parallel path through the addition, because a
+child's run *is* a response to be counted once and priced like any other: `responses` (one for a
+message, four for a run of four) and `recorded_elsewhere`, which is what lets the report say how much
+of its total came from sessions nobody can open. The existing rules then hold by construction: `--days`
+judges by the entry's timestamp, a fork that copies the record is counted once because the id is the
+same, and a model the catalog cannot price takes the cost off the row rather than understating it.
+
+**`/session` deliberately still totals only the conversation's own answers.** The child's work is not
+part of this branch, and `/subagents` is where it is listed. So the note the extension hands out now
+says where the figures *are* rather than only where they are not, and the closing line of
+`tau usage` stopped promising that `/session` shows "the same".
+
+Five tests: the child's four answers landing in the row for the model they ran on; a fork carrying the
+same record counted once; entries that merely look like figures (text numbers, unrelated data, a
+record missing one field) staying out; an unpriced child taking the total's cost off. `the_parts_and_the_branch_sum_are_the_same_addition`
+still passes untouched, which is the check that the two additions agree where they are meant to.
+
+Try it: ask a subagent something, then `tau usage` — the note about answers with no session file is
+the new line.

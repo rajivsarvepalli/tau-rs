@@ -246,7 +246,7 @@ fn report(session: &ExtensionSession, arguments: &str) -> String {
 }
 
 /// The sentence that says where these numbers are, and where they are not.
-const USAGE_NOTE: &str = "A child's own session is not saved: this is what the session you are in kept about it. `/session` and `tau usage` count the sessions on disk, so neither includes these figures.";
+const USAGE_NOTE: &str = "A child's own session is not saved: this is what the session you are in kept about it. `/session` totals this conversation's own answers, so these figures are not in it; `tau usage` reads the session files and adds them in.";
 
 /// A phrase cut to fit one line, on a character boundary, with the cut marked.
 fn ellipsis(text: &str, limit: usize) -> String {
@@ -272,7 +272,8 @@ fn quoted(text: String) -> String {
 /// It is both the tool's `details` and a custom entry in the *parent's* session, which is the only
 /// place a child's spend is written down anywhere. The child is never saved, and Tau's own totals are
 /// read out of a session file, so without this a day of questions asked elsewhere would be invisible
-/// in `/session`, in the sidebar and in `tau usage` — a cost the person paid with no record of it.
+/// in `/session`, in the sidebar, and in any cost total that reads the files — a cost the person
+/// paid with no record of it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Run {

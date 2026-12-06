@@ -23,7 +23,7 @@ use tau_agent::session::parse_session;
 
 use crate::catalog::Cost;
 use crate::session_manager::SessionInfo;
-use crate::stats::{UsageRecord, response_cost, usage_records};
+use crate::stats::{UsageRecord, recorded_spend, response_cost, usage_records};
 
 /// What one row of the answer stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +81,7 @@ impl UsageRow {
     /// or `None` when it says nothing, which is the case that takes the row's cost away.
     fn add(&mut self, record: &UsageRecord, rates: Option<Cost>) {
         let usage = record.usage;
-        self.responses += 1;
+        self.responses += record.responses;
         self.input_tokens += usage.prompt_tokens();
         self.output_tokens += usage.output;
         self.cached_input_tokens += usage.cache_read;
@@ -138,6 +138,13 @@ pub struct UsageReport {
     /// Responses a second file also carried -- a fork and the session it came from -- and so were
     /// counted once rather than twice.
     pub shared_responses: u64,
+    /// Records of work that happened in a session that was never saved, kept in the file of the
+    /// session that asked for it: a subagent's run. They are in the totals; this says how much of
+    /// the total is that, because "this project spent $4" reads differently when $2 of it was
+    /// answers nobody will ever open a session for.
+    pub recorded_elsewhere: u64,
+    /// The responses those records stand for. One record is a whole run, not one answer.
+    pub recorded_responses: u64,
     /// Everything above, added together. Its `key` is the word `total`.
     pub total: UsageRow,
     pub rows: Vec<UsageRow>,
@@ -160,7 +167,10 @@ pub fn usage_over(sessions: &[SessionInfo], group: GroupBy, since_ms: Option<i64
         let read = parse_session(&text);
         report.sessions_read += 1;
         report.lines_skipped += read.skipped.len() as u64;
-        for record in usage_records(&read.entries) {
+        // The session's own responses first, then the records of work done in a session that was
+        // never saved. Both go through the same rules: a response with nothing in it is left out,
+        // `since_ms` judges by the entry that carries it, and an id counts once.
+        for record in usage_records(&read.entries).into_iter().chain(recorded_spend(&read.entries)) {
             if record.usage.prompt_tokens() == 0 && record.usage.output == 0 {
                 continue;
             }
@@ -174,6 +184,10 @@ pub fn usage_over(sessions: &[SessionInfo], group: GroupBy, since_ms: Option<i64
             let key = key_for(group, &record, session);
             let row = rows.entry(key.clone()).or_insert_with(|| UsageRow::new(&key));
             row.add(&record, pricing(&record.provider, &record.model, record.usage.prompt_tokens()));
+            if record.recorded_elsewhere {
+                report.recorded_elsewhere += 1;
+                report.recorded_responses += record.responses;
+            }
         }
     }
     report.rows = rows.into_values().collect();
@@ -391,5 +405,88 @@ mod tests {
         let session = fixture.write("one", &chain(vec![answered("priced", now_ms(), usage(0, 0)), answered("priced", now_ms(), usage(10, 1))])).await;
         let report = usage_over(&[session], GroupBy::Model, None, &rates);
         assert_eq!(report.total.responses, 1);
+    }
+
+    /// What the session that asked keeps about a run that has no file of its own: the shape the
+    /// subagents extension writes, which is the convention `recorded_spend` reads.
+    fn recorded(model: &str, at: i64, responses: u64, input: u64, output: u64, cost: Option<f64>) -> SessionEntry {
+        let data = serde_json::json!({
+            "task": "how does the retry loop actually work",
+            "outcome": "answered",
+            "model": model,
+            "responses": responses,
+            "toolCalls": 6,
+            "inputTokens": input,
+            "outputTokens": output,
+            "estimatedCost": cost,
+        });
+        let mut entry = SessionEntry::new(None, EntryKind::Custom { custom_type: "subagent".to_owned(), data });
+        entry.timestamp = at;
+        entry
+    }
+
+    #[tokio::test]
+    async fn a_run_that_was_never_saved_is_still_in_the_totals() {
+        let fixture = fixture();
+        let entries = chain(vec![answered("priced", now_ms(), usage(1_000, 100)), recorded("anthropic/priced", now_ms(), 4, 8_000, 400, Some(0.0312))]);
+        let session = fixture.write("asking", &entries).await;
+        let report = usage_over(&[session], GroupBy::Model, None, &rates);
+
+        // The child's answers belong to the model they ran on, whether or not a session file exists
+        // to show them: $ was spent by this project on that model.
+        assert_eq!(report.total.responses, 5, "the session's own answer, and the four the child paid for");
+        assert_eq!((report.total.input_tokens, report.total.output_tokens), (9_000, 500));
+        assert_eq!(report.rows.len(), 1, "one model, one row");
+        assert!(report.rows[0].estimated_cost.is_some_and(|cost| cost > 0.0), "{:?}", report.rows[0]);
+        assert_eq!(report.recorded_elsewhere, 1);
+        assert_eq!(report.recorded_responses, 4);
+    }
+
+    #[tokio::test]
+    async fn a_fork_vouches_for_the_same_run_once() {
+        let fixture = fixture();
+        let shared = chain(vec![answered("priced", now_ms(), usage(1_000, 100)), recorded("anthropic/priced", now_ms(), 4, 8_000, 400, None)]);
+        let parent = fixture.write("parent", &shared).await;
+        // `/fork` copies the parent's entries with their ids, the record of the child's run among
+        // them: the same rule that keeps a shared answer from being billed twice keeps this there.
+        let mut forked = shared.clone();
+        forked.push(answered("priced", now_ms(), usage(500, 50)));
+        let fork = fixture.write("fork", &forked).await;
+
+        let report = usage_over(&[fork, parent], GroupBy::Model, None, &rates);
+        assert_eq!(report.recorded_elsewhere, 1, "the record was seen once and dropped once");
+        assert_eq!(report.recorded_responses, 4);
+        assert_eq!(report.total.responses, 6, "two own answers, four the child paid for");
+        assert_eq!(report.total.input_tokens, 9_500);
+        assert_eq!(report.shared_responses, 2, "the copied answer and the copied record");
+    }
+
+    #[tokio::test]
+    async fn an_entry_is_only_a_spend_record_when_the_figures_are_figures() {
+        let fixture = fixture();
+        let text_figures = SessionEntry::new(
+            None,
+            EntryKind::Custom { custom_type: "something-else".to_owned(), data: serde_json::json!({ "inputTokens": "8000", "outputTokens": "400" }) },
+        );
+        let unrelated = SessionEntry::new(None, EntryKind::Custom { custom_type: "state".to_owned(), data: serde_json::json!({ "n": 1 }) });
+        let half_a_record = SessionEntry::new(None, EntryKind::Custom { custom_type: "notes".to_owned(), data: serde_json::json!({ "inputTokens": 5 }) });
+        let entries = chain(vec![answered("priced", now_ms(), usage(1_000, 100)), text_figures, unrelated, half_a_record]);
+        let session = fixture.write("one", &entries).await;
+
+        let report = usage_over(&[session], GroupBy::Model, None, &rates);
+        assert_eq!(report.recorded_elsewhere, 0, "a number written as text is not a number anyone reported");
+        assert_eq!(report.total.responses, 1);
+        assert_eq!(report.total.input_tokens, 1_000);
+    }
+
+    #[tokio::test]
+    async fn a_record_for_a_model_with_no_price_takes_the_cost_off_the_total() {
+        let fixture = fixture();
+        let entries = chain(vec![answered("priced", now_ms(), usage(1_000, 100)), recorded("anthropic/unlisted-model", now_ms(), 2, 100, 20, None)]);
+        let session = fixture.write("one", &entries).await;
+        let report = usage_over(&[session], GroupBy::Model, None, &rates);
+
+        assert_eq!(report.total.responses, 3, "it was spent whether or not the catalog can price it");
+        assert_eq!(report.total.estimated_cost, None, "and the total says it has no figure rather than a small one");
     }
 }
