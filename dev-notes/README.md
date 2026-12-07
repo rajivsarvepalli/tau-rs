@@ -3626,3 +3626,44 @@ The test that went in asserts the count *and* the absence of the doubling — `!
 Found while verifying a different fix on the installed binary, which is the argument for verifying on the installed binary.
 
 Try it: `tau delete --yes <id>` on a session with one exchange.
+
+### 93. The README's feature list caught up with the code
+
+"What Tau can do" was seven bullets, and they were still the seven written on 4 December. Thirty-seven
+pull requests have merged since (#63 to #99), and the README named none of what they added: no
+`/later`, no `/find`, no `tau usage`, no `--output`, no steering, no image attachments, no
+`/resources`, no subagents. Nothing noticed, because the only things the docs tests assert about the
+README are the count of example extensions, that every page under `docs/` is linked from it, and that
+its harness example matches the compiled doc comment. Prose is checked by nothing, and prose about
+features is the prose that goes stale fastest, because the features keep arriving.
+
+The section is now seven groups — talking to Tau, the tools, the interface, sessions and what they
+cost, providers and models, context and what it costs, extensions, and one on what happens when a part
+fails — with a bullet list under each. Every line in it was read out of something: `tau --help` and
+`crates/tau-cli/src/args.rs` for the flags, `BUILTIN_COMMANDS` for the commands (thirty-four),
+`docs/reference/tools.md` for the tools, `tau providers --json` under a fresh `TAU_HOME` for the
+providers (thirty rows: the catalog's twenty-nine and the llama.cpp integration), and a listing of
+`extensions/` for the examples (twenty-three, which a test does hold the README to).
+
+Three claims had gone stale rather than missing:
+
+- **The toolchain** said Tau was built and tested with Rust 1.97. It says 1.100 now, which is what
+  built it here, and keeps the honest half: the manifests declare 1.89, and nothing older than 1.97
+  has been tried.
+- **The size** said "a small codebase" and gave no figure. `tau-agent`'s sources are under 5,000
+  lines and `tau-coding`'s are about 30,000, which is the true sentence, and more useful than the
+  adjective on a page whose claim is that the code can be read.
+- **The provider count** read "twenty-nine built-in providers, including Bedrock": right as a total,
+  wrong as a story. `docs/upstream.md` says the catalog is the Python version's twenty-eight carried
+  over as data *plus* Bedrock, and that is worth saying because it is the reason the number is what
+  it is.
+
+One wrong claim was introduced by this change and caught before it was committed. It said "one run can
+refuse to be summarized at all", which reads entry 80's title backwards: `--no-auto-compact` refuses
+*automatic* compaction and nothing else, and `/compact` and the recovery after an overflow still work,
+because those are decisions a person or a failure made rather than the scheduler's. A feature
+summarized from its name is how this happens; the sentence was rewritten against the entry and the
+flag's own text in `docs/reference/cli.md`.
+
+Try it: read the section against `tau --help`, then `cargo test -p tau-coding --test docs`, which is
+what keeps the three checkable parts of this page from drifting again.
