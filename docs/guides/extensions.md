@@ -81,8 +81,11 @@ holds back shell commands that are hard to undo. The rest are named for what the
   pins in `.tau/pins` or with `/pin`.
 - [handoff](../../extensions/handoff/src/lib.rs) writes the session out as a digest a person can
   hand to someone else, made from the record rather than from a summary.
-- [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
-  and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
+- [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome.
+  It starts the Chrome or Chromium it can find, or the one `TAU_BROWSER_EXECUTABLE` names, which is how
+  a machine whose browser sits under another name gets it to work; when neither starts, the tool says
+  so and points at that variable.
+- [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
 Most are one short file with their tests. Browser, memory, search, checkpoints, background and recall
 are larger and bring in a crate of their own.

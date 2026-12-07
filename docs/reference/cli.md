@@ -101,12 +101,18 @@ input or output is not a terminal, it runs the prompt and exits
 
 | Variable | Meaning |
 |---|---|
-| `TAU_HOME` | Tau's home directory, instead of `~/.tau`. It must be an absolute path. |
-| `NO_COLOR` | When set, print mode writes no colors. |
-| `TAU_OFFLINE` | Set to `1` for what `--offline` does. |
+| `TAU_HOME` | Tau's home directory, instead of `~/.tau`. It must be an absolute path; an empty value is the same as not setting it. |
+| `NO_COLOR` | When set, print mode writes no colors. Colors are only written when standard error is a terminal and `--output` is not in play, either way. The interface is not affected: its colors come from the theme. |
+| `HOME`, `USERPROFILE` | Where `~/.tau` and `~/.agents` are looked for when `TAU_HOME` is not set: `HOME` on Unix, `USERPROFILE` on Windows. An empty `HOME` on Unix means `/`, as it does for the shell. |
+| `TAU_OFFLINE` | Set it to anything except an empty value, `0`, `false` or `no`, for what `--offline` does. |
 | `LLAMA_BASE_URL`, `LLAMA_API_KEY` | The local llama.cpp server and its optional key. See [local models](../guides/local-models.md#connect-and-choose-a-model). |
+| `TAU_OAUTH_CALLBACK_HOST` | The address an account login binds its callback to, instead of `127.0.0.1`. For the machine where the browser is not local: WSL2, a container, a remote host. See [when the browser is not on this machine](../guides/providers-and-models.md#when-the-browser-is-not-on-this-machine). |
+| `TAU_BROWSER_EXECUTABLE` | The Chrome or Chromium to start for the [browser example extension](../guides/extensions.md), when no browser is found on `PATH`. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | The proxies model requests, logins and catalog refreshes go through, and the hosts that skip them. Each is also read in lowercase, and the system's own proxy settings are used on macOS and Windows. See [through a proxy](../guides/providers-and-models.md#through-a-proxy). |
+| `PATH` | Searched for `bash` by the `bash` tool. Where there is no `bash`, the system shell answers: `cmd.exe` on Windows, `/bin/sh` elsewhere. |
 | `TAU_SOURCE` | The Tau source tree `tau install` builds against, when it is not where your `tau` was built. |
 | `TAU_NO_HANDOVER` | When set, `tau` does not start the build that `tau install` made. |
 | `TAU_FAKE_PROVIDER` | The path of a JSON script of model answers. Tau then runs without a real model; see [testing](../internals/testing.md). |
+| `TAU_PYTHON_SOURCE` | A checkout of the Python version, for regenerating the reference fixture the difference tests run against; see [testing](../internals/testing.md). |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... | API keys. `tau providers` shows the variable each provider reads. |
 | `AWS_PROFILE`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, ... | AWS credentials and region for [Amazon Bedrock](../guides/providers-and-models.md#amazon-bedrock). |
