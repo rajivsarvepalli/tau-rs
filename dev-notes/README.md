@@ -421,6 +421,7 @@ fails and the claim in these files goes out of date loudly instead of quietly. A
 is real rather than rhetorical: that one panic, on that one platform, can leave a terminal in the
 alternate screen, which is listed under "Platforms" in the differences rather than left for a user to
 find.
+
 ### 12. A search tool
 
 The four built-in tools can read a file, write one, edit one and run a command. They cannot
@@ -529,6 +530,7 @@ way:
 `/plan` with no word toggles and says which way; `/plan maybe` is refused rather than guessed at,
 because guessing wrong about a mode switch is a surprise in the worst direction. A reload rebuilds
 what is registered, and the mode a person switched is deliberately not one of those things.
+
 ### 16. Which sessions say it: `session_search`, and `tau sessions --query`
 
 The listing answers *what sessions has this project had*. It does not answer *in which of them did
@@ -3279,6 +3281,7 @@ fail — while the five lines that must *not* be answered (`/etc/hosts …`, `/z
 A guard that only bites one way is not a guard, so the negatives are pinned in both modules.
 
 Try it: `tau`, then type `/resorces`.
+
 ### 84. The commands that take a session take its name too
 
 Phase 71 let `--resume` open a session by the name it was given, and `tau rename` answered it too.
@@ -3667,3 +3670,41 @@ flag's own text in `docs/reference/cli.md`.
 
 Try it: read the section against `tau --help`, then `cargo test -p tau-coding --test docs`, which is
 what keeps the three checkable parts of this page from drifting again.
+
+### 94. The markup that got lost in three edits, and a test to keep it lost
+
+Nine places in three documents had Markdown that renders wrong or reads wrong. Two of them changed
+what a reader gets.
+
+**A section that lost its own text.** `## When saving fails` in [the sessions guide](../docs/guides/sessions.md)
+had two things to say: that a session file which cannot be written is reported once and caught up
+later, and that a file which no longer reads as a session is named by `tau doctor`. The second was
+added by entry 82's change, and it was inserted as a subsection *directly under the parent heading*,
+with the parent's own paragraphs left sitting inside it and three blank lines where its lead used to
+be. So a reader who came for "my session is not saving" landed on "what happens to a file that reads
+as nothing", which is a different question with a different answer. The orphaned text now has its own
+`### When the file cannot be written`, which also gives it an anchor to link to.
+
+**A link that was not a link.** [the extensions guide](../docs/guides/extensions.md) had its link to
+the `search` example wrapped in backticks, so the reader sees the literal text of a path where the
+word "search" should be clickable. The link sweep in this file's own tests never noticed, because the
+sweep checks that the *target* exists — and it does; only the markup was broken.
+
+The other seven were a heading starting on the line after a paragraph, or a run of blank lines wide
+enough to look like a hole where something used to be: correct CommonMark, since an ATX heading may
+interrupt a paragraph, and not how any other heading in these files is written.
+
+The class of thing is worth a check rather than a fix, so there is one now:
+`the_documents_are_markdown_that_renders_as_written` walks the same file list as the link sweep — the
+README, everything under `docs/`, everything under `dev-notes/` — skipping fenced blocks, and asserts
+three things. No three blank lines in a row. No heading with a paragraph directly above it. No link
+inside a code span, which is found by taking each run of text that sits between two runs of the same
+number of backticks and looking for the three characters that make a Markdown link — because a span
+delimited by two backticks is invisible to a split on single ones, and a span that shows a reader the
+source of a path is exactly the thing worth finding.
+
+It was verified the only way that means anything: the three files were checked out as they were on
+`main`, and the test listed all nine places, with their file and line, before the fixes went back.
+
+Try it: `cargo test -p tau-coding --test docs`, then `git log -p docs/guides/sessions.md` and read
+entry 82's insertion of that subsection.
