@@ -41,6 +41,9 @@ consumer handles it the same way it handles success.
 
 An adapter is small because the builder and the driver do the bookkeeping: it maps the
 vendor's request format, and feeds the vendor's stream fragments to the builder.
+**[Providers, from the inside](providers.md)** follows one request through that machinery: what the
+stream contract obliges an adapter to emit, what the driver retries and when it refuses to, and how
+a new protocol gets in.
 
 ## tau-agent: the brain
 

@@ -3626,3 +3626,53 @@ The test that went in asserts the count *and* the absence of the doubling — `!
 Found while verifying a different fix on the installed binary, which is the argument for verifying on the installed binary.
 
 Try it: `tau delete --yes <id>` on a session with one exchange.
+
+### 96. A page for how a provider request actually goes
+
+`docs/internals/` had the agent loop, the extension runtime's testing, the design principles and a
+frontend guide, and nothing between the layers and the wire. A question like *why did that request
+wait 250 milliseconds and try three times* had no page: the retry policy lives in `retry.rs` and
+`providers/driver.rs`, was proved by tests, and was written down nowhere a reader would look. The one
+sentence that came closest is in the architecture overview — "What every HTTP adapter shares:
+sending, retrying, reading the stream, cancelling" — which is true and useless as an explanation.
+
+[Providers, from the inside](../docs/internals/providers.md) is that page. It was written by reading
+the layer, and every figure in it came from the code rather than from memory:
+
+- **The stream contract**, including the reason `--mode json` does not look like what the interface
+  draws: every event carries a snapshot of the message so far, the snapshots are cheap in a process
+  (reference counted, copy on write) and quadratic on a wire, so they are omitted from JSON.
+- **What the builder exists to enforce**: block indexes no adapter touches by hand, text and
+  thinking as sequential blocks or as two channels, an id or name that arrives empty never replacing
+  one that arrived first — the Python version's issue 815, fixed here in one place — arguments kept
+  under `_raw_arguments` when they will not parse rather than run as nothing, and a live snapshot
+  re-parsed eagerly to 4 KiB and then every 2 KiB so a long `write` costs linear.
+- **The retry table**, which is the part people ask about: three attempts, 250 ms doubling to a cap,
+  the statuses worth repeating, a `Retry-After` honoured to 60 s and a longer one refused, a quota
+  message never retried because repeating cannot refill it, the nine names that make an in-stream
+  error transient, a stream that ends early counted as an incomplete one — and the rule above all of
+  them, that nothing is retried once any output has been yielded, so visible text and tool calls are
+  never duplicated.
+- **Two conversions that leave a trace in a transcript**: the exact sentence a model is given instead
+  of an image it cannot see, and the `tc_` prefix that appears on a tool-call id too strange to
+  survive another provider's rules.
+- **How a protocol gets in**, at three levels: a table in `config.toml`, a `ModelProvider` from an
+  extension, or an adapter module — with the note that a parser's `end` defaults to *the body stopped
+  before the terminal marker*, so an adapter that forgets its own finish gets the pessimistic answer.
+
+Three things were wrong in the first draft and are right now, each caught by going to the code it
+described: the trait was said to have three methods where it has one required and two defaulted;
+`driver::run` was written as `driver::stream`; and the Bedrock paragraph claimed the credential chain
+resolves SSO until the second read of `aws.rs`, where it says plainly that it does not. A page about
+a layer should not be written from the memory of reading that layer.
+
+The page deliberately does not repeat the file inventory in the architecture overview, which already
+lists what lives where; it links there and keeps a reading order instead. The overview points back.
+
+Try it: read the retry table against `crates/tau-ai/src/providers/driver.rs`, then
+`cargo test -p tau-ai`. Almost every row has a test behind it — `retry.rs` for the arithmetic, an
+overloaded Anthropic stream and a throttling Bedrock frame in the adapter tests for in-stream
+transients, and `driver_http.rs` for the rule above the rest, that a stream which already produced
+output is not repeated. One row does not: the ceiling that turns a `Retry-After` of more than a minute
+into a *failure* rather than a long wait is decided in `driver.rs` and asserted nowhere. Its neighbour,
+that the wait itself is clamped to 60 seconds, is tested. Writing the page is how that was found.
