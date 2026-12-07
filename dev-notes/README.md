@@ -3626,3 +3626,63 @@ The test that went in asserts the count *and* the absence of the doubling — `!
 Found while verifying a different fix on the installed binary, which is the argument for verifying on the installed binary.
 
 Try it: `tau delete --yes <id>` on a session with one exchange.
+
+### 95. Every variable Tau reads is a variable Tau documents
+
+The references were checked against the code by walking the code, and the walk found that the
+documentation had a hole exactly where a reader needs it most: the variables that decide whether a
+login or a request can reach the network at all.
+
+**Two variables were named nowhere.** `TAU_OAUTH_CALLBACK_HOST` is read by
+[the OAuth module](../docs/guides/providers-and-models.md) at `oauth.rs:268` and is the difference
+between a login that finishes and a login that sits waiting inside WSL2, a container, or an SSH
+session — the redirect always comes back to `localhost`, which is a different machine in each of
+those. `TAU_BROWSER_EXECUTABLE` is how the `browser` example is told which Chrome to start, and the
+tool's own failure message names it, so the program was pointing users at a variable no document
+described.
+
+**One documented rule was narrower than the code.** `docs/reference/cli.md` said `TAU_OFFLINE` is
+"set to `1`". Anything works except an empty value, `0`, `false` or `no` — `TAU_OFFLINE=yes` has
+worked since the variable was written, and the reference made it look like a mistake.
+
+**The login mechanics had no page at all**, though they are the part a person most often has to
+work around: the port each account login listens on (1455 for Codex, 53692 for Anthropic, none for
+Copilot, which takes a device code), that the URL is printed before anything is opened and opening
+the browser is best effort, that the paste-back accepts a whole redirect URL, a query string, a code
+with a `state` after a `#`, or a bare code, and that the `state` is checked so an old paste is
+refused rather than spent. The stored expiry is pulled back five minutes and the last minute of that
+counts as expired too, which is why a login quietly renews itself instead of failing mid-run.
+
+**Proxies were proven rather than assumed.** `tau-ai`'s client is built with `system-proxy`, but
+logins and catalog refreshes build their own `reqwest` clients, and "the environment is honoured
+everywhere" is the kind of sentence that is only worth writing after it has been watched. It was set
+to a port where nothing listens and two commands were run: a catalog refresh and a print-mode model
+request. Both answered `tunnel error: failed to create underlying connection: tcp connect error:
+Connection refused` — proxied, and refused by the client, with no word about proxies anywhere in the
+message. That last part became the second bullet of the new section, because a dead proxy set in the
+environment looks exactly like an outage, and `tau doctor` cannot tell you which: it reads
+configuration and has never sent a request. The AWS credential chain's `AWS_DEFAULT_PROFILE`,
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`, and `bash` being found by searching `PATH`,
+went in beside them.
+
+The check is `every_variable_tau_reads_is_a_variable_the_documents_name`: it walks `crates/*/src` and
+`extensions/*/src`, cuts each file at its `#[cfg(test)]` module and skips anything named `tests`,
+takes the names out of `env::var`, `env::var_os`, the credential chain's own `env(` helper, its
+`home_file(`, and any `const *_ENV: &str`, and requires each to be named by some document — with
+word boundaries, because `HOME` is a substring of `TAU_HOME` and only one of the two is read by
+`paths.rs`. Twenty-three names come out, and all twenty-three are documented now.
+
+Two things it cannot see are said in its own comment rather than left as a false comfort: the proxy
+variables live in a table of names and scopes that is iterated, and the home directory is chosen by
+a `cfg!` between `HOME` and `USERPROFILE`. Both are written into the references by hand. It also
+distinguishes a read from a write, because `.env("CARGO_TARGET_DIR", target)` on a `Command` — which
+is how `tau install` sends a build's artifacts to `~/.tau/extensions/target` — matched the same
+opening as the credential chain's `env("AWS_PROFILE")`. The first version of the check flagged
+`CARGO_TARGET_DIR` as undocumented, which was the check being wrong, not the documentation.
+
+It was verified by making a variable up: `std::env::var("TAU_NOT_A_REAL_VARIABLE")` was added to
+`config.rs`, the test named it and the file that read it, and it went back to green when the line
+came out.
+
+Try it: `HTTPS_PROXY=127.0.0.1:1 tau update --models` and read what comes back, then
+`cargo test -p tau-coding --test docs`.
