@@ -238,6 +238,7 @@ The [files reference](../reference/files.md#a-home-shared-with-the-python-versio
 rest of what the two versions share.
 
 ## When saving fails
+
 ### When a file stops being a session
 
 A listing answers "what files are in this folder that read as sessions". A file that reads as
@@ -248,7 +249,7 @@ the lines it had to skip. Skipped lines on their own are not damage: a session o
 holds entries this version does not read, and one damaged line in the middle of a file costs that
 line and not the session.
 
-
+### When the file cannot be written
 
 If the session file cannot be written (a full disk, a lost network mount), Tau tells you once
 and keeps working. What it could not save is written, in order, with the next entry that can
