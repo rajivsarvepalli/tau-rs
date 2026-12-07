@@ -3770,8 +3770,48 @@ came out.
 Try it: `HTTPS_PROXY=127.0.0.1:1 tau update --models` and read what comes back, then
 `cargo test -p tau-coding --test docs`.
 
+### 96. A changed file is not a question for the clock
 
-### 96. A page for how a provider request actually goes
+A documentation-only pull request went red on the Linux runner:
+
+```text
+a write over a stale reading ran: "Successfully wrote to /tmp/.tmpqk1wSQ/project/notes.md."
+```
+
+`a_file_that_changed_after_it_was_read_is_not_the_file_that_was_read` writes a file, has the model read
+it, writes something else over it, and asks for a `write` that must be refused. The refusal did not
+happen, so a guard failed to guard — in a test, but a test whose whole subject is the case where a
+person's editor saves over the model's picture of a file.
+
+The guard compares two numbers: the file's modification time truncated to milliseconds, and the
+timestamp of the reading that covered it. Entry 78's change had already taught it that *equality* means
+"moved", because a write landing in the same millisecond as a reading says nothing about which came
+first. What had not been faced is the case the runner hit: a filesystem whose modification time is
+coarser than a millisecond stamps a later write at an *earlier* time than the reading, and "earlier" is
+what the comparison calls unchanged. A file written at 10:00 and read at 10:05 has not moved, so earlier
+has to mean unchanged for the guard to be usable at all — but on such a filesystem the test cannot tell
+the two cases apart, because the test is asking the clock which came first and the clock was never told.
+
+The test now says. `written_after_reading` sets the modified file's mtime one second forward, which is
+decisive at any granularity from nanoseconds to whole seconds:
+
+- With the helper, 13 of 13 tests pass on this machine, and the Linux case can no longer arise.
+- With the helper turned to *minus* one second, reproducing the coarse filesystem on macOS, the test
+  fails with the runner's exact message. So the helper is what carries it, not the machine being quick
+  that day.
+
+The limitation is written where it belongs, in `step()`, rather than left for the next runner to
+rediscover: an earlier mtime is taken as unchanged, which costs the guard its bite once per file, only on
+a filesystem with coarse timestamps. The tie unit tests from entry 78 still cover the equal case in both
+directions — a reading may have been raced, a write was not.
+
+The comment block in `step()` also had the same lesson written twice, in two wordings, left one above the
+other by the two fixes that learned it. One version now says it, with the coarse case added.
+
+Try it: `cargo test -p tau-ext-seen-before-write --test seen`, and for the interesting version, change
+`from_secs(1)` to a subtraction and watch the guard stop guarding.
+
+### 97. A page for how a provider request actually goes
 
 `docs/internals/` had the agent loop, the extension runtime's testing, the design principles and a
 frontend guide, and nothing between the layers and the wire. A question like *why did that request

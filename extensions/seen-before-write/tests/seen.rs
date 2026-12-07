@@ -20,6 +20,21 @@ use tau_ext_seen_before_write::extension;
 
 const REAL: &str = "what was really there\n";
 
+/// Move a file's modification time a second into the future, so that a comparison of milliseconds is
+/// decided by the test rather than by the clock.
+///
+/// The guard compares the file's mtime, truncated to milliseconds, with the timestamp of the reading
+/// that covered it. On a filesystem whose modification time is coarser than a millisecond, a write that
+/// happened *after* the reading can carry a stamped time *earlier* than the reading's, and then
+/// "unchanged" is all the guard can see. That is how
+/// `a_file_that_changed_after_it_was_read_is_not_the_file_that_was_read` failed on a Linux runner while
+/// passing on every machine that ran it first: the test was asking the clock which of two things came
+/// first, and the clock had not been told.
+fn written_after_reading(path: &std::path::Path) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)).unwrap();
+}
+
 #[tokio::test]
 async fn a_file_nobody_has_seen_cannot_be_written_over() {
     let scripted = session([FakeTurn::tool_call("write", json!({"path": "notes.md", "content": "guessed\n"})), FakeTurn::text("done")]).await;
@@ -99,6 +114,7 @@ async fn a_file_that_changed_after_it_was_read_is_not_the_file_that_was_read() {
     // picture of a file that no longer exists, which is the case a file name in the conversation
     // cannot tell anything about.
     std::fs::write(scripted.cwd.join("notes.md"), "someone else changed it\n").unwrap();
+    written_after_reading(&scripted.cwd.join("notes.md"));
     scripted.ask("now write it").await.unwrap();
 
     let results = scripted.tool_results();
