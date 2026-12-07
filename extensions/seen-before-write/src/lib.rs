@@ -204,15 +204,17 @@ fn step(whole: bool, shown: i64, written: Option<i64>, wrote_it: bool) -> Shown 
     //
     // A file whose last write is in the *same millisecond* as the reading, however, says nothing
     // about which came first -- and the question this answers is whether the model's picture is
-    // still current. So the comparison is `>=`, failing closed: being wrong in that direction costs
+    // still current. So equality counts as moved, failing closed: being wrong in that direction costs
     // one extra `read`, while being wrong the other way overwrites a change somebody made, which is
-    // the whole reason the extension exists. Not a theoretical worry -- on a busy runner the test
-    // `a_file_that_changed_after_it_was_read_is_not_the_file_that_was_read` wrote its file in the
-    // millisecond the read finished, the strict `>` found nothing moved, and the write ran.
-    // A file whose last write is in the *same millisecond* as the reading says nothing about which
-    // came first, so equality counts as moved: being wrong that way costs one extra `read`, being
-    // wrong the other way overwrites a change somebody just made. That is what a strict `>` got
-    // wrong on a busy runner.
+    // the whole reason the extension exists. That is what a strict `>` got wrong on a busy runner,
+    // where the write landed in the millisecond the read finished and nothing looked moved.
+    //
+    // A last-write time *earlier* than the reading is taken as unchanged. That is right for the
+    // ordinary case -- a file written at 10:00 and read at 10:05 has not moved -- and wrong on a
+    // filesystem whose modification time is coarser than a millisecond, where a write that came after
+    // the reading can be stamped before it. The limit is known rather than assumed away, and the
+    // tests set the file's time instead of asking the clock: see `written_after_reading` in
+    // `tests/seen.rs`.
     //
     // Equality is *expected*, though, when the covering answer was itself a write -- the file's
     // last-write time is that write's own timestamp, by construction. Counting it as moved made the
