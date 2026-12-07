@@ -760,3 +760,206 @@ fn the_files_reference_describes_the_files_as_they_are() {
     let common = rows_by_name(section).into_iter().filter(|(_, cells)| cells.len() == 2).map(|(name, _)| name).collect::<Vec<_>>();
     assert_eq!(common, ["id", "parentId", "timestamp", "type"]);
 }
+
+/// The code spans of one line: every run of text between two runs of the same number of
+/// backticks, which is how Markdown delimits them. `backticked`, which splits on single
+/// backticks, cannot see a span delimited by two of them, and a span that shows a reader the
+/// source of a link is exactly the thing worth finding.
+fn code_spans(line: &str) -> Vec<String> {
+    let mut spans = Vec::new();
+    let bytes: Vec<char> = line.chars().collect();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != '`' {
+            index += 1;
+            continue;
+        }
+        let mut length = 0;
+        while index + length < bytes.len() && bytes[index + length] == '`' {
+            length += 1;
+        }
+        let opening = index;
+        let mut search = index + length;
+        let mut closed = None;
+        while search < bytes.len() {
+            if bytes[search] == '`' {
+                let mut run = 0;
+                while search + run < bytes.len() && bytes[search + run] == '`' {
+                    run += 1;
+                }
+                if run == length {
+                    closed = Some(search);
+                    break;
+                }
+                search += run;
+                continue;
+            }
+            search += 1;
+        }
+        match closed {
+            Some(end) => {
+                spans.push(bytes[opening + length..end].iter().collect());
+                index = end + length;
+            }
+            // An unclosed run is not a span; whatever follows is prose.
+            None => index += length,
+        }
+    }
+    spans
+}
+
+/// The shape of a Markdown page: a heading that starts on the line after a paragraph, a run of
+/// blank lines wide enough to look like a hole where a section used to be, and a link written
+/// inside a code span are all invisible to every tool in this chain. They render, they pass every
+/// other test here, and the reader gets a page with a link that is literal text and a section whose
+/// headings sit on top of each other.
+///
+/// This found three in one pass: a `[search](…)` wrapped in backticks, so it never became a link;
+/// and a `## When saving fails` whose own text had been orphaned under a subsection that a later
+/// edit had inserted above it, which is how a page ends up answering a question nobody asked.
+#[test]
+fn the_documents_are_markdown_that_renders_as_written() {
+    let mut problems: Vec<String> = Vec::new();
+    for file in markdown_files() {
+        let source = std::fs::read_to_string(&file).unwrap();
+        let relative = file.strip_prefix(root()).unwrap().display().to_string();
+        let mut inside_fence = false;
+        let mut blanks = 0;
+        for (number, line) in source.lines().enumerate() {
+            let number = number + 1;
+            if line.trim_start().starts_with("```") {
+                inside_fence = !inside_fence;
+                blanks = 0;
+                continue;
+            }
+            if inside_fence {
+                continue;
+            }
+            if line.trim().is_empty() {
+                blanks += 1;
+                if blanks == 3 {
+                    problems.push(format!("{relative}:{number}: three blank lines in a row"));
+                }
+                continue;
+            }
+            // A heading with a paragraph above it: valid CommonMark, and the sign of a section
+            // that was inserted without the blank line its neighbours have.
+            if line.starts_with('#') && number > 1 && !source.lines().nth(number - 2).unwrap_or("").trim().is_empty() {
+                problems.push(format!("{relative}:{number}: heading {line:?} starts with no blank line above it"));
+            }
+            // A link inside one code span is text, not a link. `backticked` takes every other
+            // run between backticks, which is exactly the span a reader would see as code.
+            for span in code_spans(line) {
+                if span.contains("](") && span.contains('[') {
+                    problems.push(format!("{relative}:{number}: a link is inside a code span: {span:?}"));
+                }
+            }
+            blanks = 0;
+        }
+    }
+    assert!(problems.is_empty(), "these documents need a blank line or a link let out of its backticks:\n{}", problems.join("\n"));
+}
+
+/// Every environment variable the program reads is a variable the documentation names.
+///
+/// A variable is a name the person has to know. When it is read by a call three crates away, the
+/// documentation can go silent about it, and a silent variable is one nobody can use. Two were
+/// found this way the day this check was written: the host an account login binds its callback to,
+/// which is the difference between a login that finishes and one that sits waiting inside WSL2 or a
+/// container, and the browser the `browser` example starts.
+///
+/// What it cannot see is a name assembled at runtime. The proxy variables are held in a table of
+/// `(names, scope)` pairs and iterated, and the home directory is read through a `cfg!` that picks
+/// `HOME` or `USERPROFILE`; both are listed in the references by hand, next to the ones this walk
+/// proves.
+#[test]
+fn every_variable_tau_reads_is_a_variable_the_documents_name() {
+    let mut reads: Vec<(String, String)> = Vec::new();
+    // Every package of the workspace: `crates/*` and `extensions/*`, each with a `src`.
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for group in ["crates", "extensions"] {
+        let Ok(entries) = std::fs::read_dir(root().join(group)) else { continue };
+        for entry in entries.flatten() {
+            let source = entry.path().join("src");
+            if source.is_dir() {
+                stack.push(source);
+            }
+        }
+    }
+    while let Some(directory) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&directory) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // A `tests` module, or a `tests.rs`, is not code the program runs.
+            if path.is_dir() {
+                if !path.file_name().is_some_and(|name| name == "tests") {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") || path.file_name().is_some_and(|name| name == "tests.rs") {
+                continue;
+            }
+            let file = path.strip_prefix(root()).unwrap().display().to_string();
+            let mut source = std::fs::read_to_string(&path).unwrap();
+            // The workspace keeps an inline test module last, so cutting there is enough.
+            if let Some(start) = source.find("#[cfg(test)]") {
+                source.truncate(start);
+            }
+            // `dotted` tells a read from a write: the same `env("` that opens `env("AWS_PROFILE")`,
+            // the credential chain's own helper, also opens `.env("CARGO_TARGET_DIR", target)` on a
+            // `Command`, which hands a variable to a child rather than asking for one.
+            let named = |source: &str, pattern: &str, dotted: bool, reads: &mut Vec<(String, String)>| {
+                let mut from = 0;
+                while let Some(found) = source[from..].find(pattern) {
+                    let preceded_by_dot = source[..found].ends_with('.') || source[..found].ends_with(':');
+                    let start = from + found + pattern.len();
+                    let Some(end) = source[start..].find('"') else { break };
+                    let name = &source[start..start + end];
+                    let counted = preceded_by_dot == dotted;
+                    if counted && !name.is_empty() && name.chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_') {
+                        reads.push((name.to_owned(), file.to_string()));
+                    }
+                    from = start + end + 1;
+                }
+            };
+            for (pattern, dotted) in [("env::var(\"", true), ("env::var_os(\"", true), ("env(\"", false), ("home_file(\"", false)] {
+                named(&source, pattern, dotted, &mut reads);
+            }
+            // A name held in a constant is read through the constant.
+            for line in source.lines().filter(|line| line.contains("_ENV:") && line.contains('"')) {
+                let Some(start) = line.find('"') else { continue };
+                let Some(end) = line[start + 1..].find('"') else { continue };
+                reads.push((line[start + 1..start + 1 + end].to_owned(), file.clone()));
+            }
+        }
+    }
+
+    let mut names: Vec<(String, Vec<String>)> = Vec::new();
+    for (name, file) in reads {
+        match names.iter_mut().find(|(found, _)| *found == name) {
+            Some((_, files)) => {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+            None => names.push((name, vec![file])),
+        }
+    }
+    names.sort();
+    assert!(names.len() > 10, "only {} variables were found in the code: the walk is broken", names.len());
+
+    let documents: String = markdown_files().iter().map(|file| std::fs::read_to_string(file).unwrap()).collect::<Vec<_>>().join("\n");
+    // A name inside a longer one is not that name: `HOME` appears in `TAU_HOME`, and only the
+    // second of the two is read by `paths.rs`.
+    let named = |name: &str| {
+        documents.match_indices(name).any(|(at, _)| {
+            let before = documents[..at].chars().next_back();
+            let after = documents[at + name.len()..].chars().next();
+            !before.is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_' || ch.is_ascii_digit())
+                && !after.is_some_and(|ch| ch.is_ascii_uppercase() || ch == '_' || ch.is_ascii_digit())
+        })
+    };
+    let missing: Vec<String> = names.iter().filter(|(name, _)| !named(name)).map(|(name, files)| format!("{name}, read by {}", files.join(", "))).collect();
+    assert!(missing.is_empty(), "these environment variables are read by the program and named by no document:\n{}", missing.join("\n"));
+}

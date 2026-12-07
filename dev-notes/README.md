@@ -421,6 +421,7 @@ fails and the claim in these files goes out of date loudly instead of quietly. A
 is real rather than rhetorical: that one panic, on that one platform, can leave a terminal in the
 alternate screen, which is listed under "Platforms" in the differences rather than left for a user to
 find.
+
 ### 12. A search tool
 
 The four built-in tools can read a file, write one, edit one and run a command. They cannot
@@ -529,6 +530,7 @@ way:
 `/plan` with no word toggles and says which way; `/plan maybe` is refused rather than guessed at,
 because guessing wrong about a mode switch is a surprise in the worst direction. A reload rebuilds
 what is registered, and the mode a person switched is deliberately not one of those things.
+
 ### 16. Which sessions say it: `session_search`, and `tau sessions --query`
 
 The listing answers *what sessions has this project had*. It does not answer *in which of them did
@@ -3279,6 +3281,7 @@ fail — while the five lines that must *not* be answered (`/etc/hosts …`, `/z
 A guard that only bites one way is not a guard, so the negatives are pinned in both modules.
 
 Try it: `tau`, then type `/resorces`.
+
 ### 84. The commands that take a session take its name too
 
 Phase 71 let `--resume` open a session by the name it was given, and `tau rename` answered it too.
@@ -3626,6 +3629,147 @@ The test that went in asserts the count *and* the absence of the doubling — `!
 Found while verifying a different fix on the installed binary, which is the argument for verifying on the installed binary.
 
 Try it: `tau delete --yes <id>` on a session with one exchange.
+
+### 93. The README's feature list caught up with the code
+
+"What Tau can do" was seven bullets, and they were still the seven written on 4 December. Thirty-seven
+pull requests have merged since (#63 to #99), and the README named none of what they added: no
+`/later`, no `/find`, no `tau usage`, no `--output`, no steering, no image attachments, no
+`/resources`, no subagents. Nothing noticed, because the only things the docs tests assert about the
+README are the count of example extensions, that every page under `docs/` is linked from it, and that
+its harness example matches the compiled doc comment. Prose is checked by nothing, and prose about
+features is the prose that goes stale fastest, because the features keep arriving.
+
+The section is now seven groups — talking to Tau, the tools, the interface, sessions and what they
+cost, providers and models, context and what it costs, extensions, and one on what happens when a part
+fails — with a bullet list under each. Every line in it was read out of something: `tau --help` and
+`crates/tau-cli/src/args.rs` for the flags, `BUILTIN_COMMANDS` for the commands (thirty-four),
+`docs/reference/tools.md` for the tools, `tau providers --json` under a fresh `TAU_HOME` for the
+providers (thirty rows: the catalog's twenty-nine and the llama.cpp integration), and a listing of
+`extensions/` for the examples (twenty-three, which a test does hold the README to).
+
+Three claims had gone stale rather than missing:
+
+- **The toolchain** said Tau was built and tested with Rust 1.97. It says 1.100 now, which is what
+  built it here, and keeps the honest half: the manifests declare 1.89, and nothing older than 1.97
+  has been tried.
+- **The size** said "a small codebase" and gave no figure. `tau-agent`'s sources are under 5,000
+  lines and `tau-coding`'s are about 30,000, which is the true sentence, and more useful than the
+  adjective on a page whose claim is that the code can be read.
+- **The provider count** read "twenty-nine built-in providers, including Bedrock": right as a total,
+  wrong as a story. `docs/upstream.md` says the catalog is the Python version's twenty-eight carried
+  over as data *plus* Bedrock, and that is worth saying because it is the reason the number is what
+  it is.
+
+One wrong claim was introduced by this change and caught before it was committed. It said "one run can
+refuse to be summarized at all", which reads entry 80's title backwards: `--no-auto-compact` refuses
+*automatic* compaction and nothing else, and `/compact` and the recovery after an overflow still work,
+because those are decisions a person or a failure made rather than the scheduler's. A feature
+summarized from its name is how this happens; the sentence was rewritten against the entry and the
+flag's own text in `docs/reference/cli.md`.
+
+Try it: read the section against `tau --help`, then `cargo test -p tau-coding --test docs`, which is
+what keeps the three checkable parts of this page from drifting again.
+
+### 94. The markup that got lost in three edits, and a test to keep it lost
+
+Nine places in three documents had Markdown that renders wrong or reads wrong. Two of them changed
+what a reader gets.
+
+**A section that lost its own text.** `## When saving fails` in [the sessions guide](../docs/guides/sessions.md)
+had two things to say: that a session file which cannot be written is reported once and caught up
+later, and that a file which no longer reads as a session is named by `tau doctor`. The second was
+added by entry 82's change, and it was inserted as a subsection *directly under the parent heading*,
+with the parent's own paragraphs left sitting inside it and three blank lines where its lead used to
+be. So a reader who came for "my session is not saving" landed on "what happens to a file that reads
+as nothing", which is a different question with a different answer. The orphaned text now has its own
+`### When the file cannot be written`, which also gives it an anchor to link to.
+
+**A link that was not a link.** [the extensions guide](../docs/guides/extensions.md) had its link to
+the `search` example wrapped in backticks, so the reader sees the literal text of a path where the
+word "search" should be clickable. The link sweep in this file's own tests never noticed, because the
+sweep checks that the *target* exists — and it does; only the markup was broken.
+
+The other seven were a heading starting on the line after a paragraph, or a run of blank lines wide
+enough to look like a hole where something used to be: correct CommonMark, since an ATX heading may
+interrupt a paragraph, and not how any other heading in these files is written.
+
+The class of thing is worth a check rather than a fix, so there is one now:
+`the_documents_are_markdown_that_renders_as_written` walks the same file list as the link sweep — the
+README, everything under `docs/`, everything under `dev-notes/` — skipping fenced blocks, and asserts
+three things. No three blank lines in a row. No heading with a paragraph directly above it. No link
+inside a code span, which is found by taking each run of text that sits between two runs of the same
+number of backticks and looking for the three characters that make a Markdown link — because a span
+delimited by two backticks is invisible to a split on single ones, and a span that shows a reader the
+source of a path is exactly the thing worth finding.
+
+It was verified the only way that means anything: the three files were checked out as they were on
+`main`, and the test listed all nine places, with their file and line, before the fixes went back.
+
+Try it: `cargo test -p tau-coding --test docs`, then `git log -p docs/guides/sessions.md` and read
+entry 82's insertion of that subsection.
+
+
+### 95. Every variable Tau reads is a variable Tau documents
+
+The references were checked against the code by walking the code, and the walk found that the
+documentation had a hole exactly where a reader needs it most: the variables that decide whether a
+login or a request can reach the network at all.
+
+**Two variables were named nowhere.** `TAU_OAUTH_CALLBACK_HOST` is read by
+[the OAuth module](../docs/guides/providers-and-models.md) at `oauth.rs:268` and is the difference
+between a login that finishes and a login that sits waiting inside WSL2, a container, or an SSH
+session — the redirect always comes back to `localhost`, which is a different machine in each of
+those. `TAU_BROWSER_EXECUTABLE` is how the `browser` example is told which Chrome to start, and the
+tool's own failure message names it, so the program was pointing users at a variable no document
+described.
+
+**One documented rule was narrower than the code.** `docs/reference/cli.md` said `TAU_OFFLINE` is
+"set to `1`". Anything works except an empty value, `0`, `false` or `no` — `TAU_OFFLINE=yes` has
+worked since the variable was written, and the reference made it look like a mistake.
+
+**The login mechanics had no page at all**, though they are the part a person most often has to
+work around: the port each account login listens on (1455 for Codex, 53692 for Anthropic, none for
+Copilot, which takes a device code), that the URL is printed before anything is opened and opening
+the browser is best effort, that the paste-back accepts a whole redirect URL, a query string, a code
+with a `state` after a `#`, or a bare code, and that the `state` is checked so an old paste is
+refused rather than spent. The stored expiry is pulled back five minutes and the last minute of that
+counts as expired too, which is why a login quietly renews itself instead of failing mid-run.
+
+**Proxies were proven rather than assumed.** `tau-ai`'s client is built with `system-proxy`, but
+logins and catalog refreshes build their own `reqwest` clients, and "the environment is honoured
+everywhere" is the kind of sentence that is only worth writing after it has been watched. It was set
+to a port where nothing listens and two commands were run: a catalog refresh and a print-mode model
+request. Both answered `tunnel error: failed to create underlying connection: tcp connect error:
+Connection refused` — proxied, and refused by the client, with no word about proxies anywhere in the
+message. That last part became the second bullet of the new section, because a dead proxy set in the
+environment looks exactly like an outage, and `tau doctor` cannot tell you which: it reads
+configuration and has never sent a request. The AWS credential chain's `AWS_DEFAULT_PROFILE`,
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE`, and `bash` being found by searching `PATH`,
+went in beside them.
+
+The check is `every_variable_tau_reads_is_a_variable_the_documents_name`: it walks `crates/*/src` and
+`extensions/*/src`, cuts each file at its `#[cfg(test)]` module and skips anything named `tests`,
+takes the names out of `env::var`, `env::var_os`, the credential chain's own `env(` helper, its
+`home_file(`, and any `const *_ENV: &str`, and requires each to be named by some document — with
+word boundaries, because `HOME` is a substring of `TAU_HOME` and only one of the two is read by
+`paths.rs`. Twenty-three names come out, and all twenty-three are documented now.
+
+Two things it cannot see are said in its own comment rather than left as a false comfort: the proxy
+variables live in a table of names and scopes that is iterated, and the home directory is chosen by
+a `cfg!` between `HOME` and `USERPROFILE`. Both are written into the references by hand. It also
+distinguishes a read from a write, because `.env("CARGO_TARGET_DIR", target)` on a `Command` — which
+is how `tau install` sends a build's artifacts to `~/.tau/extensions/target` — matched the same
+opening as the credential chain's `env("AWS_PROFILE")`. The first version of the check flagged
+`CARGO_TARGET_DIR` as undocumented, which was the check being wrong, not the documentation.
+
+It was verified by making a variable up: `std::env::var("TAU_NOT_A_REAL_VARIABLE")` was added to
+`config.rs`, the test named it and the file that read it, and it went back to green when the line
+came out.
+
+Try it: `HTTPS_PROXY=127.0.0.1:1 tau update --models` and read what comes back, then
+`cargo test -p tau-coding --test docs`.
+
 
 ### 96. A page for how a provider request actually goes
 
