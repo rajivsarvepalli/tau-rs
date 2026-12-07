@@ -307,6 +307,7 @@ drive the real `tau` binary the same way (see [docs/internals/testing.md](docs/i
   [tools](docs/reference/tools.md), [events](docs/reference/events.md), [RPC](docs/reference/rpc.md),
   [files on disk](docs/reference/files.md)
 - Internals: [architecture](docs/internals/architecture.md), [the agent loop](docs/internals/agent-loop.md),
+  [providers, from the inside](docs/internals/providers.md),
   [writing a frontend](docs/internals/custom-frontend.md), [testing](docs/internals/testing.md),
   [design principles](docs/internals/design-principles.md)
 - [How this differs from the Python version](docs/upstream.md)
