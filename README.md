@@ -80,7 +80,8 @@ A provider needs credentials. Any of these works:
 - `tau login local --url http://localhost:11434/v1 --model <id>`, for any OpenAI-compatible server
   of your own, local or hosted.
 
-`tau doctor` tells you what is set up and what is missing.
+`tau doctor` tells you what is set up and what is missing. When that is not enough,
+[when it does not work](docs/guides/troubleshooting.md) starts from the message you actually saw.
 
 ## What Tau can do
 
@@ -299,7 +300,8 @@ drive the real `tau` binary the same way (see [docs/internals/testing.md](docs/i
   [remembered notes](docs/guides/memory.md),
   [project trust](docs/guides/project-trust.md),
   [skills and prompt templates](docs/guides/skills-and-prompts.md),
-  [extensions](docs/guides/extensions.md), [themes](docs/guides/themes.md)
+  [extensions](docs/guides/extensions.md), [themes](docs/guides/themes.md),
+  [when it does not work](docs/guides/troubleshooting.md)
 - Reference: [command line](docs/reference/cli.md), [configuration](docs/reference/configuration.md),
   [slash commands](docs/reference/slash-commands.md), [keys](docs/reference/keybindings.md),
   [tools](docs/reference/tools.md), [events](docs/reference/events.md), [RPC](docs/reference/rpc.md),
