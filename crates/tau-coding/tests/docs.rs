@@ -760,3 +760,102 @@ fn the_files_reference_describes_the_files_as_they_are() {
     let common = rows_by_name(section).into_iter().filter(|(_, cells)| cells.len() == 2).map(|(name, _)| name).collect::<Vec<_>>();
     assert_eq!(common, ["id", "parentId", "timestamp", "type"]);
 }
+
+/// The code spans of one line: every run of text between two runs of the same number of
+/// backticks, which is how Markdown delimits them. `backticked`, which splits on single
+/// backticks, cannot see a span delimited by two of them, and a span that shows a reader the
+/// source of a link is exactly the thing worth finding.
+fn code_spans(line: &str) -> Vec<String> {
+    let mut spans = Vec::new();
+    let bytes: Vec<char> = line.chars().collect();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != '`' {
+            index += 1;
+            continue;
+        }
+        let mut length = 0;
+        while index + length < bytes.len() && bytes[index + length] == '`' {
+            length += 1;
+        }
+        let opening = index;
+        let mut search = index + length;
+        let mut closed = None;
+        while search < bytes.len() {
+            if bytes[search] == '`' {
+                let mut run = 0;
+                while search + run < bytes.len() && bytes[search + run] == '`' {
+                    run += 1;
+                }
+                if run == length {
+                    closed = Some(search);
+                    break;
+                }
+                search += run;
+                continue;
+            }
+            search += 1;
+        }
+        match closed {
+            Some(end) => {
+                spans.push(bytes[opening + length..end].iter().collect());
+                index = end + length;
+            }
+            // An unclosed run is not a span; whatever follows is prose.
+            None => index += length,
+        }
+    }
+    spans
+}
+
+/// The shape of a Markdown page: a heading that starts on the line after a paragraph, a run of
+/// blank lines wide enough to look like a hole where a section used to be, and a link written
+/// inside a code span are all invisible to every tool in this chain. They render, they pass every
+/// other test here, and the reader gets a page with a link that is literal text and a section whose
+/// headings sit on top of each other.
+///
+/// This found three in one pass: a `[search](…)` wrapped in backticks, so it never became a link;
+/// and a `## When saving fails` whose own text had been orphaned under a subsection that a later
+/// edit had inserted above it, which is how a page ends up answering a question nobody asked.
+#[test]
+fn the_documents_are_markdown_that_renders_as_written() {
+    let mut problems: Vec<String> = Vec::new();
+    for file in markdown_files() {
+        let source = std::fs::read_to_string(&file).unwrap();
+        let relative = file.strip_prefix(root()).unwrap().display().to_string();
+        let mut inside_fence = false;
+        let mut blanks = 0;
+        for (number, line) in source.lines().enumerate() {
+            let number = number + 1;
+            if line.trim_start().starts_with("```") {
+                inside_fence = !inside_fence;
+                blanks = 0;
+                continue;
+            }
+            if inside_fence {
+                continue;
+            }
+            if line.trim().is_empty() {
+                blanks += 1;
+                if blanks == 3 {
+                    problems.push(format!("{relative}:{number}: three blank lines in a row"));
+                }
+                continue;
+            }
+            // A heading with a paragraph above it: valid CommonMark, and the sign of a section
+            // that was inserted without the blank line its neighbours have.
+            if line.starts_with('#') && number > 1 && !source.lines().nth(number - 2).unwrap_or("").trim().is_empty() {
+                problems.push(format!("{relative}:{number}: heading {line:?} starts with no blank line above it"));
+            }
+            // A link inside one code span is text, not a link. `backticked` takes every other
+            // run between backticks, which is exactly the span a reader would see as code.
+            for span in code_spans(line) {
+                if span.contains("](") && span.contains('[') {
+                    problems.push(format!("{relative}:{number}: a link is inside a code span: {span:?}"));
+                }
+            }
+            blanks = 0;
+        }
+    }
+    assert!(problems.is_empty(), "these documents need a blank line or a link let out of its backticks:\n{}", problems.join("\n"));
+}
