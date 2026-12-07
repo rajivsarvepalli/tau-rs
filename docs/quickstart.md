@@ -67,4 +67,5 @@ point of the conversation.
 - [Concepts](concepts.md): the few ideas the rest builds on.
 - [The interface](guides/tui.md), [sessions](guides/sessions.md),
   [providers and models](guides/providers-and-models.md).
+- [When it does not work](guides/troubleshooting.md): the message you saw, what it means, what to do.
 - [Configuration](reference/configuration.md).

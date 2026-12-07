@@ -3626,3 +3626,53 @@ The test that went in asserts the count *and* the absence of the doubling — `!
 Found while verifying a different fix on the installed binary, which is the argument for verifying on the installed binary.
 
 Try it: `tau delete --yes <id>` on a session with one exchange.
+
+### 97. A page that starts from the message you actually saw
+
+There were twenty-eight pages under `docs/` and none of them was about what Tau does when something is
+wrong. The behaviour is there — a session that cannot be written says so once and catches up later, a
+run with auto-compaction off stops rather than losing detail quietly, an extension that fails is a row
+in the conversation instead of text scrawled across the screen, `tau doctor` reads the session files
+instead of counting them — and all of it was written down in the page that owns that *feature*, which
+is not where someone with a broken thing looks. A guide organized by feature cannot answer a question
+that begins "I saw this sentence".
+
+[When it does not work](../docs/guides/troubleshooting.md) is organized by symptom. It opens on
+`tau doctor`, including what that command cannot tell you — it reads configuration and has never sent
+a request, which is worth knowing before you trust its silence about the network — and then: nothing
+will answer; a request fails partway; the context is full; the session is not saving; the keys are not
+doing what the page says; project files are not being read; a script or a pipe did something
+surprising; extensions are not behaving; another operating system; and what to include when reporting
+it.
+
+Every quoted string was taken from the code or from running the binary, not from memory. Four of them
+came out different from the sentence I had written first:
+
+- the credential hint is one line, not a paraphrase: *No credentials for Anthropic. Run
+  `tau login anthropic` (/login anthropic inside Tau) or set ANTHROPIC_API_KEY.*
+- a mistyped model answers with *Model … is not configured for provider …. Did you mean …?*, and the
+  page says so with the trailing "lists them" that `session/model.rs` appends.
+- the reason your `AGENTS.md` is ignored is the exact `/trust` answer, *This project is now not
+  trusted. Its files are not loaded.*, not a description of it.
+- `--output` does not say "refusing to overwrite"; it says *Tau will not write over it: name another
+  file, or say --force to replace that one*, which is worth quoting because it tells you the fix.
+
+Two claims were cut rather than softened, because they were invented: that `/copy` reports a terminal
+that refused the OSC 52 sequence (it reports *which answer* it copied, and only that, so the honest
+advice is to paste somewhere and check), and that the trust question prints a sentence about
+`AGENTS.md` on every start (it does not; you have to ask `/trust` or `tau trust`).
+
+The proxy section was the one worth writing carefully, because the failure looks like something else.
+With `HTTPS_PROXY` pointing at a port where nothing listens, `tau update --models` and a print-mode
+request both answered `tunnel error: failed to create underlying connection: tcp connect error:
+Connection refused` — no word about proxies anywhere in it. The section says the message, says what it
+is, and says `tau doctor` cannot distinguish it from an outage.
+
+`/later`, branching and the rest of the session machinery are deliberately *not* explained here: the
+page links to [sessions](../docs/guides/sessions.md) and [context and compaction](../docs/guides/context.md)
+rather than maintain a second copy of a sentence that already has a home. That is the difference
+between a troubleshooting page and a wall of text — a symptom page has to be shorter than the
+documentation it points into, or nobody reads it at the moment they need it.
+
+Try it: `tau -p --output README.md "hi"` and read what it refuses, then `tau trust`, then read the two
+sections those commands belong to.
