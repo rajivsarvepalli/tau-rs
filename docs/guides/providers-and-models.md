@@ -26,6 +26,76 @@ environment variable. `tau logout <provider>` removes what was saved.
 Account logins are refreshed when they expire. Several Tau processes can share one login:
 they take turns refreshing it and read the result from the credentials file.
 
+### When the browser is not on this machine
+
+An account login sends you to the provider in a browser and waits for the browser to bring a
+code back to Tau. The address is fixed by the provider, and so is the port Tau listens on:
+
+| Login | Tau waits on |
+|---|---|
+| OpenAI Codex | `http://localhost:1455/auth/callback` |
+| Anthropic | `http://localhost:53692/callback` |
+| GitHub Copilot | no port at all. A device code instead. |
+
+Tau prints the URL before it opens anything, and opening the browser is best effort — `open` on
+macOS, `cmd /C start` on Windows, `xdg-open` elsewhere, and silence if none of them is there. So
+a machine with no browser finishes a login the way a machine with one does: open the URL wherever
+you can, and paste back what the browser was redirected to. Tau accepts the whole redirect URL, a
+bare query string, a code with the `state` after a `#`, or the code on its own. The `state` Tau
+issued is checked against whatever comes back, so a paste left over from an earlier attempt is
+refused rather than spent.
+
+Copilot is the login that never needs a redirect. It asks first whether the account is on a GitHub
+Enterprise Server domain — blank means `github.com`, and what you answer is stored with the login,
+because the address of the models is derived from it — then shows a code and the page to type it
+into, and polls. It polls at the interval GitHub asks for, waits longer when GitHub answers
+`slow_down`, and stops when the code expires, saying which of the three happened. Esc gives up.
+
+`localhost` is the part that is wrong when Tau and the browser are on different machines: WSL2, a
+container, an SSH session on a server. Two ways through:
+
+- **Paste the redirect**, as above. Nothing needs to bind, and this is the way that always works.
+- **Bind the callback where the browser can reach it**: `TAU_OAUTH_CALLBACK_HOST=0.0.0.0 tau login
+  anthropic`, with the port forwarded or the machine directly reachable. When the bind fails Tau
+  does not try another interface; it waits for a paste, and the login still finishes.
+
+A stored login carries the time it stops working, pulled back by five minutes so Tau renews it
+before the provider starts refusing it, and the last minute of that is treated as expired as well.
+If a login stops working anyway, `tau logout <provider>` and `tau login <provider>` start it over.
+What the file holds, and how the Python version shares it, is in
+[files on disk](../reference/files.md#the-tau-home-tau).
+
+### Through a proxy
+
+Every request Tau makes outside the model answers — the model requests themselves, a catalog
+refresh, `tau models --probe`, a login — goes through an HTTP client that reads the environment:
+
+| Variable | Covers |
+|---|---|
+| `ALL_PROXY` | every request |
+| `HTTPS_PROXY` | the `https` ones, which in practice is all of them |
+| `HTTP_PROXY` | a plain `http` endpoint, such as a server on your own machine |
+| `NO_PROXY` | the hosts that skip the proxy |
+
+Each is also read in lowercase, and on macOS and Windows the system's own proxy settings are used
+where the environment says nothing. `socks://` is taken as `socks5://`, and `socks5h://` lets the
+proxy resolve the hostname. There is no proxy setting in `config.toml`: the environment and the
+system are the two places Tau looks.
+
+Two things go wrong through a proxy in a way that is easy to misread:
+
+- **A proxy that is set and not running looks like an outage.** The failure is a connection that
+  was refused, and the message does not contain the word *proxy*, because it was the HTTP client
+  that could not reach it: `tunnel error: failed to create underlying connection: tcp connect
+  error: Connection refused`. Unset the variable or start the proxy. `tau doctor` reports
+  configuration and never sends a request, so it cannot tell you which of the two it is.
+- **A local endpoint is a host like any other to a proxy.** Keep `localhost` and `127.0.0.1` in
+  `NO_PROXY`, or a server you are running on your own machine is reached through the proxy and
+  fails there.
+
+`--offline` and `TAU_OFFLINE` have nothing to do with proxies: they stop model discovery and the
+public catalog refresh. Model requests still go out, and still use the proxy.
+
 ## Choosing a model
 
 ```bash
@@ -119,8 +189,11 @@ Bedrock uses your AWS credentials, in this order:
 
 1. a Bedrock API key saved with `tau login bedrock`, or in `AWS_BEARER_TOKEN_BEDROCK`;
 2. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (with `AWS_SESSION_TOKEN`, if set);
-3. the profile named by `AWS_PROFILE`, or `default`: its static keys, or its
-   `credential_process`.
+3. the profile named by `AWS_PROFILE`, or by `AWS_DEFAULT_PROFILE`, or `default`: its static
+   keys, or its `credential_process`.
+
+The two standard files are read from `~/.aws/config` and `~/.aws/credentials`, or from wherever
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` point.
 
 Profiles that need SSO or role assumption are not resolved by Tau; the error says so and
 suggests exporting the credentials or using a `credential_process`.

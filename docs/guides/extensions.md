@@ -81,8 +81,11 @@ holds back shell commands that are hard to undo. The rest are named for what the
   pins in `.tau/pins` or with `/pin`.
 - [handoff](../../extensions/handoff/src/lib.rs) writes the session out as a digest a person can
   hand to someone else, made from the record rather than from a summary.
-- [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome,
-  and [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
+- [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome.
+  It starts the Chrome or Chromium it can find, or the one `TAU_BROWSER_EXECUTABLE` names, which is how
+  a machine whose browser sits under another name gets it to work; when neither starts, the tool says
+  so and points at that variable.
+- [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
 
 Most are one short file with their tests. Browser, memory, search, checkpoints, background and recall
 are larger and bring in a crate of their own.
@@ -289,8 +292,6 @@ What it does not claim is the useful part of the documentation. A shell can writ
 is not covered; a pin is a speed bump against an honest mistake, and the sentence in the refusal that
 says *do not make a copy under another name* is there because the failure mode of a refused write is a
 cleverer refused write, which no gate can see coming.
-
-
 
 A command that writes something about the session should write what the *record* says.
 [handoff](../../extensions/handoff/src/lib.rs) produces a Markdown digest of the session — the first
@@ -547,12 +548,13 @@ Three things about the contract:
 - `render_result` is told whether the person has opened the fold (`Ctrl+O`). A renderer that ignores
   `expanded` and always returns a summary makes the fold a lie: the whole text is never on screen.
 - The **model is shown the real arguments and the real result.** This draws the transcript, not the
-  conversation. `[search](../../extensions/search/src/lib.rs)` uses it for exactly that: a search
+  conversation. [search](../../extensions/search/src/lib.rs) uses it for exactly that: a search
   that returns two hundred lines is two hundred lines for the model and one line for the person
   until they ask.
 
 A renderer that panics is caught, its answer dropped, and the tool is drawn the plain way. The
 guard is in one place (`DrawOpinions`), so every front end behaves the same about it.
+
 ### Drawing a line of your own
 
 `register_widget` puts one line above the input, between the status line and what the person is
@@ -679,6 +681,7 @@ A key that types something spells as the character it types, lowercased: `shift+
 spelling and `[tui.keybindings]` are checked to round-trip — every key an extension is handed parses
 back to the key it came from — because a name that means one thing to the interface and another to
 an extension is a bug nobody can see from either side.
+
 ## Testing one
 
 `tau-coding` has a `testing` feature with a session whose model is a script you write.

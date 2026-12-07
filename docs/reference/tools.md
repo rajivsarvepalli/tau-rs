@@ -69,7 +69,9 @@ Run a shell command in the working directory.
 | `timeout` | Seconds after which the command is stopped. Without it, there is no limit. |
 | `input` | Text sent to the command's standard input, then the input is closed. Omit it to give the command no input. |
 
-- The command runs with `bash` when it is installed, otherwise with the system shell. It never
+- The command runs with `bash` when it is installed, otherwise with the system shell. `bash` is
+  looked for on `PATH`; where it is not found, `cmd.exe` answers on Windows and `/bin/sh`
+  everywhere else, and the same shell then carries `shell_command_prefix`. It never
   has a terminal of its own: with no `input` its standard input is the end of the data, so a
   program that reads gets no answer instead of taking keystrokes from you. Tau also sets a
   non-interactive environment (`TERM=dumb`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, and similar)
