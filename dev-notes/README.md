@@ -3910,3 +3910,46 @@ documentation it points into, or nobody reads it at the moment they need it.
 
 Try it: `tau -p --output README.md "hi"` and read what it refuses, then `tau trust`, then read the two
 sections those commands belong to.
+
+### 100. Windows stops the tree, not only the shell
+
+`docs/upstream.md` said, under what is Unix-only:
+
+> Two things are Unix-only in this version, because the system beneath them is: stopping a command
+> stops its whole process group (on Windows it stops the shell, and what the shell started may
+> finish by itself) …
+
+One of them is not any more.
+
+`ProcessGroup` is the guard behind every `bash` call and every `bg_start`: the shell forks, a `cargo`
+left behind by a killed shell keeps compiling, keeps holding the port, and keeps a pipe open that
+nobody reads. On Unix the guard sends `killpg` and the group goes. On Windows there is no group to
+signal, and the guard's answer was to do nothing and let `kill_on_drop` take the shell alone.
+
+**`taskkill /PID <pid> /T /F`, not a job object.** A job object is the proper Windows answer — you put
+the child in it and the kernel kills everything inside when the last handle closes — and it is FFI,
+which this workspace forbids: `unsafe_code = "forbid"` at the workspace root, for a rewrite whose
+other claim is that it is readable. `taskkill` is a program that is on every Windows machine, and
+`/T` walks the child's tree so the shell's children go with it. The cost is that it is a *snapshot* of
+the tree: a command that has already detached itself from the tree by the time the walk runs is not in
+it, where a Unix group catches that too. That difference is written in [the tools
+reference](../docs/reference/tools.md#bash) rather than smoothed over.
+
+**The field order of `Started` was the bug I did not go looking for.** Fields drop in the order they
+are declared, and `Started` declared `child` before `group`. Dropping the whole thing — the abandoned
+call, the future that was cancelled — therefore killed the shell first, and then asked `taskkill` for
+the children of a process that was already gone. Nothing to walk, nothing killed, and the port stays
+held. On Unix the same order is harmless: a process group outlives the process that named it, so
+`killpg` finds the members whatever happened to the shell. `group` is declared first now, with the
+reason next to it, because the argument is about a language rule and not about a platform.
+
+**The check is the Windows job.** The test that covers this, `a_timeout_kills_the_whole_process_group`,
+runs a command that starts a child writing a file six seconds in, times it out at 1.5, and looks for
+the file after seven seconds. It asserted the file's absence only under `#[cfg(unix)]`, because on
+Windows there was nothing to assert. It asserts on every system now, which means the Windows runner is
+the machine that tests this change; the cross-compile of the new function was checked here with
+`rustc --emit=metadata --target x86_64-pc-windows-msvc`, and that is a type-check, not a run. The
+exit-code assertion stays Unix-only, because a killed shell on Windows really does answer with a code.
+
+Try it: on Windows, `tau` then a `bash` call of `sleep 30 & sleep 30` interrupted with Esc, and Task
+Manager filtered on `sleep` — there should be none.

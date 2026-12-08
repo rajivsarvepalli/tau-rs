@@ -247,8 +247,9 @@ extension can take, from a two-minute tool to a headless browser.
 
 The workspace is built and tested on Linux, macOS and Windows by CI. The differences that survive
 that are honest ones and are listed under
-[platforms in the upstream notes](../upstream.md#not-here): stopping a shell command stops its whole
-process group on Unix and only the shell on Windows; the interface has been driven by hand on macOS
+[platforms in the upstream notes](../upstream.md#not-here): stopping a shell command stops everything
+it started on Unix (its process group) and on Windows (its process tree, walked one process at a
+time); the interface has been driven by hand on macOS
 only; `bash` is found on `PATH`, and where it is absent `cmd.exe` or `/bin/sh` answers.
 
 ## Reporting what you found

@@ -281,9 +281,10 @@ fixed route settings.
   restores it first. It is a narrow hole — the panic has to come from a `Drop` while another panic is
   already unwinding — and nothing Tau does on purpose reaches it, but it is a difference and not an
   untested claim.
-- Two things are Unix-only in this version, because the system beneath them is: stopping a command
-  stops its whole process group (on Windows it stops the shell, and what the shell started may
-  finish by itself), and running the interface in a pseudo-terminal is tested only there.
+- One thing is Unix-only in this version, because the system beneath it is: running the interface in a
+  pseudo-terminal is tested only there. Stopping a command stops everything it started on both
+  systems — the process group on Unix, a walk of the shell's process tree on Windows — and the check
+  for it, `a_timeout_kills_the_whole_process_group`, runs on all three in CI.
 
 ## Using both, or moving over
 
