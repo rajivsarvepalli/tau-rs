@@ -4075,3 +4075,59 @@ that reworded would fail one of those lines and say which.
 
 Try it: `tau completions zsh > ~/.zfunc/_tau`, `rm -f ~/.zcompdump*`, open a shell, and type
 `tau exp<TAB>` then `tau export <TAB>`.
+
+### 102. A search answer is ordered by how good it is
+
+`session_search` had one rule about order and it was a coin toss dressed as a rule: sessions came back
+in the order the listing gave them — newest first — except that a session where the words were *said*
+was moved before one where they had only scrolled past inside tool output. That is one bit. Below the
+bit, everything was recency, which is not what a search is asking for. The `recall` extension lists
+eight sessions and names the total, so the bit decided the order of eight and the clock decided *which
+eight* — and the conversation where you actually said "rate limiter" in 2025 loses to a session from
+yesterday that mentions it in a build log.
+
+Now a hit is scored, and the score is three whole numbers you can read on the page:
+
+| | |
+|---|---|
+| what the words were found in | bookmark 8, name 7, said 6, summary 4, model 2, output 1 |
+| said in the order typed | +2 |
+| returns to the subject | +1 per further place, up to +2 |
+
+**A bookmark beats a name, which is not obvious.** Both are words a person could have chosen, and the
+first cut of this table had them equal. The reason they are not is that Tau names sessions itself:
+`session_naming` writes one from the first message, so a large share of the names in a listing are a
+guess, and `/label` is never a guess. `recall`'s own README example has a session called *Initial
+Greeting* — search for "greeting" and that is what you get, at the top, forever.
+
+**The repetition bonus is capped below the step it could upset.** Ten matches inside a failing build
+used to be ten lines of output nobody said, and one sentence a person said is still the better answer.
+The weakest said match is worth 6, and the best an output-only session can build is 1 + 2 + the cap,
+so the cap had to be 2: that leaves the loudest possible log at 5, one short of a sentence. The invariant the
+module already had survives as a test rather than as a special case — `no_number_of_matches_in_output_
+outranks_one_sentence_that_was_said` writes forty tool results to prove it.
+
+**Counting goes on after the showing stops.** Three snippets per session is what `SNIPPETS_PER_HIT`
+has always quoted, and the loop used to `break` once it had them. It does not break now: the file is
+read and parsed whatever happens, so what the remaining entries cost is a comparison each, and what
+they buy is the count that feeds the third row. A session that comes back to a subject nine times says
+that even though only three places are shown.
+
+**Ties are left alone.** `sort_by_key` is stable, and the caller hands the listing in newest-first, so
+nothing about recency moved and a test (`two_sessions_that_score_the_same_stay_in_the_order_they_were_
+given`) is there so that adding a recency term later is a decision someone makes on purpose.
+
+**Where the idea came from, and where it stopped.** [ContextCore](https://github.com/christopherkarani/ContextCore)
+is a Swift library that scores episodic and semantic memory on Metal and packs a context window per
+request. Its relevance-plus-recency scoring is the borrowed part, and it is the part that fits with no
+new dependency, no GPU and no model download; its embeddings, its four memory tiers, and its semantic
+store are not, because Tau's answer to "which session said this" has always been *read the files and
+find out*, and a vector index over them would be a second source of truth to keep in step.
+
+Thirteen tests, and the sort was disabled to check them: with `scored.sort_by_key` removed, four fail —
+the three new ones and the old said-before-printed test, which is now a consequence of the table rather
+than a rule of its own. `recall`'s test fails the same way without it, so the ordering is checked at the
+place a person sees it and not only at the code that computes it.
+
+Try it: run `/recall shared phrase` where one old session says the phrase and two newer ones say the
+same words apart from each other, and read which one is first.

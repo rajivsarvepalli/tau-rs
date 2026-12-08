@@ -41,6 +41,22 @@ the words were said is listed before one where they only scrolled past, and each
 match was found. It reads the session files rather than the listing's cache, so it costs more than
 listing, in proportion to how many sessions there are.
 
+What is left is ordered by how good each match is, on three whole numbers rather than on a guess:
+
+- **what kind of thing the words were found in.** A bookmark a person placed leads, then a name, then
+  what was actually said, then a summary, then a model name, then what a command printed. A name sits
+  below a bookmark because half the names in a list are Tau's own guess from the first message, and
+  "Initial Greeting" matching a search for greetings tells you nothing you did not already know.
+- **whether they came in the order typed.** `rate limiter` as those two words side by side beats a
+  message that says "the limiter watches the rate", which still matches — both are answers, and the
+  first is the better one.
+- **how often the session returns to them,** worth two at most. Forty lines of a failing build are not
+  forty answers: no number of matches inside tool output outranks one sentence a person said.
+
+Two sessions that score the same stay newest-first, which is the order the listing gave them. `/recall`
+uses the same rule and the same code, and says so in its header — there the order decides not only what
+you read first but *which eight you read at all*, because it lists eight and names the total.
+
 A name is tried only after the id rules have had their turn, so a session whose id begins like
 another's name still opens by id, and `/rename`d sessions never shadow one another. Whoever typed
 `tau -r 0b6d` gets the same session they always did. A name that fits two sessions decides nothing:
