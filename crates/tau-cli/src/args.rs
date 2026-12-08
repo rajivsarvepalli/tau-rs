@@ -80,7 +80,7 @@ pub struct RunArgs {
 
     /// The id for the new session, for a script that needs to know it. It is an error if a
     /// session with this id exists.
-    #[arg(long, value_name = "ID", conflicts_with_all = ["continue_session", "resume", "no_session"])]
+    #[arg(long, value_name = "ID", conflicts_with_all = ["continue_session", "resume", "no_session"], value_hint = clap::ValueHint::Other)]
     pub session_id: Option<String>,
 
     /// Export a session and exit: the same as `tau export`. A path after it is where to write.
@@ -88,19 +88,19 @@ pub struct RunArgs {
     pub export: Option<String>,
 
     /// The provider to use.
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, value_name = "NAME", value_hint = clap::ValueHint::Other)]
     pub provider: Option<String>,
 
     /// The model to use: a model id, or provider/model.
-    #[arg(short, long, value_name = "MODEL")]
+    #[arg(short, long, value_name = "MODEL", value_hint = clap::ValueHint::Other)]
     pub model: Option<String>,
 
     /// The thinking level for this run: off, minimal, low, medium, high, xhigh or max.
-    #[arg(short, long, value_name = "LEVEL")]
+    #[arg(short, long, value_name = "LEVEL", value_hint = clap::ValueHint::Other)]
     pub thinking: Option<String>,
 
     /// The working directory for the session and its tools.
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
     pub cwd: Option<PathBuf>,
 
     /// Replace the system prompt with this text, or with the contents of this file.
@@ -112,7 +112,7 @@ pub struct RunArgs {
     pub append_system_prompt: Vec<String>,
 
     /// Only allow these tools (comma separated), for example read,bash.
-    #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+    #[arg(long, value_delimiter = ',', value_name = "NAMES", value_hint = clap::ValueHint::Other)]
     pub tools: Option<Vec<String>>,
 
     /// Give the agent no tools.
@@ -133,7 +133,7 @@ pub struct RunArgs {
 
     /// Leave one named extension out of this run, by the name `tau extensions` shows. Repeat it
     /// for more than one. The name has to match an extension of this build or Tau says so.
-    #[arg(long = "without-extension", value_name = "NAME")]
+    #[arg(long = "without-extension", value_name = "NAME", value_hint = clap::ValueHint::Other)]
     pub without_extension: Vec<String>,
 
     /// Trust this project's own instructions, skills and prompts for this run.
@@ -190,7 +190,7 @@ pub enum Command {
         archived: bool,
         /// Only sessions where every word appears in one thing said: a message, a bookmark, the
         /// name. Reads the sessions, so it is slower than listing them.
-        #[arg(long, value_name = "WORDS")]
+        #[arg(long, value_name = "WORDS", value_hint = clap::ValueHint::Other)]
         query: Option<String>,
         /// Only sessions whose file last changed more than this many whole days ago. At least 1.
         #[arg(long, value_name = "DAYS")]
@@ -247,7 +247,7 @@ pub enum Command {
         /// A session id, unique id prefix, or path to a session file.
         session: String,
         /// The new name. More than one word is taken as the name, so it needs no quotes.
-        #[arg(required = true, num_args = 1.., value_name = "NAME")]
+        #[arg(required = true, num_args = 1.., value_name = "NAME", value_hint = clap::ValueHint::Other)]
         name: Vec<String>,
     },
     /// Export a session to HTML, Markdown or JSONL.
@@ -255,12 +255,13 @@ pub enum Command {
         /// A session id, unique id prefix, or path to a session file.
         session: String,
         /// Where to write the export. Defaults to a file in the current directory.
+        #[arg(value_hint = clap::ValueHint::FilePath)]
         destination: Option<PathBuf>,
         /// html, md or jsonl. Guessed from the output path when not given.
-        #[arg(long, value_name = "FORMAT")]
+        #[arg(long, value_name = "FORMAT", value_hint = clap::ValueHint::Other)]
         format: Option<String>,
         /// Where to write the export: the same as the second argument.
-        #[arg(short, long, value_name = "PATH", conflicts_with = "destination")]
+        #[arg(short, long, value_name = "PATH", conflicts_with = "destination", value_hint = clap::ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Embed the complete JSONL in HTML. Off by default, unlike upstream's HTML export.
         #[arg(long)]
@@ -269,7 +270,7 @@ pub enum Command {
     /// List models.
     Models {
         /// Only this provider.
-        #[arg(long, value_name = "NAME")]
+        #[arg(long, value_name = "NAME", value_hint = clap::ValueHint::Other)]
         provider: Option<String>,
         /// Include providers that have no credentials.
         #[arg(long)]
@@ -292,8 +293,10 @@ pub enum Command {
     /// Discover and manage models on an independently run llama.cpp server.
     Local {
         /// status, refresh, search, load, unload, download, or cancel-download.
+        #[arg(value_hint = clap::ValueHint::Other)]
         action: Option<String>,
         /// An exact model ID, Hugging Face repository reference, or search query.
+        #[arg(value_hint = clap::ValueHint::Other, num_args = 1..)]
         target: Vec<String>,
         /// Confirm this exact router operation without a prompt.
         #[arg(short, long)]
@@ -310,31 +313,35 @@ pub enum Command {
     /// Connect a provider with an account login or an API key, or add a local server.
     Login {
         /// The provider. Without it, Tau lists the choices.
+        #[arg(value_hint = clap::ValueHint::Other)]
         provider: Option<String>,
         /// Save an API key even when the provider also has an account login.
         #[arg(long)]
         api_key: bool,
         /// Add a new OpenAI-compatible provider served at this URL (with a name as the argument).
-        #[arg(long, value_name = "URL", requires = "provider")]
+        #[arg(long, value_name = "URL", requires = "provider", value_hint = clap::ValueHint::Url)]
         url: Option<String>,
         /// A model to list under a newly added provider. Repeat for more than one.
-        #[arg(long = "model", value_name = "ID")]
+        #[arg(long = "model", value_name = "ID", value_hint = clap::ValueHint::Other)]
         models: Vec<String>,
         /// Thinking levels a newly added server accepts (blank or omitted for none).
-        #[arg(long, value_name = "LEVELS", requires = "url")]
+        #[arg(long, value_name = "LEVELS", requires = "url", value_hint = clap::ValueHint::Other)]
         thinking: Option<String>,
         /// How a newly added server takes the level (openai, qwen, deepseek, ...); implies --thinking.
-        #[arg(long, value_name = "FORMAT", requires = "thinking")]
+        #[arg(long, value_name = "FORMAT", requires = "thinking", value_hint = clap::ValueHint::Other)]
         thinking_format: Option<String>,
     },
     /// Remove the saved credentials of a provider.
-    Logout { provider: String },
+    Logout {
+        #[arg(value_hint = clap::ValueHint::Other)]
+        provider: String,
+    },
     /// Show or change whether a project's own files are loaded.
     Trust {
         /// yes, no or forget. Without it, the current decision is shown.
         decision: Option<String>,
         /// The project directory. Defaults to the current directory.
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
         cwd: Option<PathBuf>,
     },
     /// Check the installation: paths, configuration, credentials.
@@ -349,10 +356,18 @@ pub enum Command {
         force: bool,
     },
     /// Remove an installed extension and rebuild.
-    Uninstall { name: String },
+    Uninstall {
+        #[arg(value_hint = clap::ValueHint::Other)]
+        name: String,
+    },
     /// List installed extensions.
     Extensions {
         #[arg(long)]
         json: bool,
+    },
+    /// Print the completion script for one shell, on standard output.
+    Completions {
+        /// The shell to write the script for.
+        shell: clap_complete::aot::Shell,
     },
 }

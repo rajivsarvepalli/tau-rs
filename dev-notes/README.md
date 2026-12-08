@@ -4017,3 +4017,61 @@ a method on `tokio::process::Command` and not the `std` trait's, so the `Command
 
 Try it: on Windows, `tau`, then a `bash` call of `sleep 30 & sleep 30`, interrupted with Esc, then
 Task Manager filtered on `sleep` — there should be none.
+
+### 101. The command line describes itself to the shell
+
+`tau` has nineteen commands and thirty-odd flags, and the only way anyone learned them was `--help`. A
+shell that cannot be told is a shell that makes you type `tau sessions --older-than` from memory
+every time. `clap_complete` was already a sibling of the `clap` the parser is built from, so the
+command writes a script from the same definitions that parse the line:
+
+```bash
+tau completions bash > ~/.local/share/bash-completion/completions/tau
+tau completions zsh  > ~/.zfunc/_tau
+tau completions fish > ~/.config/fish/completions/tau.fish
+```
+
+**Nothing about the run is consulted.** No config file is read, no provider is contacted, no session
+is opened, and nothing is written: `tau completions` in a home with no `config.toml` and no login
+prints the same bytes as anywhere else. The test that says so removes `TAU_FAKE_PROVIDER` from the
+sandbox's environment, runs the command, and then checks that no session file was left behind — a
+command that prints a script and quietly creates a session would be a nasty surprise.
+
+**zsh needed a correction, and it is the interesting part.** `clap_complete` lays a script out for a
+command line that takes its positional arguments *before* its subcommand — `tool <ARG> <COMMAND>` — so
+it put Tau's free-text `PROMPT` in slot 1 and dispatches the command on slot 2. Tau is the other
+shape, because `PROMPT` and a subcommand are mutually exclusive: the command *is* the first word. Left
+as generated, every zsh completion of a command's own argument is one word late — `tau export <TAB>`
+offers command names, `tau completions <TAB>` offers command names instead of the five shells.
+`zsh_word_slots` drops the spec for the top-level positional and reads the dispatch from `$line[1]`.
+A prompt is free text; a static script has never been able to complete it, and offering nothing at
+`tau fix the <TAB>` is better than offering subcommands.
+
+The correction anchors on `'::prompt ` and `case $line[2] in`, and passes the script through
+unchanged when either is absent — a generator that changes its wording costs the fix, not the
+command. What is checked here is the script that comes out: it begins `#compdef tau`, `/bin/zsh -n`
+parses it, `$line[2]` is gone from it, and each shell is matched against the form it uses to *offer*
+a command (`'login:` in zsh, `-a "login"` in fish, `::new('login'` in PowerShell) rather than against
+the word `login` appearing somewhere. A bare `contains` passes on a script that only mentions the
+command in another one's description. Whether zsh completes the right thing at a real `<TAB>` has not
+been driven — the same by-hand gap as the rest of the interface.
+
+**Everything else completed as a file, until it was told not to.** `clap_complete`'s answer for a
+value it knows nothing about is `compgen -f`, so the first scripts offered `--provider <TAB>` as a
+directory listing — noise for a name, and worse than nothing because it looks like an answer.
+Twenty-three `value_hint`s later: `--cwd` offers directories (`_files -/` in zsh, `__fish_complete_directories` in
+fish), `--output` and an export destination offer files, and `--provider`, `--model`, `--thinking`,
+`--tools`, a `--query` and a bare `tau login <PROVIDER>` offer what you typed back to you.
+
+Two arguments were left completing files on purpose. A session id is *also* a path — `tau export
+./session.jsonl` works, and the reference says a session is named by its file as readily as by its id —
+so `<SESSION>` keeps the listing. `--system-prompt` and `--append-system-prompt` take text or a path,
+and the path half is the one a person tab-completes.
+
+The test reads the emitted line for each argument rather than hunting a substring, because the spelling
+of "no files" belongs to the generator: zsh leaves the action empty after the colon, bash echoes
+`"${cur}"`, and fish's `-f` means no files where its `-F` means files whatever you typed. A generator
+that reworded would fail one of those lines and say which.
+
+Try it: `tau completions zsh > ~/.zfunc/_tau`, `rm -f ~/.zcompdump*`, open a shell, and type
+`tau exp<TAB>` then `tau export <TAB>`.
