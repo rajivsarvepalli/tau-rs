@@ -7,6 +7,9 @@ cargo build --release
 ```
 
 The binary is `target/release/tau`. `cargo install --path crates/tau-cli` puts it on your PATH.
+Once it is there, `tau completions zsh` prints the script that teaches your shell the commands —
+bash, elvish, fish, powershell or zsh — and [shell completion](reference/cli.md#shell-completion)
+says where each one wants the file.
 
 ## 2. Connect a provider
 
@@ -59,8 +62,11 @@ cat error.log | tau -p "what went wrong?"   # what is piped in goes before the p
 
 Every session is saved. `tau -c` continues the last one of the current directory, `tau
 sessions` lists them, and `tau -r <id>` resumes one by id (the first few characters are
-enough). Inside the interface, `/resume` shows the list and `/tree` goes back to an earlier
-point of the conversation.
+enough). When you remember the words rather than the id, `tau sessions --query "rate limiter"`
+reads the saved files and answers best match first: a bookmark or a sentence a person said comes
+before a build log that repeats them. Inside the interface, `/resume` shows the list, `/recall
+<words>` searches every project the same way, and `/tree` goes back to an earlier point of the
+conversation.
 
 ## Next
 

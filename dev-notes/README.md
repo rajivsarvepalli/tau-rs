@@ -4131,3 +4131,35 @@ place a person sees it and not only at the code that computes it.
 
 Try it: run `/recall shared phrase` where one old session says the phrase and two newer ones say the
 same words apart from each other, and read which one is first.
+
+### 104. The front pages noticed what had been merged
+
+Three pull requests landed (#106, #107, #108) and two more after them (#109, #110), and each one
+updated the page that described its own corner. That is how the reference stayed true and the front of
+the project drifted:
+
+- `tau completions` was in [the command-line reference](../docs/reference/cli.md#shell-completion) with
+  a section of its own, and in neither the README's quickstart nor the list of commands that [the
+  upstream notes](../docs/upstream.md) say this version has and the Python version does not. A feature
+  that lives only in a reference is a feature nobody finds.
+- The README still said `bash` "stops the whole process group", which #107 had just made the Unix half
+  of the sentence. It says what it now does on both systems, and names the mechanism on each, because
+  "process tree" and "process group" are not the same promise — a detached process escapes a tree walk
+  and not a group kill, and the tools reference already says so.
+- `--query` answers best match first as of #109. The README's bullet and the quickstart's "come back
+  later" both described the command without its ordering, which is the part that decides what you
+  actually see when ten sessions match.
+
+Nothing here is new behaviour, which is the point: the code said one thing and the prose another. Entry
+93 was the same clean-up with a different list.
+
+Checked by reading each changed sentence against the code it describes — `ProcessGroup::kill` for the
+`bash` bullet, `session_search::score` for the ordering claims, `Cli::command()` for the completion
+shells — and then by grepping for what the merges should have made stale: `newest first` survives in
+`session_manager` (a listing, still true) and nowhere in a search path. `cargo test --workspace` green,
+including the docs tests that link every page, check the README against the option list, and read the
+markdown for what would not render as written.
+
+Try it: `grep -n completions README.md docs/quickstart.md docs/reference/cli.md docs/upstream.md` —
+the command appears on the front page, in the tutorial, in the reference and in the list of things this
+version has that the Python one does not.
