@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! /recall rate limiter
-//! 2 sessions say "rate limiter", newest first:
+//! 2 sessions say "rate limiter", best match first:
 //!
 //!   dc3dc848  2026-11-14 22:07  fix the rate limiter bursts      (user: the rate limiter drops bursts over 50)
 //!   28d5fa00  2026-10-30 09:12  Initial Greeting                 (assistant: the limiter watches the rate closely)
@@ -113,8 +113,11 @@ impl Extension for RecallExtension {
                     }
                     let shown = hits.len().min(MAX_SESSIONS);
                     let (n, were) = (hits.len(), if hits.len() == 1 { "session" } else { "sessions" });
+                    // `search` answers best match first now, and this is where that shows: the eight
+                    // listed are the eight that match best, not the eight that happened last.
+                    let order = if hits.len() == 1 { String::new() } else { ", best match first".to_owned() };
                     let mut lines = vec![format!(
-                        "{n} {were} {} \"{words}\", newest first:",
+                        "{n} {were} {} \"{words}\"{order}:",
                         if hits.len() == 1 { "says" } else { "say" }
                     )];
                     lines.push(String::new());
@@ -266,6 +269,27 @@ mod tests {
         assert!(shown.contains(format!("{} sessions say", MAX_SESSIONS + 3).as_str()), "{shown}");
         assert_eq!(shown.matches("  p").count(), MAX_SESSIONS, "the list is capped but the count is not: {shown}");
         assert!(shown.contains("more not listed"), "{shown}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_first_row_is_the_best_match_and_not_the_newest_one() -> Result<(), Box<dyn std::error::Error>> {
+        // Three projects say both words. Two say them scattered through a message and were written
+        // later; one says the phrase that was typed and was written first, and is named so that the
+        // listing's own tie-break would leave it last too. Without ranking it is the last row of
+        // three; ranked, it is the first.
+        let scratch = tempfile::tempdir().unwrap();
+        let work = scratch.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let keeper = project(&work, "zeta", "the shared phrase about widgets").await;
+        project(&work, "alpha", "the phrase is nowhere near shared").await;
+        project(&work, "beta", "shared, in a word, is the phrase").await;
+
+        let shown = command(&open_in(&work, &keeper).await, "/recall shared phrase").await;
+        assert!(shown.contains("best match first"), "the answer says what it ordered itself by: {shown}");
+        let rows: Vec<&str> = shown.lines().filter(|line| line.starts_with("  ")).collect();
+        assert_eq!(rows.len(), 3, "{shown}");
+        assert!(rows[0].contains("zeta-1"), "the phrase leads: {rows:?}");
         Ok(())
     }
 
