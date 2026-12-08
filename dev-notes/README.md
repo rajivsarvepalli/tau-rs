@@ -3910,3 +3910,48 @@ documentation it points into, or nobody reads it at the moment they need it.
 
 Try it: `tau -p --output README.md "hi"` and read what it refuses, then `tau trust`, then read the two
 sections those commands belong to.
+
+### 99. The command line describes itself to the shell
+
+`tau` has nineteen commands and thirty-odd flags, and the only way anyone learned them was `--help`. A
+shell that cannot be told is a shell that makes you type `tau sessions --older-than` from memory
+every time. `clap_complete` was already a sibling of the `clap` the parser is built from, so the
+command writes a script from the same definitions that parse the line:
+
+```bash
+tau completions bash > ~/.local/share/bash-completion/completions/tau
+tau completions zsh  > ~/.zfunc/_tau
+tau completions fish > ~/.config/fish/completions/tau.fish
+```
+
+**Nothing about the run is consulted.** No config file is read, no provider is contacted, no session
+is opened, and nothing is written: `tau completions` in a home with no `config.toml` and no login
+prints the same bytes as anywhere else. The test that says so removes `TAU_FAKE_PROVIDER` from the
+sandbox's environment, runs the command, and then checks that no session file was left behind — a
+command that prints a script and quietly creates a session would be a nasty surprise.
+
+**zsh needed a correction, and it is the interesting part.** `clap_complete` lays a script out for a
+command line that takes its positional arguments *before* its subcommand — `tool <ARG> <COMMAND>` — so
+it put Tau's free-text `PROMPT` in slot 1 and dispatches the command on slot 2. Tau is the other
+shape, because `PROMPT` and a subcommand are mutually exclusive: the command *is* the first word. Left
+as generated, every zsh completion of a command's own argument is one word late — `tau export <TAB>`
+offers command names, `tau completions <TAB>` offers command names instead of the five shells.
+`zsh_word_slots` drops the spec for the top-level positional and reads the dispatch from `$line[1]`.
+A prompt is free text; a static script has never been able to complete it, and offering nothing at
+`tau fix the <TAB>` is better than offering subcommands.
+
+The correction anchors on `'::prompt ` and `case $line[2] in`, and passes the script through
+unchanged when either is absent — a generator that changes its wording costs the fix, not the
+command. What is checked here is the script that comes out: it begins `#compdef tau`, `/bin/zsh -n`
+parses it, `$line[2]` is gone from it, and each shell is matched against the form it uses to *offer*
+a command (`'login:` in zsh, `-a "login"` in fish, `::new('login'` in PowerShell) rather than against
+the word `login` appearing somewhere. A bare `contains` passes on a script that only mentions the
+command in another one's description. Whether zsh completes the right thing at a real `<TAB>` has not
+been driven — the same by-hand gap as the rest of the interface.
+
+Options never needed `value_hint`: `clap_complete` already answers an unknown value with a file name,
+which is why `--cwd` completes and `--provider` completes *something*. That is a guess, and [the
+reference](../docs/reference/cli.md#shell-completion) says so rather than implying paths are special.
+
+Try it: `tau completions zsh > ~/.zfunc/_tau`, `rm -f ~/.zcompdump*`, open a shell, and type
+`tau exp<TAB>` then `tau export <TAB>`.

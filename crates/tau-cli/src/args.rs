@@ -355,4 +355,9 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print the completion script for one shell, on standard output.
+    Completions {
+        /// The shell to write the script for.
+        shell: clap_complete::aot::Shell,
+    },
 }

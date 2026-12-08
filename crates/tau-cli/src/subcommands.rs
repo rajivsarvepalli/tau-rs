@@ -1,10 +1,12 @@
 //! The commands that do not open a session: listing, exporting, credentials, trust, checks.
 
+use std::borrow::Cow;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use clap::CommandFactory;
 use serde_json::json;
 use tau_coding::Extension;
 use tau_coding::catalog::{Catalog, ProviderEntry};
@@ -23,7 +25,7 @@ use tau_coding::stats::{format_cost, format_tokens};
 use tau_coding::trust::{TrustDecision, TrustStore, detect_protected_resources};
 use tau_coding::usage::{GroupBy, UsageRow};
 
-use crate::args::{Command, UsageGroup};
+use crate::args::{Cli, Command, UsageGroup};
 use crate::{install, login};
 
 use crate::output::say;
@@ -1148,5 +1150,66 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
             let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[]);
             install::list(paths, extensions, &off, json)
         }
+        Command::Completions { shell } => completions(shell),
     }
+}
+
+/// Print the completion script for one shell.
+///
+/// It is written from the same definitions that parse the command line, which is the whole reason
+/// to have it: a script copied into a dotfile says `tau archive` takes an id until the day it does
+/// not, and nothing tells anyone. `tau` on `PATH` is what the shell should complete, and the
+/// script goes to standard output so it can be redirected wherever the shell wants it.
+///
+/// The zsh script gets one correction on the way out, in [`zsh_word_slots`], because the generator
+/// reads Tau's command line with its words in the wrong order.
+fn completions(shell: clap_complete::aot::Shell) -> Result<ExitCode, String> {
+    let mut script = Vec::new();
+    clap_complete::aot::generate(shell, &mut Cli::command(), "tau", &mut script);
+    let script = String::from_utf8_lossy(&script);
+    let script = if shell == clap_complete::aot::Shell::Zsh { Cow::Owned(zsh_word_slots(&script)) } else { Cow::Borrowed(script.as_ref()) };
+    // `say!` rather than a write of the bytes: a completion script piped into `head` is a person
+    // looking at it, and a panic on the closed pipe is not what they came for.
+    say!("{}", script.trim_end_matches('\n'));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Put Tau's subcommand back in the word zsh will look for it in.
+///
+/// `clap_complete` lays a zsh script out for a command line that takes its positional arguments
+/// *before* its subcommand — `tool <PROMPT> <COMMAND> <arguments>` — so it emits a spec for the
+/// top-level positional and dispatches the command on the word after it, `$line[2]`. Tau is the
+/// other shape: `PROMPT` and a subcommand are mutually exclusive (`args_conflicts_with_subcommands`),
+/// so the command is the first word. Left as generated, every zsh completion of a command's own
+/// argument is one word late and offers command names instead: `tau export <TAB>` lists commands
+/// rather than files, and `tau completions <TAB>` lists commands rather than shells. Dropping the
+/// spec for the top-level positional and reading the command from `$line[1]` is the whole
+/// correction, and `PROMPT` is what the spec was for — a prompt is free text, and a static script
+/// has never been able to complete it. The words of a prompt then offer nothing, which is also
+/// better: `tau fix the <TAB>` used to suggest subcommands.
+///
+/// Options are untouched by this, because `_arguments` matches them wherever they stand: `--mode`
+/// has always offered its four modes, and `-r` has always offered files.
+///
+/// When the anchor is not there — a different generator, a renamed field — the script is passed
+/// through as clap wrote it, which is the old behaviour rather than a broken one. The test for
+/// `tau completions zsh` pins the shape, so the day that happens the test says so instead of the
+/// completion quietly going back to being one word late.
+fn zsh_word_slots(script: &str) -> String {
+    // The spec for the top-level positional, in the form zsh writes it: `'::` for an optional
+    // argument, then its id. Anchored on the id and not on the help text, which is edited freely.
+    const PROMPT_SPEC: &str = "'::prompt ";
+    const DISPATCH: &str = "case $line[2] in";
+    let Some(spec) = script.find(PROMPT_SPEC) else { return script.to_owned() };
+    let Some(newline) = script[spec..].find('\n') else { return script.to_owned() };
+    let after_spec = spec + newline + 1;
+    let Some(dispatch) = script[after_spec..].find(DISPATCH) else { return script.to_owned() };
+    let dispatch = after_spec + dispatch + DISPATCH.len();
+    let mut corrected = String::with_capacity(script.len());
+    corrected.push_str(&script[..spec]);
+    // The region between the spec and the end of the `case` line is the top-level dispatch block,
+    // which is where the shifted word indexes are. Nested blocks already read `$line[1]`.
+    corrected.push_str(&script[after_spec..dispatch].replace("$line[2]", "$line[1]"));
+    corrected.push_str(&script[dispatch..]);
+    corrected
 }

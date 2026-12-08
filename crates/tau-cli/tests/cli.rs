@@ -181,6 +181,18 @@ fn doctor_says_nothing_about_files_that_are_simply_not_there() {
 }
 
 #[test]
+fn the_shell_is_asked_for_when_it_was_not_given() {
+    // `every_shell_script_offers_every_command_this_binary_has` covers the scripts and
+    // `a_shell_that_is_not_one_of_the_shells...` the wrong name. What is left is the command with
+    // its argument missing, which has to say which argument it wanted rather than print nothing.
+    let sandbox = Sandbox::new();
+    let none = sandbox.tau(&[], &["completions"], None);
+    assert_eq!(none.status, 2, "stdout: {}\nstderr: {}", none.stdout, none.stderr);
+    assert_eq!(none.stdout, "", "a script was printed for no shell at all");
+    assert!(none.stderr.contains("<SHELL>"), "{:?}", none.stderr);
+}
+
+#[test]
 fn update_needs_an_explicit_online_refresh_and_keeps_the_cache_when_refused() {
     let sandbox = Sandbox::new();
     let home = sandbox.root.path().join("user/.tau");
@@ -1529,4 +1541,89 @@ fn building_a_command_twice_with_the_same_answers_leaves_the_script_alone() {
     // A different answer set still wins, so this is not just "never write again".
     let _ = sandbox.command(&["other"], &["-p", "work"]);
     assert!(std::fs::read_to_string(&path).unwrap().contains("other"));
+}
+
+/// The subcommands of the parser this binary actually has. They are taken from `Cli` rather than
+/// written out here, because the claim of `tau completions` is that a script and the command line
+/// cannot drift apart, and a test that keeps its own list of commands drifts on its own.
+fn commands() -> Vec<String> {
+    use clap::CommandFactory;
+    let mut names: Vec<String> = tau_cli::Cli::command().get_subcommands().map(|subcommand| subcommand.get_name().to_owned()).collect();
+    // `help` is added by clap when the command is built, which is after the list above is taken.
+    names.push("help".to_owned());
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// How one generator writes a command it offers. Each shell is matched against its own form: a bare
+/// `contains("login")` passes on a script that only mentions the word in another command's
+/// description, and what has to be true is that the shell will offer `tau login`.
+fn offered(shell: &str, name: &str) -> String {
+    match shell {
+        "zsh" => format!("'{name}:"),
+        "bash" => format!("tau,{name})"),
+        "fish" => format!("-a \"{name}\""),
+        "elvish" => format!("cand {name} "),
+        "powershell" => format!("::new('{name}'"),
+        other => panic!("no form written for {other}"),
+    }
+}
+
+#[test]
+fn every_shell_script_offers_every_command_this_binary_has() {
+    let sandbox = Sandbox::new();
+    for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
+        let printed = sandbox.tau(&[], &["completions", shell], None);
+        assert_eq!(printed.status, 0, "{shell}: {}", printed.stderr);
+        assert_eq!(printed.stderr, "", "{shell}: a completion script came with remarks of its own");
+        for name in commands() {
+            assert!(printed.stdout.contains(&offered(shell, &name)), "the {shell} script does not offer `tau {name}`");
+        }
+    }
+}
+
+#[test]
+fn the_zsh_script_is_a_file_zsh_loads_and_completes_what_an_argument_is() {
+    // `#compdef tau` is the line `compinit` reads to bind the function to the command. A script
+    // without it is loaded and never called, which is how a completion installed under the wrong
+    // name looks from the outside: there, silent, useless.
+    let sandbox = Sandbox::new();
+    let zsh = sandbox.tau(&[], &["completions", "zsh"], None);
+    assert_eq!(zsh.status, 0, "{}", zsh.stderr);
+    let first = zsh.stdout.lines().next().unwrap_or_default();
+    assert_eq!(first, "#compdef tau", "zsh will not bind a script that does not begin this way");
+    // An argument that is a path is completed as one; `--cwd <TAB>` has to give directories.
+    for value in [":DIR:_files", ":PATH:_files"] {
+        assert!(zsh.stdout.contains(value), "nothing completes as a path ({value}) in the zsh script");
+    }
+    // An option with a fixed set offers the set instead of accepting a word.
+    assert!(zsh.stdout.contains("MODE:((text"), "--mode does not list its modes");
+    assert!(zsh.stdout.contains(":(bash elvish fish powershell zsh)"), "`tau completions <TAB>` does not offer the shells");
+}
+
+#[test]
+fn a_shell_that_is_not_one_of_the_shells_is_answered_with_the_shells_that_are() {
+    let sandbox = Sandbox::new();
+    let refused = sandbox.tau(&[], &["completions", "tcsh"], None);
+    assert_eq!(refused.status, 2, "stdout: {}\nstderr: {}", refused.stdout, refused.stderr);
+    assert_eq!(refused.stdout, "", "a script was printed for a shell there is no script for");
+    assert!(refused.stderr.contains("invalid value 'tcsh'"), "{}", refused.stderr);
+    for shell in ["bash", "elvish", "fish", "powershell", "zsh"] {
+        assert!(refused.stderr.contains(shell), "the refusal did not name {shell} as a choice: {}", refused.stderr);
+    }
+}
+
+#[test]
+fn printing_a_script_needs_no_provider_and_opens_no_session() {
+    // No scripted model in the environment, nothing in the home: the command answers anyway,
+    // because it is the parser speaking to the shell and it never reaches the session machinery.
+    let sandbox = Sandbox::new();
+    let mut command = sandbox.command(&[], &["completions", "zsh"]);
+    command.env_remove("TAU_FAKE_PROVIDER");
+    let output = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!((output.status.code(), stderr.as_str()), (Some(0), ""), "{}", stderr);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("_tau()"), "no zsh function was printed");
+    assert_eq!(sandbox.sessions(), Vec::<Value>::new(), "a run that only prints a script left a session behind");
 }

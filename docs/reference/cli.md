@@ -85,6 +85,57 @@ input or output is not a terminal, it runs the prompt and exits
 | `tau install [SOURCE] [--force]` | Build a `tau` that includes an [extension](../guides/extensions.md): a directory, or a Git repository given by its address, as `git:host/owner/repo`, or as `github.com/owner/repo`, with `@tag`, `@branch` or `@commit` at the end to pin it. Without a source, rebuild. `--force` replaces an extension installed under the same name from somewhere else. |
 | `tau uninstall <NAME>` | Remove an installed extension and rebuild. |
 | `tau extensions [--json]` | List the installed extensions and the ones in the running `tau`. |
+| `tau completions <SHELL>` | Print the completion script for `bash`, `elvish`, `fish`, `powershell` or `zsh` on standard output, to be put where that shell reads it. See [shell completion](#shell-completion). |
+
+## Shell completion
+
+`tau completions <SHELL>` writes a completion script to standard output and does nothing else: no
+configuration is read, no provider is contacted, no session is opened. The script is generated from
+the same definitions that parse this command line, which is the only reason to have the command
+rather than a script in a dotfile. A copied script keeps saying what some older Tau took until the
+day it is wrong, and nothing tells you.
+
+The script is not something you run. The shell loads it by name when it starts, so it has to be a
+file in a place that shell looks at, under the name that shell wants:
+
+```bash
+mkdir -p ~/.local/share/bash-completion/completions
+tau completions bash > ~/.local/share/bash-completion/completions/tau
+```
+
+```zsh
+mkdir -p ~/.zfunc
+tau completions zsh > ~/.zfunc/_tau
+# `.zshrc` has to have the directory on `fpath` before `compinit` runs:
+#   fpath=(~/.zfunc $fpath)
+#   autoload -Uz compinit && compinit
+```
+
+```fish
+tau completions fish > ~/.config/fish/completions/tau.fish
+```
+
+```powershell
+# PowerShell: a file, because it begins with `using namespace`, which is only legal at the top of
+# one. Load that file from $PROFILE:
+tau completions powershell > $HOME\Documents\PowerShell\tau-completions.ps1
+#   . $HOME\Documents\PowerShell\tau-completions.ps1
+```
+
+Two things to know about the zsh one. The file must be named `_tau`, because that is how zsh matches
+a completion to the command it completes; and `source`ing it from `.zshrc` does nothing useful, since
+the script ends by *calling* its function, which is only meaningful inside a completion. A `compinit`
+run with `-C` — which is what Oh My Zsh does — keeps the index it already wrote and does not look for
+a file that appeared since, so after installing one, drop the index once (`rm -f ~/.zcompdump*`) and
+open a new shell.
+
+What Tab offers afterwards is the command line this `tau` has: every command, every option, the
+values of the options that have a fixed set (`--mode`, `--by`), and a file name where an option takes
+a value the generator cannot know. That last one is a guess — right for `--cwd` and an export
+destination, useless for `--provider` — because a completion script is told which values are possible
+and not which of them are paths. Regenerate the file after an update, because a
+release that adds an option does not add it to a script written before it. Extensions change nothing
+here: they add tools and slash commands, not arguments.
 
 ## Exit status
 
