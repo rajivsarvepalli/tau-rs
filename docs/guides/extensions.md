@@ -53,7 +53,7 @@ holds back shell commands that are hard to undo. The rest are named for what the
 - [plan-mode](../../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit`
   are held back and a command is announced before it runs.
 - [recall](../../extensions/recall/src/lib.rs) finds an earlier session of any project by what was
-  said in it, from inside the one you are in.
+  said in it, from inside the one you are in, best match first.
 - [subagents](../../extensions/subagents/src/lib.rs) asks one question of a *second* session with a
   context of its own, and hands back only what it concluded: the forty files it read on the way never
   enter yours. The child is a clean room — not saved, no project instructions, skills, memory or
@@ -85,7 +85,8 @@ holds back shell commands that are hard to undo. The rest are named for what the
   It starts the Chrome or Chromium it can find, or the one `TAU_BROWSER_EXECUTABLE` names, which is how
   a machine whose browser sits under another name gets it to work; when neither starts, the tool says
   so and points at that variable.
-- [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions.
+- [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions —
+  one fact is one note, whatever spelling of it arrives second.
 
 Most are one short file with their tests. Browser, memory, search, checkpoints, background and recall
 are larger and bring in a crate of their own.

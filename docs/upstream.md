@@ -132,7 +132,9 @@ two problems, and the other two could not be shown from its code:
   the environment, a profile's keys, or a profile's `credential_process`. Profiles that need
   SSO or role assumption are not resolved; the error says what to do instead.
 - **Commands**: `tau doctor`, `tau models`, `tau login`, `tau logout`, `tau trust`,
-  `tau archive`, `tau unarchive`, `tau extensions`, `tau uninstall`, and `--json` on the lists.
+  `tau archive`, `tau unarchive`, `tau extensions`, `tau uninstall`, `tau completions` (a script for
+  bash, elvish, fish, powershell or zsh, written from the parser's own definitions), and `--json` on
+  the lists.
 - **Flags**: `-c` to continue the last session, `--no-session`, `--tools`, `--no-tools`,
   `--no-skills`, `--no-context-files`, `--max-turns`. `--offline` is new as a flag only: the
   Python version has the switch as the variable `TAU_OFFLINE`, which works here too.

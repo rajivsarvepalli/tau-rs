@@ -68,6 +68,7 @@ git diff | tau -p "review this"       # read more input from a pipe
 tau -c                    # continue the last session of this directory
 tau sessions              # list sessions
 tau usage                 # what the saved sessions cost, by model, day or project
+tau completions zsh       # a script that teaches your shell the commands (bash, elvish, fish, powershell, zsh)
 ```
 
 A provider needs credentials. Any of these works:
@@ -109,7 +110,8 @@ A provider needs credentials. Any of these works:
   for models that take them, other binary files refused rather than dumped into the context),
   `write`, `edit` — exact-text replacements that must match once, keep line endings and a byte-order
   mark, and come back with a diff — and `bash`, which streams its output, never has a terminal of its
-  own, and stops the whole process group when it is interrupted or runs out of time.
+  own, and stops everything it started when it is interrupted or runs out of time — the process
+  group on Unix, the shell's whole process tree on Windows.
 - **Several at once.** The tools one answer asks for run together and are handed back in the order
   they were asked for; `write` and `edit` on the same file take turns.
 - **Commands you type yourself**: `!git status` runs a shell command and shows the model its output,
@@ -147,7 +149,8 @@ A provider needs credentials. Any of these works:
 - A session is named from its first message, can be renamed (`/name`, `tau rename`), and opens by id,
   an id prefix, a path or that name (`tau -c`, `tau -r`, `/resume`).
 - From the command line: `tau sessions` lists them, across projects with `--all`, by what was said in
-  them with `--query`, by age with `--older-than`; `tau archive` and `tau unarchive` hide one and
+  them with `--query` (best match first, so a bookmark or a sentence said beats a build log that
+  repeats the words), by age with `--older-than`; `tau archive` and `tau unarchive` hide one and
   bring it back; `tau delete` removes one, or a group by age, listing the group before anything goes;
   `tau export` writes a file; and `tau usage` adds up what the saved sessions spent, by model, day or
   project. Inside a session, `/session` shows the same totals as they stand.

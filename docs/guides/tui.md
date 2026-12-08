@@ -115,10 +115,14 @@ searches the conversation you are in and goes to what said it:
 
 Every word has to turn up in one thing said — one message, one answer, one tool's output — which is
 the same rule `tau sessions --query` uses across sessions, so the two do not mean different things by
-the same shape of question. It searches the conversation rather than the screen: thinking, and the
-whole of a tool's output even when the transcript is showing ten lines of it, are included, and each
-row says what kind of thing said it. Finding the words inside a test's failure output is a different
-answer from finding them in an answer, and the row tells you which.
+the same shape of question. Ordering is where they part, and deliberately: `--query` ranks, because ten
+matching sessions are a list you choose from, while `/find` keeps the conversation in the order it
+happened, because a match is also a place in a transcript and offering the *best* one before the
+earliest one would make the list useless for reading back through. It searches the conversation rather
+than the screen: thinking, and the whole of a tool's output even when the transcript is showing ten
+lines of it, are included, and each row says what kind of thing said it. Finding the words inside a
+test's failure output is a different answer from finding them in an answer, and the row tells you
+which.
 
 Choosing a row puts that thing at the top of the view. Nothing else changes: the conversation is not
 re-folded, re-sorted or marked up, because what scrolled past is the record of what happened. Typing
