@@ -3949,9 +3949,22 @@ the word `login` appearing somewhere. A bare `contains` passes on a script that 
 command in another one's description. Whether zsh completes the right thing at a real `<TAB>` has not
 been driven — the same by-hand gap as the rest of the interface.
 
-Options never needed `value_hint`: `clap_complete` already answers an unknown value with a file name,
-which is why `--cwd` completes and `--provider` completes *something*. That is a guess, and [the
-reference](../docs/reference/cli.md#shell-completion) says so rather than implying paths are special.
+**Everything else completed as a file, until it was told not to.** `clap_complete`'s answer for a
+value it knows nothing about is `compgen -f`, so the first scripts offered `--provider <TAB>` as a
+directory listing — noise for a name, and worse than nothing because it looks like an answer.
+Twenty-three `value_hint`s later: `--cwd` offers directories (`_files -/` in zsh, `__fish_complete_directories` in
+fish), `--output` and an export destination offer files, and `--provider`, `--model`, `--thinking`,
+`--tools`, a `--query` and a bare `tau login <PROVIDER>` offer what you typed back to you.
+
+Two arguments were left completing files on purpose. A session id is *also* a path — `tau export
+./session.jsonl` works, and the reference says a session is named by its file as readily as by its id —
+so `<SESSION>` keeps the listing. `--system-prompt` and `--append-system-prompt` take text or a path,
+and the path half is the one a person tab-completes.
+
+The test reads the emitted line for each argument rather than hunting a substring, because the spelling
+of "no files" belongs to the generator: zsh leaves the action empty after the colon, bash echoes
+`"${cur}"`, and fish's `-f` means no files where its `-F` means files whatever you typed. A generator
+that reworded would fail one of those lines and say which.
 
 Try it: `tau completions zsh > ~/.zfunc/_tau`, `rm -f ~/.zcompdump*`, open a shell, and type
 `tau exp<TAB>` then `tau export <TAB>`.

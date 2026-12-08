@@ -130,10 +130,13 @@ a file that appeared since, so after installing one, drop the index once (`rm -f
 open a new shell.
 
 What Tab offers afterwards is the command line this `tau` has: every command, every option, the
-values of the options that have a fixed set (`--mode`, `--by`), and a file name where an option takes
-a value the generator cannot know. That last one is a guess — right for `--cwd` and an export
-destination, useless for `--provider` — because a completion script is told which values are possible
-and not which of them are paths. Regenerate the file after an update, because a
+values of the options that have a fixed set (`--mode`, `--by`), and — where an option takes a value
+the generator cannot know — a file name. That last one is only useful when the value is a path, so the
+arguments say which they are: `--cwd` offers directories, `--output` and an export destination offer
+files, and `--provider`, `--model` and a thinking level offer nothing rather than a folder full of
+words that cannot be what you meant. A session argument is the exception worth knowing about:
+`tau export <TAB>` offers files, because a session is named by the path of its file as readily as by
+its id. Regenerate the file after an update, because a
 release that adds an option does not add it to a script written before it. Extensions change nothing
 here: they add tools and slash commands, not arguments.
 

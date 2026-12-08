@@ -1603,6 +1603,32 @@ fn the_zsh_script_is_a_file_zsh_loads_and_completes_what_an_argument_is() {
 }
 
 #[test]
+fn a_value_that_is_a_name_is_not_completed_as_a_file() {
+    // A generator that knows nothing about an option's value offers a file name, which is right for
+    // `--cwd` and noise for `--provider`. The arguments say which they are, and each shell writes
+    // "not a file" in its own sign language: the lines are read one at a time rather than hunted for
+    // a substring, because the spelling belongs to the generator and not to Tau.
+    let sandbox = Sandbox::new();
+    let spec = |shell: &str, marker: &str| -> String {
+        let printed = sandbox.tau(&[], &["completions", shell], None);
+        assert_eq!(printed.status, 0, "{shell}: {}", printed.stderr);
+        printed.stdout.lines().find(|line| line.contains(marker)).unwrap_or_else(|| panic!("the {shell} script has no line mentioning {marker}")).to_owned()
+    };
+    // zsh: `_files -/` is directories, `_files` is files, and a name has nothing after its colon.
+    assert!(spec("zsh", "--cwd=").contains("_files -/"), "a directory is not completed as one: {}", spec("zsh", "--cwd="));
+    assert!(spec("zsh", "--output=").contains("_files"), "a file is not completed as one: {}", spec("zsh", "--output="));
+    assert!(!spec("zsh", "--provider=").contains("_files"), "a provider name is completed as a file: {}", spec("zsh", "--provider="));
+    // bash: the word you typed comes back as it was, instead of a listing.
+    let bash = sandbox.tau(&[], &["completions", "bash"], None);
+    let arm = bash.stdout.lines().position(|line| line.trim() == "--provider)").expect("no --provider arm in the bash script");
+    assert!(bash.stdout.lines().nth(arm + 1).unwrap_or_default().contains("\"${cur}\""), "bash completed a provider as files");
+    // fish: `-f` means no files, `-F` means files whatever was typed.
+    assert!(spec("fish", "-l cwd ").contains("__fish_complete_directories"), "fish completed a directory as a plain word");
+    let provider = spec("fish", "-l provider ");
+    assert!(provider.contains(" -f") && !provider.contains(" -F"), "fish completed a provider name as a file: {provider}");
+}
+
+#[test]
 fn a_shell_that_is_not_one_of_the_shells_is_answered_with_the_shells_that_are() {
     let sandbox = Sandbox::new();
     let refused = sandbox.tau(&[], &["completions", "tcsh"], None);
