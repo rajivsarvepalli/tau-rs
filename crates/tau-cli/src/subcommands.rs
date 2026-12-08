@@ -1148,7 +1148,7 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
             let (config, _) = tau_coding::config::Config::load(&paths.config_file()).unwrap_or_default();
             let cwd = std::env::current_dir().unwrap_or_default();
             let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[]);
-            install::list(paths, extensions, &off, json)
+            install::list(paths, &cwd, extensions, &off, json)
         }
         Command::Completions { shell } => completions(shell),
     }

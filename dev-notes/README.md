@@ -4213,3 +4213,52 @@ markdown for what would not render as written.
 Try it: `grep -n completions README.md docs/quickstart.md docs/reference/cli.md docs/upstream.md` —
 the command appears on the front page, in the tutorial, in the reference and in the list of things this
 version has that the Python one does not.
+
+### 105. The cost of a tool, where you would look for it
+
+An extension's price is paid on every request: a tool's name, description and argument schema go to
+the model whether or not it is ever called, and a description written at length is a tax on every turn
+after it. tau knew this total — `estimate_tool_tokens` has fed `estimate_context_usage` since the
+beginning — and never showed it per tool or per extension. `/tools` listed tools and where they came
+from; `tau extensions` listed extensions. Neither answered the question that actually gets asked after
+the fifth install: *is this too much, and which one is heavy?*
+
+So the number went where the names already were.
+
+- `/tools` now leads with `Tools (22 · ~2.4k tok total)`, each row begins with its own `~412 tok`,
+  and a tool's preview repeats the figure and names who added it — `built-in` or the extension.
+- `tau extensions` prints, under the list of what is in the binary:
+
+  ```text
+  What they cost the model on every request:
+    memory          3 tools, ~318 tok   forget, list_memories, remember
+    search          2 tools, ~1.2k tok  find_files, search
+    hello-tool      1 tool, ~31 tok     hello
+    prompt text     ~690 tok            guidelines and sections, every request
+  ```
+
+  and `--json` carries the same as `toolCosts` and `promptTokensFromExtensions`, so a script can sort
+  by it.
+
+**Registered once, not twice.** The listing needs the extensions registered to know what they add, and
+`collect_registrations` — a public function that had no caller — is what a session calls when it opens.
+The first version called it separately for the tools and for the prompt text, which means it ran every
+extension's `register()` twice to draw one screen. The numbers are derived from a single
+`Registrations` now, because registration can set up state of its own and a listing has no business
+pretending it is free.
+
+**The prompt text has one figure, not twenty-three, and that is honest.** `Registrations::guidelines`
+is a `Vec<String>` with no source attached, so attributing a guideline to the extension that added it
+would mean either changing what a guideline is or guessing from its text. Sections do carry a source
+and could be broken out; guidelines are the bulk of it and cannot, so the total is printed as one
+number with the reason in the doc comment on `prompt_tokens` rather than split by a rule that would be
+wrong half the time.
+
+Two tests: `the_cost_of_an_extension_names_its_tools_and_their_weight` registers a stub extension with
+one short and one deliberately long description and checks the tools are named separately — a listing
+that only summed them would not help anyone decide what to turn off — and
+`the_tools_browser_says_what_each_tool_costs` drives the browser and reads the heading. Both were
+checked by taking the feature away: with the heading reverted to plain `Tools` the browser test waits
+for a `(` that never comes, and with the cost lines removed `tau extensions` no longer has the row.
+
+Try it: `/tools`, then `tau extensions` and compare the two totals — they are the same estimate.
