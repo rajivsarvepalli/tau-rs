@@ -3935,21 +3935,41 @@ the tree: a command that has already detached itself from the tree by the time t
 it, where a Unix group catches that too. That difference is written in [the tools
 reference](../docs/reference/tools.md#bash) rather than smoothed over.
 
-**The field order of `Started` was the bug I did not go looking for.** Fields drop in the order they
-are declared, and `Started` declared `child` before `group`. Dropping the whole thing — the abandoned
-call, the future that was cancelled — therefore killed the shell first, and then asked `taskkill` for
-the children of a process that was already gone. Nothing to walk, nothing killed, and the port stays
-held. On Unix the same order is harmless: a process group outlives the process that named it, so
-`killpg` finds the members whatever happened to the shell. `group` is declared first now, with the
-reason next to it, because the argument is about a language rule and not about a platform.
+**The first version was red on the Windows runner**, which is the reason the test was made
+unconditional in the first place. It failed with the file it was written to prevent:
 
-**The check is the Windows job.** The test that covers this, `a_timeout_kills_the_whole_process_group`,
-runs a command that starts a child writing a file six seconds in, times it out at 1.5, and looks for
-the file after seven seconds. It asserted the file's absence only under `#[cfg(unix)]`, because on
-Windows there was nothing to assert. It asserts on every system now, which means the Windows runner is
-the machine that tests this change; the cross-compile of the new function was checked here with
-`rustc --emit=metadata --target x86_64-pc-windows-msvc`, and that is a type-check, not a run. The
-exit-code assertion stays Unix-only, because a killed shell on Windows really does answer with a code.
+```text
+test tools::bash::tests::a_timeout_kills_the_whole_process_group ... FAILED
+the background child was killed with the group
+```
 
-Try it: on Windows, `tau` then a `bash` call of `sleep 30 & sleep 30` interrupted with Esc, and Task
-Manager filtered on `sleep` — there should be none.
+The guard spawned `taskkill` and did not wait for it, then killed the shell, and the shell was reaped
+while `taskkill` was still being started. By the time it enumerated, the shell was out of the process
+table and the thing it forked was nobody's child to find. So the mistake was not that Windows has no
+process groups; it was asking about a tree after its root was gone. `ProcessGroup::kill` is `async`
+now and waits for `taskkill` to finish before `start_kill`, and the two call sites — the timeout and
+the cancel, here and in `background` — await it. Unix needs no such ordering, which is why nothing
+about `killpg` changed and why the same code that lost on Windows was always right on the two systems
+that were being tested.
+
+**The same race, one line later, in `Drop`.** Fields drop in the order they are declared, and
+`Started` declared `child` before `group`: dropping the whole thing — the abandoned call, the future
+that was cancelled — ran the shell's `kill_on_drop` first and the guard second. A destructor cannot
+wait for a program to finish, so the abandonment path stays best effort on Windows; what it cannot be
+is *ordered wrong*, and `group` is declared first now so that the walk at least starts while the
+shell it names is still in the table. Unix is immune to the order, which is why it has never shown up
+here.
+
+**What is checked, and by whom.** `a_timeout_kills_the_whole_process_group` runs a command whose child
+writes a file six seconds in, times it out at 1.5 and looks for the file after seven. It asserted the
+absence only under `#[cfg(unix)]`, because on Windows there was nothing to assert; that guard is gone,
+so the Windows job is the machine that tests this change, on this pull request and every one after it.
+The exit-code assertion stays Unix-only — a killed shell on Windows really does answer with a code.
+The Windows-only function was type-checked here by compiling the same body in a scratch crate for
+`x86_64-pc-windows-msvc`, which paid for itself before the change was even pushed: `creation_flags` is
+a method on `tokio::process::Command` and not the `std` trait's, so the `CommandExt` import that the
+`std` version needs was an unused import — a warning here, and on the Windows job, where lints run with
+`-D warnings`, an error.
+
+Try it: on Windows, `tau`, then a `bash` call of `sleep 30 & sleep 30`, interrupted with Esc, then
+Task Manager filtered on `sleep` — there should be none.

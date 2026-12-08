@@ -110,25 +110,25 @@ pub struct ProcessGroup {
 }
 
 impl ProcessGroup {
-    /// Stop what the command started. Neither platform's answer is waited for: a signal is not
-    /// waited for either, and the caller's `wait` on the child is where the command is joined.
-    fn stop_group(&self) {
-        let Some(pid) = self.pid else { return };
-        #[cfg(unix)]
-        {
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::Pid;
-            let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
-        }
-        #[cfg(windows)]
-        kill_tree(pid);
-        #[cfg(not(any(unix, windows)))]
-        let _ = pid;
-    }
-
     /// Stop the command now: everything it started, then the shell itself.
-    pub fn kill(&self, child: &mut tokio::process::Child) {
-        self.stop_group();
+    ///
+    /// On Windows the order is the whole of the difference, and it is why this is `async`.
+    /// `taskkill /T` walks the tree as it is at the moment it runs, out of the parent links still in
+    /// the process table; kill the shell first and what it forked is no longer anybody's child to
+    /// find. The first version of this did not wait, and the Windows runner said so by writing the
+    /// file it was supposed to prevent. Unix needs no order at all: `killpg` names a group, and a
+    /// group outlives the process that gave it its number.
+    pub async fn kill(&self, child: &mut tokio::process::Child) {
+        if let Some(pid) = self.pid {
+            #[cfg(unix)]
+            kill_group(pid);
+            #[cfg(windows)]
+            {
+                let _ = taskkill(pid).status().await;
+            }
+            #[cfg(not(any(unix, windows)))]
+            let _ = pid;
+        }
         let _ = child.start_kill();
     }
 
@@ -139,29 +139,46 @@ impl ProcessGroup {
 }
 
 impl Drop for ProcessGroup {
+    /// The same promise, kept as well as a destructor can: `taskkill` is started and not waited
+    /// for, so on Windows an abandoned call can lose the race that [`ProcessGroup::kill`] does not.
+    /// The `Started` field order is what keeps this worth doing at all -- see its comment.
     fn drop(&mut self) {
-        self.stop_group();
+        let Some(pid) = self.pid else { return };
+        #[cfg(unix)]
+        kill_group(pid);
+        #[cfg(windows)]
+        {
+            let _ = taskkill(pid).spawn();
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = pid;
     }
 }
 
-/// The Windows shape of `killpg`: `taskkill` takes a process, the `/T` that walks its children,
-/// and the `/F` that does not ask them politely first.
-///
-/// It is fire-and-forget because `Drop` cannot wait, and `kill` is not async; `killpg` is no more
-/// synchronous than this. `CREATE_NO_WINDOW` keeps a console window off the screen of someone who
-/// started `tau` without one, which is every RPC or piped run.
-#[cfg(windows)]
-fn kill_tree(pid: u32) {
-    use std::os::windows::process::CommandExt;
+/// One signal to the group, which is everything the command started. The process that named the
+/// group may already be gone; the group is not, while any member of it is.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+    let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+}
 
+/// The Windows shape of [`kill_group`]: `taskkill` takes a process, the `/T` that walks its
+/// children, and the `/F` that does not ask them politely first.
+///
+/// A job object is the proper answer -- the kernel stops everything inside when the last handle
+/// closes, and there is no enumeration to race -- and it is FFI, which this workspace forbids at
+/// its root. So it is a program, run with `CREATE_NO_WINDOW` so that no console appears for someone
+/// who started `tau` without one, which is every piped and RPC run. `creation_flags` is a method on
+/// the command rather than a trait to import here, which is the one way in which this is not the
+/// `std` command of the same name.
+#[cfg(windows)]
+fn taskkill(pid: u32) -> tokio::process::Command {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let mut command = tokio::process::Command::new("taskkill");
+    command.args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
 }
 
 /// Collects output: everything goes to a log file once it is large, the tail stays in memory.
@@ -459,11 +476,11 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
             }
             () = context.signal.cancelled(), if !cancelled && !timed_out && status.is_none() => {
                 cancelled = true;
-                group.kill(&mut child);
+                group.kill(&mut child).await;
             }
             () = sleep_until(deadline), if !cancelled && !timed_out && status.is_none() => {
                 timed_out = true;
-                group.kill(&mut child);
+                group.kill(&mut child).await;
             }
             () = sleep_until(drain_deadline) => break,
             // Only while the command is still running. After the shell has exited there is
