@@ -38,6 +38,22 @@ them.* A slash command typed slightly wrong is refused with what it meant rather
 model — `/resorces` answers "There is no /resorces command. Did you mean /resources?" — and a command
 that takes nothing says so when it is handed something, instead of doing half of it and losing the rest.
 
+A thinking level goes the same way. `--thinking medeum`, `/thinking medeum` and `default_thinking` in
+`config.toml` all answer:
+
+```text
+Unknown thinking mode: medeum. Did you mean `medium`?
+```
+
+A word that resembles none of the seven gets the list instead, because there is nothing to guess, and
+a level that exists but is not one this model has names the nearest one it does — the list alone leaves
+the choice to you:
+
+```text
+Unknown thinking mode: ultra. Available modes: off, minimal, low, medium, high, xhigh, max
+Thinking mode max is not available for anthropic:claude-opus-5. Available modes: off, low, medium, high, xhigh. The nearest it has is `xhigh`.
+```
+
 If the name is right and the list is short, Tau is probably offline: `--offline`, `TAU_OFFLINE` and
 `offline = true` all stop model discovery and the public catalog refresh, which leaves the shipped list
 and whatever was cached before as the whole of what you can pick. `tau update --models` refreshes it
@@ -247,8 +263,9 @@ extension can take, from a two-minute tool to a headless browser.
 
 The workspace is built and tested on Linux, macOS and Windows by CI. The differences that survive
 that are honest ones and are listed under
-[platforms in the upstream notes](../upstream.md#not-here): stopping a shell command stops its whole
-process group on Unix and only the shell on Windows; the interface has been driven by hand on macOS
+[platforms in the upstream notes](../upstream.md#not-here): stopping a shell command stops everything
+it started on Unix (its process group) and on Windows (its process tree, walked one process at a
+time); the interface has been driven by hand on macOS
 only; `bash` is found on `PATH`, and where it is absent `cmd.exe` or `/bin/sh` answers.
 
 ## Reporting what you found

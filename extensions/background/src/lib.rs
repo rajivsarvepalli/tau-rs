@@ -463,7 +463,7 @@ async fn supervise(background: Arc<Background>, env: ToolEnv, input: Option<Stri
         () = background.stop.cancelled() => {
             // The group, not only the child: the shell forks, and a server's children keep the
             // port otherwise.
-            group.kill(&mut child);
+            group.kill(&mut child).await;
             stopped.store(true, Ordering::SeqCst);
             child.wait().await.ok()
         }

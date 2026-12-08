@@ -181,6 +181,20 @@ fn doctor_says_nothing_about_files_that_are_simply_not_there() {
 }
 
 #[test]
+fn a_thinking_level_typed_wrong_names_the_level_it_meant() {
+    // `--thinking` takes one of seven words, and printing all seven at someone who typed one letter
+    // wrong is not an answer. A word that resembles nothing still gets the list, because there the
+    // list is what is missing.
+    let sandbox = Sandbox::new();
+    let typo = sandbox.tau(&["hi"], &["-p", "--thinking", "medeum", "hello"], None);
+    assert_eq!(typo.status, 1, "stdout:{}\nstderr:{}", typo.stdout, typo.stderr);
+    assert!(typo.stderr.contains("Unknown thinking mode: medeum. Did you mean `medium`?"), "{:?}", typo.stderr);
+    let far = sandbox.tau(&["hi"], &["-p", "--thinking", "ultra", "hello"], None);
+    assert_eq!(far.status, 1, "stdout:{}\nstderr:{}", far.stdout, far.stderr);
+    assert!(far.stderr.contains("Available modes: off, minimal, low, medium, high, xhigh, max"), "{:?}", far.stderr);
+}
+
+#[test]
 fn the_shell_is_asked_for_when_it_was_not_given() {
     // `every_shell_script_offers_every_command_this_binary_has` covers the scripts and
     // `a_shell_that_is_not_one_of_the_shells...` the wrong name. What is left is the command with
