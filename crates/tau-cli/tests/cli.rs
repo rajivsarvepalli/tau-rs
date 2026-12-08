@@ -181,6 +181,20 @@ fn doctor_says_nothing_about_files_that_are_simply_not_there() {
 }
 
 #[test]
+fn a_thinking_level_typed_wrong_names_the_level_it_meant() {
+    // `--thinking` takes one of seven words, and printing all seven at someone who typed one letter
+    // wrong is not an answer. A word that resembles nothing still gets the list, because there the
+    // list is what is missing.
+    let sandbox = Sandbox::new();
+    let typo = sandbox.tau(&["hi"], &["-p", "--thinking", "medeum", "hello"], None);
+    assert_eq!(typo.status, 1, "stdout:{}\nstderr:{}", typo.stdout, typo.stderr);
+    assert!(typo.stderr.contains("Unknown thinking mode: medeum. Did you mean `medium`?"), "{:?}", typo.stderr);
+    let far = sandbox.tau(&["hi"], &["-p", "--thinking", "ultra", "hello"], None);
+    assert_eq!(far.status, 1, "stdout:{}\nstderr:{}", far.stdout, far.stderr);
+    assert!(far.stderr.contains("Available modes: off, minimal, low, medium, high, xhigh, max"), "{:?}", far.stderr);
+}
+
+#[test]
 fn update_needs_an_explicit_online_refresh_and_keeps_the_cache_when_refused() {
     let sandbox = Sandbox::new();
     let home = sandbox.root.path().join("user/.tau");
