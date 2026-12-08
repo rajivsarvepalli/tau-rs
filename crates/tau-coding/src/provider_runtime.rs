@@ -508,8 +508,12 @@ pub fn reasoning_for(entry: &ProviderEntry, model: &str, level: Option<ThinkingL
     }
     if !levels.contains(&level) {
         let available: Vec<&str> = levels.iter().map(|level| level.as_str()).collect();
+        // The list says what the model has; the nearest says what to type. Someone who asked a
+        // model that stops at `high` for `xhigh` is not choosing between levels, they are looking
+        // for the word that works. `nearest_in` prefers the lower of two equally close.
+        let nearest = level.nearest_in(&levels).map(|nearest| format!(" The nearest it has is `{nearest}`.")).unwrap_or_default();
         return Err(ProviderSetupError(format!(
-            "Thinking mode {level} is not available for {}:{model}. Available modes: {}",
+            "Thinking mode {level} is not available for {}:{model}. Available modes: {}.{nearest}",
             entry.name,
             available.join(", ")
         )));
@@ -745,6 +749,13 @@ mod tests {
         assert_eq!(reasoning_for(anthropic, "claude-opus-5", Some(ThinkingLevel::Off)).unwrap(), Reasoning::Off);
         let error = reasoning_for(anthropic, "claude-opus-5", Some(ThinkingLevel::Minimal)).unwrap_err();
         assert!(error.0.starts_with("Thinking mode minimal is not available for anthropic:claude-opus-5. Available modes: off, low"), "{}", error.0);
+        assert!(error.0.ends_with("Available modes: off, low, medium, high, xhigh. The nearest it has is `off`."), "{}", error.0);
+        // A level above everything the model has has one nearest answer, and the message gives it.
+        let above = reasoning_for(anthropic, "claude-opus-5", Some(ThinkingLevel::Max)).unwrap_err();
+        assert_eq!(
+            above.0,
+            "Thinking mode max is not available for anthropic:claude-opus-5. Available modes: off, low, medium, high, xhigh. The nearest it has is `xhigh`."
+        );
 
         let openai = catalog.provider("openai").unwrap();
         assert_eq!(reasoning_for(openai, "gpt-5.4", Some(ThinkingLevel::Low)).unwrap(), Reasoning::Effort("low".into()));

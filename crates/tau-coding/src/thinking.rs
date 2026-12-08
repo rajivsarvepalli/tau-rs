@@ -3,6 +3,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::suggest::closest;
+
 /// The levels a user can pick, from none to the most a model offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ThinkingLevel {
@@ -86,9 +88,28 @@ impl fmt::Display for ThinkingLevel {
     }
 }
 
+/// A level name that was not one of the seven.
+///
+/// A word that resembles a level is answered with that level, and not with the list again: the
+/// person who typed `medeum` has already made the mistake, and seven names to read is not the fix.
+/// This is the same shape [`crate::suggest`] gives a mistyped model name, with the list kept for
+/// the word that resembles nothing, where the choices are the answer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("Unknown thinking mode: {0}. Available modes: off, minimal, low, medium, high, xhigh, max")]
+#[error("{}", wording(&self.0))]
 pub struct UnknownThinkingLevel(pub String);
+
+/// The names of every level, for answering a word that is not one.
+fn level_names() -> Vec<&'static str> {
+    ThinkingLevel::ALL.iter().map(|level| level.as_str()).collect()
+}
+
+/// What the error says for the word `wanted`.
+fn wording(wanted: &str) -> String {
+    match closest(wanted, &level_names(), 1).first() {
+        Some(level) => format!("Unknown thinking mode: {wanted}. Did you mean `{level}`?"),
+        None => format!("Unknown thinking mode: {wanted}. Available modes: {}", level_names().join(", ")),
+    }
+}
 
 impl FromStr for ThinkingLevel {
     type Err = UnknownThinkingLevel;
@@ -134,5 +155,31 @@ mod tests {
         assert_eq!(ThinkingLevel::Off.effort(), "none");
         assert_eq!(ThinkingLevel::Xhigh.token_budget(), Some(16384));
         assert_eq!(parse_levels(&["low", "LOW", "max"]).unwrap(), [ThinkingLevel::Low, ThinkingLevel::Max]);
+    }
+
+    #[test]
+    fn a_level_typed_wrong_names_the_level_and_a_far_word_names_the_choices() {
+        // One substitution, and the answer is the word to type, not the seven names again.
+        assert_eq!("medeum".parse::<ThinkingLevel>().unwrap_err().to_string(), "Unknown thinking mode: medeum. Did you mean `medium`?");
+        assert_eq!("hight".parse::<ThinkingLevel>().unwrap_err().to_string(), "Unknown thinking mode: hight. Did you mean `high`?");
+        // Case and spacing are what `from_str` already forgives; a typo of the letters is not.
+        assert_eq!("XHighh".parse::<ThinkingLevel>().unwrap_err().to_string(), "Unknown thinking mode: XHighh. Did you mean `xhigh`?");
+        // Two levels are equally close to nothing here, and a word like no level is answered with
+        // the choices, because there is no guess worth making.
+        let error = "ultra".parse::<ThinkingLevel>().unwrap_err().to_string();
+        assert_eq!(error, "Unknown thinking mode: ultra. Available modes: off, minimal, low, medium, high, xhigh, max");
+        // A word shorter than a level's name is left alone rather than matched into one: `hi` is a
+        // greeting, not a third of `high`.
+        assert!("hi".parse::<ThinkingLevel>().unwrap_err().to_string().contains("Available modes:"));
+        assert!("".parse::<ThinkingLevel>().unwrap_err().to_string().starts_with("Unknown thinking mode: ."), "an empty word gets the list, not a guess");
+    }
+
+    #[test]
+    fn a_level_a_model_does_not_have_names_the_nearest_one_it_does() {
+        // `nearest_in` answers a level that exists but is not on this model, which is a different
+        // mistake from a word that is not a level at all.
+        let available = [ThinkingLevel::Off, ThinkingLevel::Low, ThinkingLevel::Medium];
+        assert_eq!(ThinkingLevel::Xhigh.nearest_in(&available), Some(ThinkingLevel::Medium));
+        assert_eq!(ThinkingLevel::Minimal.nearest_in(&available), Some(ThinkingLevel::Off), "the lower of two equally close");
     }
 }

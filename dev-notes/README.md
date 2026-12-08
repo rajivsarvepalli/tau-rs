@@ -3910,3 +3910,48 @@ documentation it points into, or nobody reads it at the moment they need it.
 
 Try it: `tau -p --output README.md "hi"` and read what it refuses, then `tau trust`, then read the two
 sections those commands belong to.
+
+
+### 99. A thinking level typed wrong names the level it meant
+
+`tau --thinking medeum` answered with all seven words:
+
+```text
+tau: Unknown thinking mode: medeum. Available modes: off, minimal, low, medium, high, xhigh, max
+```
+
+Phase 81 gave a mistyped model name, a mistyped provider and a mistyped slash command the name they
+resembled, and stopped there. The thinking level was the one word a person types from memory at a flag
+and got the list for. It is seven words, and the answer to "which of the seven" is not the seven again.
+
+Now the word is answered with the word it was near, and the list stays for the word that was near
+nothing:
+
+```text
+tau: Unknown thinking mode: medeum. Did you mean `medium`?
+tau: Unknown thinking mode: ultra. Available modes: off, minimal, low, medium, high, xhigh, max
+```
+
+**The bound is `suggest::closest`, not a new one.** The edit-distance rule from phase 81 — within
+`len/3 + 1` single-character edits, nearest first, ties broken by the name — is reused as it stands,
+with one candidate asked for rather than three. Seven short names do not produce three near misses, and
+a list of suggestions for a word that is not near anything would be the wall again. `closest` and not
+`nearest` matters here too: containment answers `hi` with `high`, and `hi` is a greeting.
+
+**The other message had a helper that nothing called.** `Thinking mode … is not available for
+provider:model` listed what the model has and left the choice to the person. `ThinkingLevel::nearest_in`
+existed for exactly that question — it has been in the code since the initial commit and, `git log -S`
+confirms, has never been called from anywhere but its own tests. It has a caller now, and the sentence
+ends with the level the model does have. Where two are equally near it names the lower, which is the
+choice already documented on the function and the cheaper of the two to be wrong about.
+
+`from_str` reports the word as it was typed, spaces and all, and `closest` compares lowercase; the
+trimming that lets `" High "` parse is not applied to what is echoed back. That was left alone. The
+message is about the letters a person got wrong, and a stray space in their argument is worth seeing.
+
+Three checks: the seven words and the bound at `thinking.rs`, the exact sentence for a level above what
+a model has at `provider_runtime.rs`, and one that runs the binary and reads what `--thinking medeum`
+prints — because the error has to reach the terminal to be worth writing.
+
+Try it: `tau --thinking medeum -p hi`, then `tau --thinking ultra -p hi`, then
+`tau --thinking max --model anthropic/claude-opus-5 -p hi`.
