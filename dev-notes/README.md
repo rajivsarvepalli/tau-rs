@@ -4194,6 +4194,11 @@ the project drifted:
 - `--query` answers best match first as of #109. The README's bullet and the quickstart's "come back
   later" both described the command without its ordering, which is the part that decides what you
   actually see when ten sessions match.
+- And one asymmetry #109 created that no page admitted: `docs/guides/tui.md` ties `/find` to
+  `--query` by their matching rule, which is still true, but the ranking landed on one side of that
+  sentence only. `/find` lists matches in the order they happened, and now the page says why that is
+  right — a match in your own conversation is also a place in it, and jumping you to the *best*
+  match rather than the next one would make the list useless for reading back through.
 
 Nothing here is new behaviour, which is the point: the code said one thing and the prose another. Entry
 93 was the same clean-up with a different list.
