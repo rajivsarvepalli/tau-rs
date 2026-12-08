@@ -3911,7 +3911,7 @@ documentation it points into, or nobody reads it at the moment they need it.
 Try it: `tau -p --output README.md "hi"` and read what it refuses, then `tau trust`, then read the two
 sections those commands belong to.
 
-### 99. The command line describes itself to the shell
+### 101. The command line describes itself to the shell
 
 `tau` has nineteen commands and thirty-odd flags, and the only way anyone learned them was `--help`. A
 shell that cannot be told is a shell that makes you type `tau sessions --older-than` from memory
