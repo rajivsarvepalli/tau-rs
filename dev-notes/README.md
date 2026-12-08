@@ -3911,7 +3911,6 @@ documentation it points into, or nobody reads it at the moment they need it.
 Try it: `tau -p --output README.md "hi"` and read what it refuses, then `tau trust`, then read the two
 sections those commands belong to.
 
-
 ### 99. A thinking level typed wrong names the level it meant
 
 `tau --thinking medeum` answered with all seven words:
@@ -3955,3 +3954,66 @@ prints — because the error has to reach the terminal to be worth writing.
 
 Try it: `tau --thinking medeum -p hi`, then `tau --thinking ultra -p hi`, then
 `tau --thinking max --model anthropic/claude-opus-5 -p hi`.
+
+### 100. Windows stops the tree, not only the shell
+
+`docs/upstream.md` said, under what is Unix-only:
+
+> Two things are Unix-only in this version, because the system beneath them is: stopping a command
+> stops its whole process group (on Windows it stops the shell, and what the shell started may
+> finish by itself) …
+
+One of them is not any more.
+
+`ProcessGroup` is the guard behind every `bash` call and every `bg_start`: the shell forks, a `cargo`
+left behind by a killed shell keeps compiling, keeps holding the port, and keeps a pipe open that
+nobody reads. On Unix the guard sends `killpg` and the group goes. On Windows there is no group to
+signal, and the guard's answer was to do nothing and let `kill_on_drop` take the shell alone.
+
+**`taskkill /PID <pid> /T /F`, not a job object.** A job object is the proper Windows answer — you put
+the child in it and the kernel kills everything inside when the last handle closes — and it is FFI,
+which this workspace forbids: `unsafe_code = "forbid"` at the workspace root, for a rewrite whose
+other claim is that it is readable. `taskkill` is a program that is on every Windows machine, and
+`/T` walks the child's tree so the shell's children go with it. The cost is that it is a *snapshot* of
+the tree: a command that has already detached itself from the tree by the time the walk runs is not in
+it, where a Unix group catches that too. That difference is written in [the tools
+reference](../docs/reference/tools.md#bash) rather than smoothed over.
+
+**The first version was red on the Windows runner**, which is the reason the test was made
+unconditional in the first place. It failed with the file it was written to prevent:
+
+```text
+test tools::bash::tests::a_timeout_kills_the_whole_process_group ... FAILED
+the background child was killed with the group
+```
+
+The guard spawned `taskkill` and did not wait for it, then killed the shell, and the shell was reaped
+while `taskkill` was still being started. By the time it enumerated, the shell was out of the process
+table and the thing it forked was nobody's child to find. So the mistake was not that Windows has no
+process groups; it was asking about a tree after its root was gone. `ProcessGroup::kill` is `async`
+now and waits for `taskkill` to finish before `start_kill`, and the two call sites — the timeout and
+the cancel, here and in `background` — await it. Unix needs no such ordering, which is why nothing
+about `killpg` changed and why the same code that lost on Windows was always right on the two systems
+that were being tested.
+
+**The same race, one line later, in `Drop`.** Fields drop in the order they are declared, and
+`Started` declared `child` before `group`: dropping the whole thing — the abandoned call, the future
+that was cancelled — ran the shell's `kill_on_drop` first and the guard second. A destructor cannot
+wait for a program to finish, so the abandonment path stays best effort on Windows; what it cannot be
+is *ordered wrong*, and `group` is declared first now so that the walk at least starts while the
+shell it names is still in the table. Unix is immune to the order, which is why it has never shown up
+here.
+
+**What is checked, and by whom.** `a_timeout_kills_the_whole_process_group` runs a command whose child
+writes a file six seconds in, times it out at 1.5 and looks for the file after seven. It asserted the
+absence only under `#[cfg(unix)]`, because on Windows there was nothing to assert; that guard is gone,
+so the Windows job is the machine that tests this change, on this pull request and every one after it.
+The exit-code assertion stays Unix-only — a killed shell on Windows really does answer with a code.
+The Windows-only function was type-checked here by compiling the same body in a scratch crate for
+`x86_64-pc-windows-msvc`, which paid for itself before the change was even pushed: `creation_flags` is
+a method on `tokio::process::Command` and not the `std` trait's, so the `CommandExt` import that the
+`std` version needs was an unused import — a warning here, and on the Windows job, where lints run with
+`-D warnings`, an error.
+
+Try it: on Windows, `tau`, then a `bash` call of `sleep 30 & sleep 30`, interrupted with Esc, then
+Task Manager filtered on `sleep` — there should be none.

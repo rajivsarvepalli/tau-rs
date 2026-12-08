@@ -89,9 +89,11 @@ Run a shell command in the working directory.
 - A command that exits with a status other than 0 is an error result that includes its
   output and the status.
 - Interrupting Tau, or the timeout, stops the command and everything it started: the whole process
-  group is killed, so a build's compiler processes and a server's children go with the shell. On
-  Windows there are no process groups, so the shell is stopped and what it started may finish on
-  its own; the timeout, the interrupt, and the message that says which happened all work the same.
+  group is killed, so a build's compiler processes and a server's children go with the shell. Windows
+  has no process groups, and the same promise is kept there by walking the shell's process tree and
+  stopping every process in it — a command that has detached itself from that tree before the walk is
+  not in it, which is the one case a Unix group catches and a Windows tree does not. The timeout, the
+  interrupt, and the message that says which happened all work the same on both.
 - `shell_command_prefix` in [`config.toml`](configuration.md) is run before every command,
   for example to load aliases.
 

@@ -424,8 +424,9 @@ A tool that runs a shell command should start it with
 `tau_coding::tools::bash::start_command` rather than build a `Command` of its own. That is what
 the `bash` tool uses: the same shell, the same non-interactive environment (no terminal, no
 pager, no credential prompt redrawing over the interface), the working directory and
-`shell_command_prefix`, a process group of its own, and a guard that kills the group rather than
-only the shell. Every one of those rules was learned the hard way, and a tool that reinvents
+`shell_command_prefix`, a process group of its own, and a guard that stops everything the command
+started — the group on Unix, the shell's whole process tree on Windows — rather than only the shell.
+Every one of those rules was learned the hard way, and a tool that reinvents
 them separately will get some of them wrong.
 
 Extensions do not draw. They publish notices, statuses and messages, and each frontend shows

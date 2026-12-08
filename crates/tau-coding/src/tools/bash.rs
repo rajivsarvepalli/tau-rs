@@ -2,7 +2,8 @@
 //!
 //! Output is streamed as it arrives, so frontends can show progress, and only its tail is
 //! kept in memory. When the output is cut, the whole of it is in a log file the model can read.
-//! A timeout or a cancel kills the command's whole process group, not just the shell.
+//! A timeout or a cancel stops everything the command started and not only the shell: the process
+//! group on Unix, the child's whole process tree on Windows.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -97,23 +98,36 @@ fn shell() -> &'static (PathBuf, &'static str) {
     })
 }
 
-/// Kills a command's process group, also when the call that started it is abandoned.
+/// Stops everything a command started, also when the call that started it is abandoned.
 ///
 /// The group, not only the child: the shell forks, and a `cargo` left behind by a killed shell
-/// keeps compiling, keeps holding the port, and keeps writing to a pipe nobody reads.
+/// keeps compiling, keeps holding the port, and keeps writing to a pipe nobody reads. Unix has a
+/// name for the set of processes a command starts -- a process group, killed with one signal.
+/// Windows has no groups, so the tree under the shell is walked and stopped process by process.
 #[derive(Debug)]
 pub struct ProcessGroup {
     pid: Option<u32>,
 }
 
 impl ProcessGroup {
-    /// Stop the command now: the whole group on Unix, the child everywhere.
-    pub fn kill(&self, child: &mut tokio::process::Child) {
-        #[cfg(unix)]
+    /// Stop the command now: everything it started, then the shell itself.
+    ///
+    /// On Windows the order is the whole of the difference, and it is why this is `async`.
+    /// `taskkill /T` walks the tree as it is at the moment it runs, out of the parent links still in
+    /// the process table; kill the shell first and what it forked is no longer anybody's child to
+    /// find. The first version of this did not wait, and the Windows runner said so by writing the
+    /// file it was supposed to prevent. Unix needs no order at all: `killpg` names a group, and a
+    /// group outlives the process that gave it its number.
+    pub async fn kill(&self, child: &mut tokio::process::Child) {
         if let Some(pid) = self.pid {
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::Pid;
-            let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+            #[cfg(unix)]
+            kill_group(pid);
+            #[cfg(windows)]
+            {
+                let _ = taskkill(pid).status().await;
+            }
+            #[cfg(not(any(unix, windows)))]
+            let _ = pid;
         }
         let _ = child.start_kill();
     }
@@ -125,14 +139,46 @@ impl ProcessGroup {
 }
 
 impl Drop for ProcessGroup {
+    /// The same promise, kept as well as a destructor can: `taskkill` is started and not waited
+    /// for, so on Windows an abandoned call can lose the race that [`ProcessGroup::kill`] does not.
+    /// The `Started` field order is what keeps this worth doing at all -- see its comment.
     fn drop(&mut self) {
+        let Some(pid) = self.pid else { return };
         #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::Pid;
-            let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+        kill_group(pid);
+        #[cfg(windows)]
+        {
+            let _ = taskkill(pid).spawn();
         }
+        #[cfg(not(any(unix, windows)))]
+        let _ = pid;
     }
+}
+
+/// One signal to the group, which is everything the command started. The process that named the
+/// group may already be gone; the group is not, while any member of it is.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+    let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+}
+
+/// The Windows shape of [`kill_group`]: `taskkill` takes a process, the `/T` that walks its
+/// children, and the `/F` that does not ask them politely first.
+///
+/// A job object is the proper answer -- the kernel stops everything inside when the last handle
+/// closes, and there is no enumeration to race -- and it is FFI, which this workspace forbids at
+/// its root. So it is a program, run with `CREATE_NO_WINDOW` so that no console appears for someone
+/// who started `tau` without one, which is every piped and RPC run. `creation_flags` is a method on
+/// the command rather than a trait to import here, which is the one way in which this is not the
+/// `std` command of the same name.
+#[cfg(windows)]
+fn taskkill(pid: u32) -> tokio::process::Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = tokio::process::Command::new("taskkill");
+    command.args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
 }
 
 /// Collects output: everything goes to a log file once it is large, the tail stays in memory.
@@ -318,10 +364,17 @@ pub struct SpawnError {
 }
 
 /// A command that is running, and the guard for its process group.
+///
+/// The order of the two process fields is the whole of the story: a struct's fields drop in the
+/// order they are written, and the guard has to run while the shell it names is still there to be
+/// looked up. `child` carries `kill_on_drop`, which reaps the shell; on Windows the guard asks
+/// `taskkill` to walk the shell's children, and a shell that is already gone has no children for
+/// it to find. Unix does not care -- a process group outlives the process that named it -- but
+/// one order is easier to hold in mind than two.
 #[derive(Debug)]
 pub struct Started {
-    pub child: tokio::process::Child,
     pub group: ProcessGroup,
+    pub child: tokio::process::Child,
     /// The shell the command is under, for a message about it.
     pub program: PathBuf,
 }
@@ -371,7 +424,7 @@ pub fn start_command(env: &ToolEnv, command: &str, input: Option<&str>) -> Resul
         });
     }
     let group = ProcessGroup { pid: child.id() };
-    Ok(Started { child, group, program: program.clone() })
+    Ok(Started { group, child, program: program.clone() })
 }
 
 /// Run a shell command in the tool environment: the engine behind the `bash` tool and the
@@ -423,11 +476,11 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
             }
             () = context.signal.cancelled(), if !cancelled && !timed_out && status.is_none() => {
                 cancelled = true;
-                group.kill(&mut child);
+                group.kill(&mut child).await;
             }
             () = sleep_until(deadline), if !cancelled && !timed_out && status.is_none() => {
                 timed_out = true;
-                group.kill(&mut child);
+                group.kill(&mut child).await;
             }
             () = sleep_until(drain_deadline) => break,
             // Only while the command is still running. After the shell has exited there is
@@ -630,15 +683,15 @@ mod tests {
         assert_eq!(error.message, "start\n\nCommand timed out after 1.5 seconds");
         assert_eq!(error.details["timedOut"], true);
         // On Unix the command is stopped by killing its process group, so nothing reports an exit
-        // code. Windows has no process groups: the child itself is killed there and answers with
-        // a code, and what the shell had started is left to finish. That difference is in the
-        // tools reference under "Platforms"; the test says so rather than hiding it.
+        // code. Windows has no process groups: the shell is killed and answers with a code, and the
+        // tree under it is stopped by `taskkill /T` walking it instead. What the two have in common
+        // -- and what the rest of this test is about -- is that what the shell started does not
+        // outlive it, which is the promise `ProcessGroup` makes on both.
         #[cfg(unix)]
         assert!(error.details["exitCode"].is_null(), "{:?}", error.details);
         // That something does not happen can only be seen by letting its time pass -- longer than
         // the child's own wait, so the file is missing because of the kill and not because of luck.
         tokio::time::sleep(Duration::from_millis(7_000)).await;
-        #[cfg(unix)]
         assert!(!directory.path().join("leaked.txt").exists(), "the background child was killed with the group");
     }
 
