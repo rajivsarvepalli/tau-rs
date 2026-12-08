@@ -4132,6 +4132,51 @@ place a person sees it and not only at the code that computes it.
 Try it: run `/recall shared phrase` where one old session says the phrase and two newer ones say the
 same words apart from each other, and read which one is first.
 
+### 103. A note written twice is one note
+
+`memory.md` holds at most 200 notes, and when it fills the oldest is dropped — the eviction the tool
+has always named out loud. What it did not notice was the duplicate. `remember` compared notes with
+`==`, so:
+
+```text
+Remembered: Deploy with make release
+Remembered: deploy with MAKE release.
+```
+
+Two slots for one instruction, and every later note one step closer to the end of the list. The same
+mismatch ran the other way at `forget`: a person reading `- User prefers tabs` in the list types
+`user prefers tabs`, gets *No remembered line matched*, and has to go and copy the capitalisation off
+the file to delete a line they can already see.
+
+Case and punctuation are now not part of the comparison. `key()` is the whole mechanism: letters and
+digits, lower-cased, everything else left out. Two notes whose keys match are the same note, `remember`
+says so and keeps the wording already saved, and `forget` finds the line by either spelling — after
+its exact and start-with rules, which are unchanged and still checked first.
+
+**Words survive the key, and that is the limit of the trick.** `cargo test` and `cargo nextest` are
+different keys, so both notes are kept, which is right: they are two claims about one thing and only
+one of them can be true. A similarity measure would have folded them, and a folded memory is worse
+than a duplicate one — a duplicate costs a slot, a fold costs the fact. This is the same line
+[`crate::suggest`] draws for a mistyped name: a bound you can read, chosen so that the near miss that
+is *not* the same thing stays unmerged, and a test (`a_note_about_something_else_is_still_a_new_note`)
+written to fail if anyone widens it.
+
+**The new wording loses, and says so.** When a note arrives that matches an existing key, the file
+keeps the wording it already had and the message names both: *Already remembered as "Deploy with make
+release". "deploy with MAKE release." was not saved.* Choosing the saved one is a decision, not a
+default — the file is where a person may have edited the wording, and keeping their copy is the
+conservative half. The note still moves to the newest end, because being said again is what protects a
+note from eviction, whichever spelling it arrived in.
+
+The guide said "there are three limits" above a table of four. It says four now.
+
+Four tests, and `key` was replaced with a stub to check them: with it disabled, all four fail — the
+duplicate is stored, the second spelling is reported as new, `forget` misses, and the key's own
+invariants go. `cargo test --workspace` green, fmt and clippy `-D warnings` clean.
+
+Try it: `/remember Deploy with make release`, then `/remember deploy with MAKE release.`, then
+`list_memories` — one line, and the second answer says which wording it kept.
+
 ### 104. The front pages noticed what had been merged
 
 Three pull requests landed (#106, #107, #108) and two more after them (#109, #110), and each one

@@ -75,7 +75,25 @@ impl Forget {
             return;
         }
         let starts: Vec<usize> = notes.iter().enumerate().filter(|(_, note)| note.starts_with(wanted)).map(|(position, _)| position).collect();
-        *self = match starts.as_slice() {
+        if !starts.is_empty() {
+            *self = match starts.as_slice() {
+                [only] => Self::Removed(notes.remove(*only)),
+                several => Self::Unclear(several.iter().take(4).map(|position| notes[*position].clone()).collect()),
+            };
+            return;
+        }
+        // Same letters, different case or punctuation. A person reading `- User prefers tabs` types
+        // `user prefers tabs`, and making them look the wording up first is busywork with no answer
+        // at the end of it. Two notes cannot hold this key twice, because `remember` refuses the
+        // second spelling; the branch is written the same way as the ones above so that it stays
+        // true if the file is edited by hand into two of them.
+        let wanted_key = key(wanted);
+        let alike: Vec<usize> = if wanted_key.is_empty() {
+            Vec::new()
+        } else {
+            notes.iter().enumerate().filter(|(_, note)| key(note) == wanted_key).map(|(position, _)| position).collect()
+        };
+        *self = match alike.as_slice() {
             [] => {
                 let containing: Vec<String> = notes.iter().filter(|note| note.contains(wanted)).take(4).cloned().collect();
                 if containing.is_empty() { Self::Nothing } else { Self::Unclear(containing) }
@@ -142,6 +160,26 @@ fn collapse(note: &str) -> String {
         }
     }
     out
+}
+
+/// The letters and digits of a note, lower-cased, with every other character left out: the form two
+/// notes are compared in to ask whether they are the same fact written twice.
+///
+/// Case and punctuation are not part of what a note means. `Deploy with make release` and
+/// `deploy  with MAKE release.` are one instruction, and the file holds at most [`MAX_NOTES`] of
+/// them, so a second spelling is not a harmless duplicate — it is one real fact closer to eviction.
+/// Words are still words: this does not fold `cargo test` into `cargo nextest`, because those are
+/// different claims and only one of them can be true.
+fn key(note: &str) -> String {
+    let mut out = String::with_capacity(note.len());
+    for ch in note.chars() {
+        if ch.is_alphanumeric() {
+            out.extend(ch.to_lowercase());
+        } else if ch.is_whitespace() && !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_owned()
 }
 
 impl Memory {
@@ -290,11 +328,17 @@ impl Extension for MemoryExtension {
                             )));
                         }
                         // Remembering a note again moves it to the end, so "oldest" here means
-                        // longest unconfirmed rather than first written down.
+                        // longest unconfirmed rather than first written down. A note that differs
+                        // only in case or punctuation is that same event: the wording already saved
+                        // is kept and the new one is refused out loud, because keeping both spends a
+                        // slot of a capped file on one fact.
+                        let wanted_key = key(&note);
                         let mut fresh = true;
+                        let mut kept = String::new();
                         let saved = Memory::update(&paths, |notes| {
-                            if let Some(position) = notes.iter().position(|existing| existing == &note) {
+                            if let Some(position) = notes.iter().position(|existing| existing == &note || key(existing) == wanted_key) {
                                 fresh = false;
+                                kept = notes[position].clone();
                                 let moved = notes.remove(position);
                                 notes.push(moved);
                             } else {
@@ -304,8 +348,10 @@ impl Extension for MemoryExtension {
                         .map_err(ToolError::new)?;
                         let mut message = if fresh {
                             format!("Remembered: {note}")
+                        } else if kept == note {
+                            format!("Already remembered: {kept}, and moved to the newest, so it is the last of them to be dropped.")
                         } else {
-                            format!("Already remembered: {note}, and moved to the newest, so it is the last of them to be dropped.")
+                            format!("Already remembered as \"{kept}\". \"{note}\" was not saved, and the note moved to the newest, so it is the last of them to be dropped.")
                         };
                         message.push_str(&evicted_text(&saved.evicted));
                         Ok(Memory::memory_result(&saved.notes, message))
@@ -319,7 +365,7 @@ impl Extension for MemoryExtension {
         api.register_tool(
             AgentTool::new(
                 "forget",
-                "Remove a remembered line by its exact text, or by its start when only one line begins that way. Names the candidates and removes nothing when it cannot tell.",
+                "Remove a remembered line by its text, or by its start when only one line begins that way; case and punctuation are not part of the match. Names the candidates and removes nothing when it cannot tell.",
                 json!({"type": "object", "properties": {"note": {"type": "string", "description": "The remembered line, or enough of its start to name one line."}}, "required": ["note"]}),
                 move |arguments: JsonObject, _context: ToolContext| {
                     let paths = forget_paths.clone();
@@ -676,6 +722,64 @@ mod tests {
         assert_eq!(notes.last().unwrap(), "older note 0", "the note just confirmed is the last to go, not the first");
         assert!(scripted.tool_results()[0].0.starts_with("Already remembered: older note 0"), "{}", scripted.tool_results()[0].0);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_note_rewritten_in_other_letters_is_the_note_it_already_has() -> Result<(), Box<dyn std::error::Error>> {
+        // The second spelling is the same fact, and the file holds at most MAX_NOTES of them: a
+        // duplicate is not neutral, it is one real note closer to the eviction end of the list.
+        let turns = vec![
+            FakeTurn::tool_call("remember", json!({"note": "Deploy with make release"})),
+            FakeTurn::tool_call("remember", json!({"note": "deploy  with MAKE release."})),
+            FakeTurn::text("ok"),
+        ];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        scripted.ask("remember the deploy step, then remember it again").await?;
+
+        let results = scripted.tool_results();
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert!(results[0].0.starts_with("Remembered: Deploy with make release"), "{results:?}");
+        assert!(results[1].0.contains("Already remembered as \"Deploy with make release\""), "the saved wording is named: {results:?}");
+        assert!(results[1].0.contains("was not saved"), "and the second wording says it did not go in: {results:?}");
+
+        let notes = Memory::load(scripted.session.paths()).notes;
+        assert_eq!(notes, ["Deploy with make release"], "one note in the file, not two");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_note_about_something_else_is_still_a_new_note() -> Result<(), Box<dyn std::error::Error>> {
+        // The other half of the rule: this is case and punctuation being ignored, not similarity.
+        // Two claims about how to run the tests can disagree, and folding them would delete one.
+        let turns = vec![
+            FakeTurn::tool_call("remember", json!({"note": "tests run with cargo test"})),
+            FakeTurn::tool_call("remember", json!({"note": "Tests run with cargo nextest."})),
+            FakeTurn::text("ok"),
+        ];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        scripted.ask("remember both").await?;
+
+        let notes = Memory::load(scripted.session.paths()).notes;
+        assert_eq!(notes, ["tests run with cargo test", "Tests run with cargo nextest."], "different words are different facts");
+        assert!(scripted.tool_results()[1].0.starts_with("Remembered:"), "the second was taken as new: {:?}", scripted.tool_results());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_note_does_not_need_its_capitalisation_or_its_punctuation() {
+        let (notes, message, failed) = forgetting(&["User prefers tabs", "keep answers short"], "user prefers tabs").await;
+        assert!(!failed, "{message}");
+        assert_eq!(notes, ["keep answers short"], "the note with the chosen wording went");
+        assert!(message.contains("Forgot: User prefers tabs"), "the message names it as the file holds it: {message}");
+    }
+
+    #[test]
+    fn the_key_of_a_note_its_letters_and_digits_and_nothing_else() {
+        assert_eq!(key("Deploy with make release."), key("deploy  with MAKE release"));
+        assert_eq!(key("-- ship it! --"), "ship it");
+        // Words survive the key, which is the whole reason two different claims cannot collide.
+        assert_ne!(key("cargo test"), key("cargo nextest"));
+        assert_eq!(key("..."), "", "a note of nothing but punctuation has no key, and is never matched by one");
     }
 
     #[test]
