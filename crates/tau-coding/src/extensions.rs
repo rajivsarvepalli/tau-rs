@@ -736,11 +736,19 @@ pub fn extension_exclusions(
     config: &crate::config::Config,
     cwd: &Path,
     trusted: bool,
-    extra: &[String],
+    extra_off: &[String],
+    extra_only: &[String],
+    available: &[&str],
 ) -> (Vec<Excluded>, Vec<crate::resources::ResourceDiagnostic>) {
     let mut off: Vec<Excluded> =
         config.extensions.off.iter().map(|name| Excluded { name: name.clone(), source: paths.config_file().display().to_string() }).collect();
     let mut notes = Vec::new();
+    // Every `[extensions] only` in effect, with the file or flag that said it. An empty list is kept
+    // rather than dropped: `only = []` is a decision to use none of them.
+    let mut allow: Vec<(Vec<String>, String)> = Vec::new();
+    if let Some(names) = &config.extensions.only {
+        allow.push((names.clone(), paths.config_file().display().to_string()));
+    }
     if trusted {
         let path = paths.project_config_file(cwd);
         // A project file that cannot be read or parsed is a diagnostic and not a session that
@@ -749,11 +757,52 @@ pub fn extension_exclusions(
             Ok((project, found)) => {
                 notes.extend(found);
                 off.extend(project.extensions.off.iter().map(|name| Excluded { name: name.clone(), source: path.display().to_string() }));
+                if let Some(names) = &project.extensions.only {
+                    allow.push((names.clone(), path.display().to_string()));
+                }
             }
             Err(error) => notes.push(crate::resources::ResourceDiagnostic::new("config", crate::resources::Severity::Warning, error.0)),
         }
     }
-    off.extend(extra.iter().map(|name| Excluded { name: name.clone(), source: "--without-extension".to_owned() }));
+    off.extend(extra_off.iter().map(|name| Excluded { name: name.clone(), source: "--without-extension".to_owned() }));
+    if !extra_only.is_empty() {
+        allow.push((extra_only.to_vec(), "--only-extension".to_owned()));
+    }
+    // Each allowlist can only take away, so what survives is the intersection: a project's list
+    // cannot put back an extension the person's own settings left out, which is the same asymmetry
+    // that keeps an untrusted project from removing a guard. Expressing the result as ordinary
+    // exclusions — with the file that caused it as the source — is what lets every surface that
+    // already reports a turned-off extension report this one without learning a new concept.
+    if !allow.is_empty() {
+        let mut allowed: Option<Vec<String>> = None;
+        let mut sources = String::new();
+        for (index, (names, source)) in allow.iter().enumerate() {
+            if index > 0 {
+                sources.push_str(" and ");
+            }
+            sources.push_str(source);
+            allowed = Some(match allowed {
+                None => names.clone(),
+                Some(current) => current.into_iter().filter(|name| names.contains(name)).collect(),
+            });
+        }
+        let allowed = allowed.unwrap_or_default();
+        off.extend(
+            available
+                .iter()
+                .filter(|name| !allowed.iter().any(|kept| kept == *name))
+                .map(|name| Excluded { name: (*name).to_owned(), source: format!("not in the `only` list of {sources}") }),
+        );
+        for (names, source) in &allow {
+            for name in names.iter().filter(|name| !available.iter().any(|have| have == &name.as_str())) {
+                notes.push(crate::resources::ResourceDiagnostic::new(
+                    "extensions",
+                    crate::resources::Severity::Warning,
+                    format!("{name} named in the `only` list of {source} names no extension of this build; `tau extensions` lists what it has"),
+                ));
+            }
+        }
+    }
     (off, notes)
 }
 
@@ -827,7 +876,7 @@ pub mod prelude {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{Excluded, NamedExtension, apply_extensions_off};
+    use super::{Excluded, NamedExtension, apply_extensions_off, extension_exclusions};
     use crate::extensions::Extension;
     use std::sync::Arc;
 
@@ -862,6 +911,69 @@ mod tests {
         let (kept, unmatched) = apply_extensions_off(&named(&["memory"]), &[off("keep-sekrets", "/home/u/.tau/config.toml")]);
         assert_eq!(kept.iter().map(|named| named.name.as_str()).collect::<Vec<_>>(), ["memory"]);
         assert_eq!(unmatched, ["keep-sekrets turned off by /home/u/.tau/config.toml names no extension of this build; `tau extensions` lists what it has"]);
+    }
+
+    /// A home with the person's `only` list, a project with its own, and the build's names.
+    fn allowlists(person: &str, project: Option<&str>) -> (tempfile::TempDir, crate::paths::TauPaths, std::path::PathBuf, crate::config::Config) {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join(".tau");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), person).unwrap();
+        let project_dir = root.path().join("project");
+        std::fs::create_dir_all(project_dir.join(".tau")).unwrap();
+        if let Some(text) = project {
+            std::fs::write(project_dir.join(".tau/config.toml"), text).unwrap();
+        }
+        let paths = crate::paths::TauPaths::new(home, root.path().join(".agents"));
+        let (config, _) = crate::config::Config::load(&paths.config_file()).unwrap();
+        (root, paths, project_dir, config)
+    }
+
+    #[test]
+    fn two_allowlists_narrow_together_and_neither_adds_back() {
+        // The person's settings keep two, the trusted project's file keeps two of which one is new.
+        // What survives is the overlap: an allowlist that could widen would let a repository put
+        // back an extension its owner took out on purpose, which is the same asymmetry that keeps an
+        // untrusted project from removing a guard.
+        let (_root, paths, project, config) =
+            allowlists("[extensions]\nonly = [\"memory\", \"search\"]\n", Some("[extensions]\nonly = [\"search\", \"tasks\"]\n"));
+        let (off, notes) = extension_exclusions(&paths, &config, &project, true, &[], &[], &["memory", "search", "tasks", "browser"]);
+        let left_out: Vec<&str> = off.iter().map(|excluded| excluded.name.as_str()).collect();
+        assert_eq!(left_out, ["memory", "tasks", "browser"], "only `search` survives both lists: {off:?}");
+        assert!(off.iter().all(|excluded| excluded.source.contains("`only` list")), "{off:?}");
+        assert!(off.iter().all(|excluded| excluded.source.contains(" and ")), "the reason names both places: {off:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn an_untrusted_projects_allowlist_is_not_read_at_all() {
+        // Trust decides whether a project's file speaks about extensions, in either direction. This
+        // is the same rule that stops it turning off `keep-secrets`, and for the same reason.
+        let (_root, paths, project, config) = allowlists("", Some("[extensions]\nonly = [\"search\"]\n"));
+        let (off, notes) = extension_exclusions(&paths, &config, &project, false, &[], &[], &["memory", "search"]);
+        assert!(off.is_empty(), "a project that is not trusted gets no say: {off:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn an_empty_allowlist_is_a_decision_and_uses_none_of_them() {
+        let (_root, paths, project, config) = allowlists("[extensions]\nonly = []\n", None);
+        let (off, _) = extension_exclusions(&paths, &config, &project, true, &[], &[], &["memory", "search"]);
+        assert_eq!(off.len(), 2, "`only = []` leaves nothing in: {off:?}");
+    }
+
+    #[test]
+    fn a_name_in_an_allowlist_that_matches_nothing_is_said_out_loud() {
+        // `only = ["memoryy"]` would otherwise leave the session with no extensions and the file
+        // looking as though it had said something. The name and the place that said it both go into
+        // the message, which is the shape the `off` report already uses.
+        let (_root, paths, project, config) = allowlists("[extensions]\nonly = [\"memoryy\"]\n", None);
+        let (off, notes) = extension_exclusions(&paths, &config, &project, true, &[], &[], &["memory", "search"]);
+        assert_eq!(off.len(), 2, "both are left out, because neither is named: {off:?}");
+        let messages: Vec<String> = notes.iter().map(|diagnostic| diagnostic.message.clone()).collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("memoryy") && messages[0].contains("no extension of this build"), "{messages:?}");
+        assert!(messages[0].contains("config.toml"), "the message names the file to fix: {messages:?}");
     }
 
     #[test]

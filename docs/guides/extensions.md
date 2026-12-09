@@ -94,12 +94,14 @@ are larger and bring in a crate of their own.
 ## Leaving one out
 
 An extension that is in the binary is used, unless something says otherwise. Three places can say
-otherwise, and all three apply at once:
+otherwise, and all three apply at once. Each can take extensions away, by name or by leaving a name
+out; none can add one:
 
 ```toml
 # ~/.tau/config.toml            every project
 [extensions]
-off = ["browser"]
+off = ["browser"]           # leave these out
+only = ["memory", "search"] # …or keep these and leave out the rest
 ```
 
 ```toml
@@ -110,17 +112,25 @@ off = ["browser"]
 
 ```text
 tau --without-extension browser "..."      this run only
+tau --only-extension memory --only-extension search "..."
 ```
 
-There is no `on` list, and no way for a project to name an extension the binary does not have.
-`tau install` decided what exists by choosing which crates to compile; these settings only take
-things away. That is also why an untrusted project's file is not read for this: a repository should
-not be able to remove the guard you installed on purpose, and it is the same trust question that
-governs its skills and prompts.
+`only` is not an `on` list, and there is no such thing. `tau install` decided what exists by choosing
+which crates to compile, so a settings file can narrow that set and nothing more — `only = ["memory"]`
+on a build without `memory` leaves you with no extensions and says so, rather than loading one. A
+literal `on = [...]` is still rejected as an unknown setting, because the shape reads as "load this"
+and nothing here can do that.
 
-A name that matches no extension of the build is reported at startup with the file it came from.
-Without that, `keep-sekrets` in an off-list would leave the thing you meant to remove running, and
-the only place you could find that out is the list of what the binary has.
+Where `off` and `only` disagree, `off` wins: an allowlist cannot put back what was excluded by name.
+And each scope can only take away, so an `only` in a project's file intersects with yours rather than
+widening it — a repository cannot restore an extension you left out on purpose. That is the same trust
+rule that already governs whether its file is read at all: an untrusted project gets no say in either
+direction, and neither do its skills and prompts.
+
+A name that matches no extension of the build is reported at startup with the file it came from, in
+either list. Without that, `keep-sekrets` in an off-list would leave the thing you meant to remove
+running, and `memoryy` in an only-list would empty the run of extensions in silence; the only place
+you could find either out is the list of what the binary has.
 
 `tau extensions` shows what is installed and what this `tau` contains. Turning an extension off
 does not uninstall it; it is still in the binary and still in the file.

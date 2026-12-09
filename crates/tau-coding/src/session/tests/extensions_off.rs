@@ -65,6 +65,55 @@ async fn an_extension_named_in_the_users_config_is_not_used() {
 }
 
 #[tokio::test]
+async fn an_only_list_leaves_out_everything_it_does_not_name() {
+    // The mirror of the setting above, for someone who installed nine examples and wants two. It
+    // subtracts like `off` does — it cannot reach an extension this binary was not built with.
+    let fixture = fixture_with(vec![Arc::new(TwoSurface { name: "search" }), Arc::new(TwoSurface { name: "memory" })]);
+    let mut options = fixture.options();
+    options.config.extensions.only = Some(vec!["memory".to_owned()]);
+    let session = CodingSession::open(options).await.unwrap();
+
+    assert_eq!(session.extension_names(), ["memory"]);
+    assert!(!tool_names(&session).contains(&"search_tool".to_owned()), "a tool from an unnamed extension reached the model");
+    assert!(tool_names(&session).contains(&"memory_tool".to_owned()));
+    // Why it went is carried on the exclusion itself — "`search` … not in the `only` list of
+    // <file>" — which is what `tau extensions` prints under "Left out by your settings". An
+    // exclusion is not a mistake, so the session says nothing about it, exactly as it says nothing
+    // when `off` names an extension that is there. The unit test in `extensions.rs` pins the text.
+}
+
+#[tokio::test]
+async fn the_command_line_can_narrow_to_the_extensions_it_names() {
+    let fixture = fixture_with(vec![Arc::new(TwoSurface { name: "search" }), Arc::new(TwoSurface { name: "memory" })]);
+    let mut options = fixture.options();
+    options.extensions_only = vec!["search".to_owned()];
+    let session = CodingSession::open(options).await.unwrap();
+
+    assert_eq!(session.extension_names(), ["search"], "`--only-extension` did not apply");
+    assert!(command_names(&session).contains(&"search_cmd".to_owned()));
+    assert!(!command_names(&session).contains(&"memory_cmd".to_owned()));
+}
+
+#[tokio::test]
+async fn an_only_list_that_names_nothing_in_the_build_says_so_and_keeps_nothing() {
+    // The literal meaning is kept — only what you named, and you named nothing that exists — with
+    // the mistake said out loud, which is the same deal `off` makes: the setting does what it says
+    // and reports the name that matches nothing. Quietly ignoring the list would be worse: the
+    // person would go on believing they had narrowed the run to one extension.
+    let fixture = fixture_with(vec![Arc::new(TwoSurface { name: "search" })]);
+    let mut options = fixture.options();
+    options.extensions_only = vec!["memoryy".to_owned()];
+    let session = CodingSession::open(options).await.unwrap();
+
+    assert!(session.extension_names().is_empty(), "the allowlist did not narrow: {:?}", session.extension_names());
+    let messages: Vec<String> = session.diagnostics().iter().map(|diagnostic| diagnostic.message.clone()).collect();
+    assert!(
+        messages.iter().any(|message| message.contains("memoryy") && message.contains("no extension of this build")),
+        "a name in `only` that matches nothing went unreported: {messages:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_trusted_project_can_leave_an_extension_out() {
     let fixture = fixture_with(vec![Arc::new(TwoSurface { name: "browser" })]);
     std::fs::create_dir_all(fixture.cwd.join(".tau")).unwrap();

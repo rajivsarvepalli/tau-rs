@@ -58,6 +58,7 @@ input or output is not a terminal, it runs the prompt and exits
 | `--no-context-files` | Do not read `AGENTS.md` instruction files. |
 | `--no-extensions` | Run without extensions. |
 | `--without-extension NAME` | Leave one named extension out of this run, by the name `tau extensions` shows. Repeatable. A name that matches nothing in this build is a warning. See [configuration](configuration.md#leaving-an-extension-out). |
+| `--only-extension NAME` | Use this extension and no others, by the name `tau extensions` shows. Repeatable. It narrows what this build has and can never add to it; a name that matches nothing is a warning, and the run uses none of them. See [configuration](configuration.md#leaving-an-extension-out). |
 | `-a`, `--approve` | Trust this project's own instructions, skills and prompts for this run. |
 | `--no-approve` | Do not load them for this run. `-na` is the same. |
 
