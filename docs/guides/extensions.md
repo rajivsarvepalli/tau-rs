@@ -125,6 +125,36 @@ the only place you could find that out is the list of what the binary has.
 `tau extensions` shows what is installed and what this `tau` contains. Turning an extension off
 does not uninstall it; it is still in the binary and still in the file.
 
+## Which ones to install
+
+The twenty-three are written to be **read**. Each is a small, complete answer to one design question,
+and together they are the extension API's documentation — which is why three of them are toys. So start
+from what you want back, install one at a time, and read `tau extensions` afterwards to see what it
+added to every request.
+
+| Want | Install | What it costs |
+|---|---|---|
+| The project searched properly, by text and by name | `search` | two tools, among the heaviest here — worth it once you have used it once |
+| Work that outlives one answer: a dev server, a watch run | `background` | five tools, and `bash` cannot do any of it because `bash` waits |
+| A question answered in a context that is not yours | `subagents` | one tool, and the only way to spend tokens without spending your context |
+| Notes that survive the session | `memory` | three tools and a section of the prompt on every request |
+
+Then, when the work asks for it: `checkpoints` for `/undo`, `plan-mode` for sessions that read before
+they write, `permission-gate`, `keep-secrets`, `hands-off` and `seen-before-write` as guards — none is
+on unless you install it, and an uninstalled guard is a smaller mistake than a working tool you did not
+want. `git-context` and `changes` for orientation, and `recall`, `tasks`, `budget`, `handoff`,
+`format-on-write`, `structured-output` and `ask-user-question` for their one shape each.
+
+And leave these three alone: `hello-tool`, `prompt-section` and `sidebar-status`. They show the shape of
+a tool, of prompt text and of a widget in the fewest possible lines, and that is their entire job.
+Installing `hello-tool` buys a `hello` function that the model is charged for on every turn of every
+session and never calls. If you are here to learn the API they are the three to open; if you are here to
+fill an install list they are the three to skip.
+
+Nothing is enforced, because the right set is the work's. Four tools is a good default for coding; a
+browser session wants `browser`, and a project that must not touch `main` wants `hands-off` and
+`permission-gate` whatever they cost.
+
 ## What one costs
 
 A tool is not free to add. Its name, its description and its argument schema go to the model on every

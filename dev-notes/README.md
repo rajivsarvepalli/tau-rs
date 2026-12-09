@@ -4262,3 +4262,43 @@ checked by taking the feature away: with the heading reverted to plain `Tools` t
 for a `(` that never comes, and with the cost lines removed `tau extensions` no longer has the row.
 
 Try it: `/tools`, then `tau extensions` and compare the two totals — they are the same estimate.
+
+### 107. Which of the twenty-three to install
+
+The guide lists twenty-three examples, and a person reading it to decide what to install cannot tell a
+headless browser from a `hello` function — both are bullets, and installing either costs the model a
+tool description on every request of every session afterwards. `/tools` and `tau extensions` now print
+those numbers (#105) and `only` makes the set easy to hold (#106); what was missing was the sentence
+that says what a sensible starting set looks like.
+
+So the guide has one: four worth installing first (`search`, `background`, `subagents`, `memory`), each
+with why it is worth its tokens; the rest grouped by what you would want back; and the three demos —
+`hello-tool`, `prompt-section`, `sidebar-status` — named as *read, do not install*, because installing
+`hello-tool` buys a function the model is charged for every turn and never calls.
+
+**The trim that was asked for turned out not to be a deletion.** The obvious move was to fold those
+three crates into one `shapes` example and lose two crates. What stopped it is that they are load-bearing
+in the documentation itself, not just mentioned by it: `the_extension_guide_shows_the_hello_tool_example`
+reads `extensions/hello-tool/src/lib.rs` and asserts the guide contains it line for line, the end-to-end
+install test in `tau-cli/tests/install.rs` uses that crate as its fixture, a docs test asserts every
+example path in the guide resolves, and `docs/upstream.md`'s parity claim — *"six of the twenty-three
+examples here are the Python version's own six, rewritten"* — is about these three among them. Two of the
+three add no tools at all: `prompt-section` is prompt text and `sidebar-status` is a widget. So deleting
+them would break four tests, rewrite a parity claim, and cost the guide its smallest working example — to
+remove one toy tool that the guide now tells you not to install. The visible cost and the allowlist were
+the fix; the deletion was the appearance of one.
+
+If you want the crates gone anyway, the honest path is: move the three under `extensions/examples/`, keep
+their tests pointed at them, change `upstream.md` to say the Python six live there, and rewrite the guide
+to show `shapes` whole instead. That is a day, not a commit, and it makes the parity claim harder to
+read rather than easier.
+
+One sentence in the README's extension bullet now points here, so the first page a person reads says the
+list is a menu and not a shopping cart.
+
+Checked: the docs tests that resolve every link and assert the README mentions each page (`cargo test -p
+tau-coding --test docs`, `-p tau-cli --test docs`), and the anchor resolves to the new heading. No code
+changed, so the workspace suite is expected to be untouched — run anyway, 80 suites green.
+
+Try it: `grep -n "leave these three alone" docs/guides/extensions.md`, then `tau extensions` and compare
+what it says your four cost.
