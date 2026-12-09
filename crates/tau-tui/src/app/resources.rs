@@ -100,6 +100,20 @@ pub(crate) fn title(kind: PickerKind) -> &'static str {
     }
 }
 
+/// What one tool costs the model on every request: its name, its description and its argument
+/// schema, in the same estimate `/session` uses for the rest of the context. It is a number rather
+/// than a feeling on purpose — a list of twenty tools is only trimmable when you can see which two
+/// are expensive, and the description is where the weight usually is.
+fn tool_cost(tool: &tau_agent::AgentTool) -> String {
+    format!("~{} tok", tau_coding::context_window::estimate_tool_tokens(tool))
+}
+
+/// The same for a whole list, written the way a title reads.
+fn cost_of(tools: &[tau_agent::AgentTool]) -> String {
+    let total: u64 = tools.iter().map(tau_coding::context_window::estimate_tool_tokens).sum();
+    if total < 1000 { format!("~{total} tok") } else { format!("~{:.1}k tok", total as f64 / 1000.0) }
+}
+
 fn filename(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
@@ -114,7 +128,7 @@ fn items(session: &CodingSession, kind: PickerKind) -> Vec<PickerItem> {
                 .into_iter()
                 .map(|tool| {
                     let source = sources.get(&tool.name).map_or("built-in", String::as_str);
-                    row(&tool.name, &format!("[{source}] {}", tool.description), tool.name.clone())
+                    row(&tool.name, &format!("{} [{source}] {}", tool_cost(&tool), tool.description), tool.name.clone())
                 })
                 .collect()
         }
@@ -143,7 +157,16 @@ fn content(session: &CodingSession, kind: PickerKind, key: &str) -> Option<(Stri
     match kind {
         PickerKind::Tools => {
             let tool = session.tools().into_iter().find(|tool| tool.name == key)?;
-            let mut text = bounded(&tool.description);
+            let source = session.tool_sources().get(&tool.name).cloned().unwrap_or_else(|| "built-in".to_owned());
+            let mut text = format!(
+                "{}
+Sent to the model on every request, in its own words: {}
+
+",
+                tool_cost(&tool),
+                source
+            );
+            text.push_str(&bounded(&tool.description));
             if let Ok(schema) = serde_json::to_string_pretty(&tool.parameters) {
                 let _ = write!(text, "\n\nArguments\n{}", bounded(&schema));
             }
@@ -169,8 +192,15 @@ impl App {
         if items.is_empty() {
             return self.note(NoticeLevel::Info, format!("{}: none loaded.", title(kind)));
         }
+        // The Tools title carries what all of them cost together, because the question a person
+        // asks here is "should some of these not be installed", and that is unanswerable without
+        // the total.
+        let heading = match kind {
+            PickerKind::Tools => format!("Tools ({} · {} total)", items.len(), cost_of(&session.tools())),
+            _ => title(kind).to_owned(),
+        };
         let hint = if matches!(kind, PickerKind::Skills | PickerKind::Prompts) { "Enter inserts · Right reads" } else { "Enter reads the selected item" };
-        let picker = Picker::new(title(kind), items).with_hint(hint);
+        let picker = Picker::new(heading, items).with_hint(hint);
         self.show(Modal::Picker { picker, purpose: Purpose::Resources(kind) });
     }
 

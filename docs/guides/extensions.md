@@ -125,6 +125,23 @@ the only place you could find that out is the list of what the binary has.
 `tau extensions` shows what is installed and what this `tau` contains. Turning an extension off
 does not uninstall it; it is still in the binary and still in the file.
 
+## What one costs
+
+A tool is not free to add. Its name, its description and its argument schema go to the model on every
+request of every session that has the extension, whether or not the model ever calls it — a
+description written at length is a tax paid on every turn. Twenty small tools can weigh more than the
+conversation you are having, and on a local model with an 8k window that is room taken from the work.
+
+`tau extensions` says what the extensions in the binary cost, tool by tool, and `/tools` says it for
+the session you are in, with the total in its heading and the source of each tool in its preview. Both
+use the same estimate `/session` uses for the rest of the context, so the figures add up with what is
+already shown there. The prompt text extensions add — guidelines and sections — has a total of its
+own, because it is charged the same way and is easy to forget.
+
+Read those numbers before installing another, and before deciding that all twenty-three belong in one
+project. Nothing here is enforced, because the right set depends on the work: a `browser` that is used
+every session earns its tokens, and a demo tool left in by habit does not.
+
 ## Writing one
 
 An extension is a library crate with one public function, `extension()`, that returns
