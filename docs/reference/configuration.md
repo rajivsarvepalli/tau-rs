@@ -40,20 +40,30 @@ off = ["browser"]
 | `offline` | Disable model discovery and router management. Model requests still work. | `false` |
 | `llama_base_url` | The root or `/v1` URL of your [llama.cpp server](../guides/local-models.md). | `LLAMA_BASE_URL`, then loopback port 8080. |
 | `extensions` (`off`) | Names of extensions in this build to leave out, as `tau extensions` shows them. See [leaving one out](../guides/extensions.md#leaving-one-out). | Nothing is left out. |
+| `extensions` (`only`) | Names to use and no others. It narrows what the binary has; it cannot reach one it does not have, and a name that matches nothing is reported. | Not set, which uses everything the build has that `off` does not remove. An empty list uses none of them. |
 
 ### Leaving an extension out
 
-`[extensions] off` is a list of exclusions, and the only list there can be. Which extensions
-*exist* is decided by which crates were compiled into the binary, which is what `tau install` does;
-no setting can add one, and a project's file cannot either.
+`[extensions]` holds two lists, and both subtract. Which extensions *exist* is decided by which
+crates were compiled into the binary, which is what `tau install` does; no setting can add one, and a
+project's file cannot either.
+
+`off = ["browser"]` leaves named ones out. `only = ["memory", "search"]` keeps named ones and leaves
+out everything else, which is the shape for a build with nine examples installed and two wanted.
+Where both appear, a name in `off` wins: an allowlist cannot put back what was excluded on purpose.
+Several scopes may each set one, and the set that survives is their intersection, so a project's list
+can narrow what the person's settings allowed but never widen it. There is still no `on` list, and
+there cannot be one — `on = ["search"]` reads as "load this", and nothing in a settings file can load
+a crate the binary does not have; that spelling is reported as an unknown setting rather than left
+looking like it worked.
 
 Three places say it, and all three apply:
 
 | Where | Shape | Applies to |
 |---|---|---|
-| `~/.tau/config.toml` | `[extensions]` `off = ["browser"]` | every project |
+| `~/.tau/config.toml` | `[extensions]` `off = ["browser"]`, `only = ["memory"]` | every project |
 | `<project>/.tau/config.toml` | the same table | this project, once you trust it |
-| the command line | `--without-extension browser` | this run |
+| the command line | `--without-extension browser`, `--only-extension memory` | this run |
 
 A project's `config.toml` is read for `[extensions]` and nothing else, and only after the project
 is [trusted](../guides/project-trust.md). Any other setting in it is reported as not read, rather

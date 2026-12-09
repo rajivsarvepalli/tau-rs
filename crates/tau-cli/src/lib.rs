@@ -204,6 +204,7 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
     };
     options.extensions = if args.no_extensions { Vec::new() } else { extensions };
     options.extensions_off = args.without_extension.iter().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect();
+    options.extensions_only = args.only_extension.iter().map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).collect();
     if args.no_extensions {
         // Nothing is in use, so a name to leave out cannot fail to match. Reporting the whole list
         // as unmatched would turn one flag into a page of complaints about the other.

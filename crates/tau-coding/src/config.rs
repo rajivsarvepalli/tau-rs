@@ -59,6 +59,13 @@ pub struct ExtensionsConfig {
     /// Names of extensions not to use. A name that matches nothing is reported, not ignored --
     /// see [`EXTENSIONS_SETTINGS`].
     pub off: Vec<String>,
+    /// Names to use and no others. This can only take away: what *exists* is still decided by which
+    /// crates `tau install` compiled in, and an `only` list naming something absent from the build is
+    /// reported, not honoured silently. Several scopes may each set one, and the set that survives is
+    /// their intersection, so a project's list cannot put back what the person's own settings left out.
+    ///
+    /// [`EXTENSIONS_SETTINGS`]: crate::config::EXTENSIONS_SETTINGS
+    pub only: Option<Vec<String>>,
 }
 
 /// Settings of the built-in terminal frontend. Other frontends may ignore them.
@@ -120,9 +127,10 @@ pub const SETTINGS: [&str; 13] = [
 ];
 /// Every setting under `[tui]`.
 pub const TUI_SETTINGS: [&str; 6] = ["theme", "sidebar", "sidebar_position", "turn_notification", "show_thinking", "keybindings"];
-/// Every setting under `[extensions]`. Only a list of exclusions: what is *available* is decided
-/// by which crates were compiled in, by `tau install`, and no setting can add one.
-pub const EXTENSIONS_SETTINGS: [&str; 1] = ["off"];
+/// Every setting under `[extensions]`. Both subtract: what is *available* is decided by which
+/// crates were compiled in, by `tau install`, and no setting can add one. `only` narrows to a set;
+/// it is not the `on` list that a person reaches for first, which could not do what it looks like.
+pub const EXTENSIONS_SETTINGS: [&str; 2] = ["off", "only"];
 
 impl Config {
     /// Parse the text of a config file. Unknown settings are reported, not fatal, so a file
@@ -268,6 +276,19 @@ models = ["qwen-coder"]
     }
 
     #[test]
+    fn a_list_of_extensions_to_use_and_no_others_is_read() {
+        let (config, diagnostics) = Config::parse("[extensions]\nonly = [\"memory\", \"search\"]\n", "config.toml").unwrap();
+        assert_eq!(config.extensions.only.as_deref(), Some(&["memory".to_owned(), "search".to_owned()][..]));
+        assert!(config.extensions.off.is_empty());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        // Absent is not the same as empty: `only = []` means use none of them, and says so.
+        let (none, _) = Config::parse("[extensions]\nonly = []\n", "config.toml").unwrap();
+        assert_eq!(none.extensions.only.as_deref(), Some(&[][..]), "an empty allowlist is a decision, not a missing one");
+        let (unset, _) = Config::parse("", "config.toml").unwrap();
+        assert_eq!(unset.extensions.only, None, "and no list at all is no narrowing");
+    }
+
+    #[test]
     fn an_unknown_setting_under_extensions_is_reported_not_fatal() {
         // `[extensions] on = [...]` is the shape a person reaches for first, and it is the one
         // there cannot be: what is available is fixed by the binary. Saying nothing would leave
@@ -317,7 +338,7 @@ models = ["qwen-coder"]
         });
         assert_eq!(settings, SETTINGS);
         assert_eq!(fields!(TuiConfig { theme, sidebar, sidebar_position, turn_notification, show_thinking, keybindings }), TUI_SETTINGS);
-        assert_eq!(fields!(ExtensionsConfig { off }), EXTENSIONS_SETTINGS);
+        assert_eq!(fields!(ExtensionsConfig { off, only }), EXTENSIONS_SETTINGS);
     }
 
     #[test]
