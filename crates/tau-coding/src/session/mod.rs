@@ -138,6 +138,9 @@ pub struct SessionOptions {
     /// project that the run goes on to is decided on its own.
     /// Names of extensions not to use for this session, added to what the configuration says.
     pub extensions_off: Vec<String>,
+    /// Names to use and no others, from `--only-extension`. The settings files have their own
+    /// copies of this in `[extensions]`; both narrow, and neither can add.
+    pub extensions_only: Vec<String>,
     pub trust_override: Option<bool>,
     /// Asks the user about an unknown project. Without it, an unknown project is not trusted.
     pub trust_prompt: Option<Arc<dyn TrustPrompt>>,
@@ -189,6 +192,7 @@ impl SessionOptions {
             skills_enabled: true,
             context_files_enabled: true,
             extensions_off: Vec::new(),
+            extensions_only: Vec::new(),
             trust_override: None,
             trust_prompt: None,
             extensions: Vec::new(),
@@ -720,7 +724,16 @@ impl CodingSession {
 
         // Extensions are filtered after trust, because a project's own file is one of the places
         // that can turn one off and an untrusted project gets no say.
-        let (exclusions, notes) = crate::extensions::extension_exclusions(&options.paths, &options.config, &cwd, trust.1.trusted, &options.extensions_off);
+        let available: Vec<&str> = extensions.iter().map(|named| named.name.as_str()).collect();
+        let (exclusions, notes) = crate::extensions::extension_exclusions(
+            &options.paths,
+            &options.config,
+            &cwd,
+            trust.1.trusted,
+            &options.extensions_off,
+            &options.extensions_only,
+            &available,
+        );
         diagnostics.extend(notes);
         let (extensions, unmatched) = crate::extensions::apply_extensions_off(&extensions, &exclusions);
         diagnostics.extend(unmatched.into_iter().map(|message| ResourceDiagnostic::new("extensions", Severity::Warning, message)));

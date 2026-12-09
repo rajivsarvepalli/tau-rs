@@ -4213,3 +4213,52 @@ markdown for what would not render as written.
 Try it: `grep -n completions README.md docs/quickstart.md docs/reference/cli.md docs/upstream.md` —
 the command appears on the front page, in the tutorial, in the reference and in the list of things this
 version has that the Python one does not.
+
+### 106. An allowlist, which is not the same thing as an on-list
+
+`[extensions] off` subtracts, and that was the only list there was. With twenty-three examples in the
+tree and nothing compiled into the default binary, the shape people actually want after a few installs
+is the other one: *these two, and not the other seven*. So `[extensions] only` exists, and
+`--only-extension`, and the distinction between narrowing and loading is kept on purpose.
+
+**It is expressed as exclusions, not as a new concept.** `extension_exclusions` already gathers what
+each scope wants left out — the person's file, a trusted project's file, the flag — and returns a list
+of `Excluded { name, source }`. The allowlist is applied there: the intersection across scopes is
+computed, every available extension outside it is appended as an ordinary exclusion whose source reads
+*"not in the `only` list of /home/you/.tau/config.toml"*, and `apply_extensions_off` does not know any
+of this happened. That is worth more than it looks. Every surface that already reports a turned-off
+extension — `tau extensions` and its `--json`, the session's notices — reports a narrowed one for
+free, with the file to go and edit attached.
+
+**Intersection, so a project can narrow and never widen.** If the person's settings keep `memory` and
+`search` and a project's file keeps `search` and `tasks`, the run gets `search`. A union would let a
+repository put back an extension its owner excluded, which is the asymmetry the untrusted-project rule
+already refuses for `off`, skills and prompts. And where `off` and `only` disagree, `off` wins for the
+same reason: a name excluded on purpose is not restored by a list that failed to mention it.
+
+**`only = []` is not the same as no list.** An empty list is a decision — use none of them — and
+serde's `Option<Vec<String>>` keeps the difference instead of flattening it into a default. Absent
+narrows nothing. A test pins both, because a setting that cannot tell "I said none" from "I said
+nothing" eventually tells the user the wrong one.
+
+**`on` is still rejected, and that is the point of naming the new one `only`.** The existing test
+insists `[extensions] on = [...]` comes back as *unknown setting*, because the shape reads as "load
+this" and no settings file can compile a crate into the binary it is read by. Renaming it away would
+have been the sloppy move: `only` is a filter over what exists, `on` would be a loader, and the
+warning that tells someone who typed `on` what is wrong is worth keeping exactly as it is.
+
+**The mistake is said out loud in both directions.** `only = ["memoryy"]` in a build without it leaves
+no extensions running, which is what was asked for literally — and reports the name, the file, and
+where to look. The alternative, "a list that matches nothing is ignored", would let a person go on
+believing the run was narrowed to one extension while it kept all nine.
+
+Nine tests: four at `extension_exclusions` (intersection, untrusted project ignored, empty list,
+unmatched name reported), three at the session (`an_only_list_leaves_out_everything_it_does_not_name`
+checks the tools and commands that reach the model, not just the name list), and two in `config.rs`
+for reading and for the absent/empty difference. Checked against the failure they guard: with the
+`off`-wins ordering reversed the intersection test's third name comes back, and with the unmatched
+report dropped the session test goes quiet.
+
+Try it: `tau --only-extension memory "…"` in a build with more than that installed, and then
+`tau extensions` — the others are listed as left out, with "not in the only list of …" beside each,
+naming the file to go and edit.

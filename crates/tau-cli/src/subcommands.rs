@@ -1147,7 +1147,8 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
             // answer. `list` says where each name came from; a session applies the trust rule.
             let (config, _) = tau_coding::config::Config::load(&paths.config_file()).unwrap_or_default();
             let cwd = std::env::current_dir().unwrap_or_default();
-            let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[]);
+            let available: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
+            let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[], &[], &available);
             install::list(paths, extensions, &off, json)
         }
         Command::Completions { shell } => completions(shell),

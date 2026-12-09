@@ -136,6 +136,12 @@ pub struct RunArgs {
     #[arg(long = "without-extension", value_name = "NAME", value_hint = clap::ValueHint::Other)]
     pub without_extension: Vec<String>,
 
+    /// Use only these extensions, by the name `tau extensions` shows; repeat for more than one. It
+    /// narrows what this build has and can never add to it, and a name that matches nothing is
+    /// reported rather than honoured quietly.
+    #[arg(long = "only-extension", value_name = "NAME", value_hint = clap::ValueHint::Other)]
+    pub only_extension: Vec<String>,
+
     /// Trust this project's own instructions, skills and prompts for this run.
     #[arg(short = 'a', long, conflicts_with = "no_approve")]
     pub approve: bool,
