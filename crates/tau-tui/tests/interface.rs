@@ -1143,6 +1143,25 @@ async fn enter_on_a_list_with_nothing_to_choose_does_not_answer_a_question() {
 }
 
 #[tokio::test]
+async fn the_tools_browser_says_what_each_tool_costs() {
+    // "Should this extension be installed" is a question about what the model is sent on every
+    // request, and until the browser said that, it was a question nobody could answer from inside
+    // tau. The heading carries the total; a row carries its own figure.
+    let mut ui = Harness::start(Vec::new(), |_, _| {}).await;
+    ui.enter("/tools").await;
+    ui.until("the tools tab", |ui| ui.shows("Tools (")).await;
+    let screen = ui.screen().join("\n");
+    assert!(screen.contains("total)"), "the heading names the total cost:\n{screen}");
+    assert!(screen.contains("~"), "a row names its own cost:\n{screen}");
+    // Opening one repeats the figure and says who added it, which is the pair of facts a person
+    // needs before deciding to turn anything off.
+    ui.type_text("read");
+    ui.press(KeyCode::Enter);
+    ui.assert_shows("Sent to the model on every request, in its own words: built-in");
+    ui.press(KeyCode::Esc);
+}
+
+#[tokio::test]
 async fn a_question_with_choices_also_takes_the_answer_typed_in_stead() {
     let mut ui = Harness::start(Vec::new(), |_, _| {}).await;
     let bridge = ui.app.bridge();

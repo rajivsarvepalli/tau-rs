@@ -591,22 +591,105 @@ pub fn uninstall(paths: &TauPaths, name: &str) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], off: &[tau_coding::extensions::Excluded], as_json: bool) -> Result<ExitCode, String> {
+/// One extension's contribution to what the model is sent, in tools and the estimate of their
+/// descriptions and argument schemas.
+#[derive(Debug)]
+struct ToolCost {
+    name: String,
+    tools: Vec<String>,
+    tokens: u64,
+}
+
+/// Gather what every extension in this build registers, and add up the tools by who registered
+/// them. Registration is what a session does when it opens, so nothing here is a special case
+/// invented for the listing; a problem found on the way is reported by the session's own path and
+/// is not this command's to hide.
+fn tool_costs(registrations: &tau_coding::extensions::Registrations) -> Vec<ToolCost> {
+    let mut costs: Vec<ToolCost> = Vec::new();
+    for sourced in &registrations.tools {
+        if let Some(cost) = costs.iter_mut().find(|cost| cost.name == sourced.source) {
+            cost.tools.push(sourced.tool.name.clone());
+            cost.tokens += tau_coding::context_window::estimate_tool_tokens(&sourced.tool);
+        } else {
+            costs.push(ToolCost {
+                name: sourced.source.clone(),
+                tools: vec![sourced.tool.name.clone()],
+                tokens: tau_coding::context_window::estimate_tool_tokens(&sourced.tool),
+            });
+        }
+    }
+    costs.sort_by(|left, right| left.name.cmp(&right.name));
+    costs
+}
+
+/// The system-prompt text extensions add, which no tool carries: guidelines and sections. It is
+/// one figure rather than a per-extension breakdown, because guidelines are stored as plain text
+/// with no source on them, and a number invented by splitting that list by hand would be a guess
+/// wearing a name.
+fn prompt_tokens(registrations: &tau_coding::extensions::Registrations) -> u64 {
+    use tau_coding::context_window::estimate_text_tokens;
+    registrations.guidelines.iter().map(|guideline| estimate_text_tokens(guideline)).sum::<u64>()
+        + registrations
+            .sections
+            .iter()
+            .map(|section| estimate_text_tokens(&section.body) + section.title.as_deref().map(estimate_text_tokens).unwrap_or_default())
+            .sum::<u64>()
+}
+
+/// Tokens, written the way a person reads a cost rather than a count.
+fn format_tokens(tokens: u64) -> String {
+    if tokens < 1000 { format!("~{tokens} tok") } else { format!("~{:.1}k tok", tokens as f64 / 1000.0) }
+}
+
+pub fn list(
+    paths: &TauPaths,
+    cwd: &Path,
+    extensions: &[Arc<dyn Extension>],
+    off: &[tau_coding::extensions::Excluded],
+    as_json: bool,
+) -> Result<ExitCode, String> {
     let registry = read_registry(paths);
     // The names in `off` are what a run would leave out; they are shown apart from the build's
     // list rather than subtracted from it, because `tau extensions` is where a person looks to see
     // what the binary has, and an extension that is off is still in it.
     let running: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
     let turned_off: Vec<&str> = off.iter().map(|excluded| excluded.name.as_str()).collect();
+    // Registered once: an extension's `register` may set up state of its own, and running it
+    // twice to draw two tables would be lying about what a session does.
+    let registrations = tau_coding::extensions::collect_registrations(extensions, cwd, paths);
+    let costs = tool_costs(&registrations);
+    let prompt = prompt_tokens(&registrations);
     if as_json {
         let installed: Vec<Value> = registry.extensions.iter().map(|item| json!({"name": item.name, "source": item.source, "path": item.path})).collect();
         let exclusions: Vec<Value> = off.iter().map(|excluded| json!({"name": excluded.name, "source": excluded.source})).collect();
-        let listed =
-            json!({"inThisTau": running, "off": exclusions, "installed": installed, "builtFor": registry.built_for, "registryProblem": registry.problem()});
+        let by_extension: Vec<Value> = costs.iter().map(|cost| json!({"name": cost.name, "tools": cost.tools, "estimatedTokens": cost.tokens})).collect();
+        let listed = json!({
+            "inThisTau": running,
+            "off": exclusions,
+            "installed": installed,
+            "toolCosts": by_extension,
+            "promptTokensFromExtensions": prompt,
+            "builtFor": registry.built_for,
+            "registryProblem": registry.problem(),
+        });
         say!("{}", serde_json::to_string_pretty(&listed).unwrap_or_default());
         return Ok(ExitCode::SUCCESS);
     }
     say!("In this tau: {}", if running.is_empty() { "none".to_owned() } else { running.join(", ") });
+    if !costs.is_empty() {
+        // A tool's description and argument schema go to the model on every request of every
+        // session that has the extension, whether or not the model ever calls it. That is the cost
+        // of installing one, and until now it was invisible: `tau extensions` named what you had
+        // and `/tools` named what each tool did, and neither said what any of it weighed.
+        say!("What they cost the model on every request:");
+        for cost in &costs {
+            let plural = if cost.tools.len() == 1 { "tool" } else { "tools" };
+            say!("  {:<14} {} {}, {:<8} {}", cost.name, cost.tools.len(), plural, format_tokens(cost.tokens), cost.tools.join(", "));
+        }
+        if prompt > 0 {
+            say!("  {:<14} {:<13} {}", "prompt text", format_tokens(prompt), "guidelines and sections, every request");
+        }
+    }
     if !turned_off.is_empty() {
         say!("Left out by your settings: {}", turned_off.join(", "));
         for excluded in off {
@@ -631,6 +714,41 @@ pub fn list(paths: &TauPaths, extensions: &[Arc<dyn Extension>], off: &[tau_codi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tau_coding::extensions::ExtensionApi;
+
+    /// An extension that exists only to have a cost measured.
+    struct Costly;
+
+    impl Extension for Costly {
+        fn name(&self) -> &str {
+            "costly"
+        }
+
+        fn register(&self, api: &mut ExtensionApi<'_>) {
+            let quiet = |_arguments: tau_ai::JsonObject, _context: tau_agent::ToolContext| async move { Ok(tau_agent::AgentToolResult::text("ok")) };
+            api.register_tool(tau_agent::AgentTool::new("one", "the short one", serde_json::json!({}), quiet));
+            api.register_tool(tau_agent::AgentTool::new("two", "a long description of what this does. ".repeat(20), serde_json::json!({}), quiet));
+            api.add_prompt_guideline("Always call `two` before `one`.");
+        }
+    }
+
+    #[test]
+    fn the_cost_of_an_extension_names_its_tools_and_their_weight() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = tau_coding::paths::TauPaths::new(root.path().join(".tau"), root.path().join(".agents"));
+        let registrations = tau_coding::extensions::collect_registrations(&[Arc::new(Costly)], root.path(), &paths);
+
+        let costs = tool_costs(&registrations);
+        assert_eq!(costs.len(), 1, "one extension, one row");
+        assert_eq!(costs[0].name, "costly");
+        assert_eq!(costs[0].tools, ["one", "two"], "the tools are named so a person can spot the heavy one");
+        // The long description is the one with weight in it; a listing that added both up without
+        // telling them apart would not help anyone decide what to turn off.
+        assert!(costs[0].tokens > 60, "{} tokens for a 900-character description", costs[0].tokens);
+        assert!(prompt_tokens(&registrations) > 0, "the guideline is text the model is sent as well");
+        assert!(format_tokens(318).starts_with("~318"), "{}", format_tokens(318));
+        assert_eq!(format_tokens(1234), "~1.2k tok", "a four-figure cost is read in thousands");
+    }
 
     #[test]
     fn a_source_is_a_directory_or_a_git_repository_with_or_without_a_pin() {

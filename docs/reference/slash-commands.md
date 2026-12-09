@@ -57,7 +57,7 @@ usage in `/help` is the rule — a command that reads what you typed shows a pla
 
 | Command | Does |
 |---|---|
-| `/tools` | Browse the tools the agent can use, and where each comes from. |
+| `/tools` | Browse the tools the agent can use, where each comes from, and what each costs the model on every request. |
 | `/skills` | Browse the skills and put one into the prompt. |
 | `/skill:<name> [request]` | Send a skill's text, with your request, as a message. |
 | `/prompts` | Browse the prompt templates. |
