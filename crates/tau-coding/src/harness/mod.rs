@@ -13,6 +13,7 @@
 //! made of. The step that proposes one is not here yet.
 
 pub mod components;
+pub mod improve;
 pub mod mount;
 pub mod run;
 pub mod task;
@@ -20,6 +21,10 @@ pub mod task;
 pub use components::{
     Activation, ChangeKind, Component, ComponentChange, ComponentKind, Contents, Cost, Harness, HarnessDiff, HarnessError, MAX_COMPONENT_BYTES,
     PluginDeclaration, SubagentDefinition, is_harness_like,
+};
+pub use improve::{
+    CandidateRecord, Decision, DecisionAction, Dimension, EDITOR_TOOLS, EditorConfig, ImproveConfig, RunDir, StageOutcome, StepOutcome, StepRecord,
+    contrastive_step, partition_notes,
 };
 pub use mount::{Availability, Mount};
 pub use run::{Deliverable, ExecutionRecord, Outcome, RunConditions, RunConfig, Workspace, execute, matched};

@@ -1,0 +1,600 @@
+//! One contrastive improvement step: Propose, Probe, Compose.
+//!
+//! The setting is the open world: there is no rubric, no answer key and no grader. So the step does
+//! not ask whether the answer is right. It asks what the harness *did* — runs the task under the
+//! current harness, edits it in two different directions, runs each candidate under the same model
+//! and the same budget, and composes a successor out of the differences between the three
+//! trajectories.
+//!
+//! ```text
+//! Propose   two sessions edit context/harness/, one per dimension
+//! Probe     each edited harness runs the same task in its own workspace
+//! Compose   one session reads every diff and every record, and emits the successor
+//! ```
+//!
+//! The directory a step happens in is the evidence. Everything the successor was built from is a
+//! file inside it, and a person can open the run long after and check whether the reasoning held:
+//!
+//! ```text
+//! context/task.md              the request, verbatim
+//! context/source/              the material the work is done from
+//! context/base_harness/        what the step started from; never edited
+//! context/harness/             what the session in front of you is editing
+//! context/reference/           the reference run: work/, session.jsonl, execution.json
+//! context/candidates/<label>/  one edited harness, its diff, and the run it earned
+//! stages/<label>.jsonl         the editor sessions' own trajectories
+//! step.json / step.md          the step record: every run, every decision, every note
+//! ```
+//!
+//! The two dimensions are the paper's split: *invariant* weaknesses are agentic and recur across
+//! domains — planning, tool use, context management, delegation — while *domain* weaknesses are the
+//! knowledge, procedures and constraints of this kind of work. Splitting them is what makes one
+//! proposal cheap enough to test: a single session asked for both tends to produce a wall of
+//! always-on prose, which is the most expensive shape a harness edit can take.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::harness::components::{ComponentKind, Harness, HarnessDiff, HarnessError, shown};
+use crate::harness::run::{ExecutionRecord, Outcome, RunConfig, Workspace, execute};
+use crate::harness::task::Task;
+use crate::session::SessionOptions;
+
+mod stage;
+#[cfg(test)]
+pub(crate) mod tests;
+
+use stage::write_notes;
+pub use stage::{EditorConfig, StageOutcome, run_stage};
+
+pub use stage::EDITOR_TOOLS;
+
+/// The shared brief every editor session gets: the layout, the components and what they cost, the
+/// three rules that discard a proposal, and the `<notes>` shape.
+pub const PREAMBLE: &str = include_str!("prompts/editor.md");
+/// The composer's brief, on top of the preamble.
+pub const COMPOSE: &str = include_str!("prompts/compose.md");
+
+/// What a proposal is about. Two, deliberately: one session asked to improve everything writes prose
+/// at the problem; two sessions each forced to pick one axis produce things that can be merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dimension {
+    /// How the agent works: planning, tool use, context management, delegation, completion.
+    Invariant,
+    /// What a practitioner of this domain knows: the artifact, the decision, the checks.
+    Domain,
+}
+
+impl Dimension {
+    pub fn all() -> [Dimension; 2] {
+        [Dimension::Invariant, Dimension::Domain]
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Invariant => "invariant",
+            Self::Domain => "domain",
+        }
+    }
+
+    /// The brief that goes on top of the shared editor preamble.
+    pub fn prompt(self) -> &'static str {
+        match self {
+            Self::Invariant => include_str!("prompts/invariant.md"),
+            Self::Domain => include_str!("prompts/domain.md"),
+        }
+    }
+
+    /// What the candidate and its workspace are called.
+    pub fn label(self, index: usize) -> String {
+        format!("{}-{}", self.as_str(), index)
+    }
+}
+
+/// One thing the composer did with a proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionAction {
+    /// The edit went into the successor as it stood.
+    Kept,
+    /// Something like it went in, changed.
+    Revised,
+    /// It did not go in.
+    Dropped,
+}
+
+impl DecisionAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Revised => "revised",
+            Self::Dropped => "dropped",
+        }
+    }
+}
+
+/// A composition decision, as its author was asked to state it: which edit, and the moment in a run
+/// that decided it. A decision with no evidence attached is kept as an unparsed note rather than
+/// being quietly turned into one — the next reader has to be able to see the gap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub action: DecisionAction,
+    pub edit: String,
+    pub evidence: String,
+}
+
+impl Decision {
+    /// `kept -> which edit -> the moment that decided it`.
+    pub fn parse(line: &str) -> Option<Decision> {
+        let mut parts = line.splitn(3, "->").map(str::trim);
+        let action = match parts.next()?.to_ascii_lowercase().as_str() {
+            "kept" => DecisionAction::Kept,
+            "revised" => DecisionAction::Revised,
+            "dropped" => DecisionAction::Dropped,
+            _ => return None,
+        };
+        let edit = parts.next()?.to_owned();
+        let evidence = parts.next()?.to_owned();
+        if edit.is_empty() || evidence.is_empty() {
+            return None;
+        }
+        Some(Decision { action, edit, evidence })
+    }
+}
+
+/// One candidate: the edited harness, what it cost, and the run it earned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateRecord {
+    pub dimension: Dimension,
+    pub label: String,
+    /// The candidate harness, relative to the run directory.
+    pub harness: String,
+    /// The diff against the base harness, one line per changed file.
+    pub diff: Vec<String>,
+    /// Which of the eight components it touched.
+    pub touched: Vec<String>,
+    /// The proposal's own `<notes>`.
+    pub notes: Vec<String>,
+    /// True when the session changed nothing: `KEEP_BASE` is an answer, and it is recorded as one
+    /// rather than probed a second time to prove the point.
+    pub declined: bool,
+    /// The run this harness made. Absent for a declined candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ExecutionRecord>,
+}
+
+impl CandidateRecord {
+    /// Whether this candidate's own run finished the work. A composition that merges an edit out of
+    /// a run that produced nothing is doing something the evidence does not support, so the record
+    /// says so before anyone reads the prose.
+    pub fn delivered(&self) -> bool {
+        self.execution.as_ref().is_some_and(|record| record.outcome.finished() && record.produced())
+    }
+
+    /// What a composer has to be told about this candidate before it merges anything from it.
+    pub fn warning(&self) -> Option<String> {
+        match &self.execution {
+            Some(record) if !record.outcome.finished() => Some(format!("{}: its run {}", self.label, record.outcome.as_str())),
+            Some(record) if record.deliverables.is_empty() => Some(format!("{}: its run produced nothing", self.label)),
+            None if self.declined => None,
+            None => Some(format!("{}: it was never run", self.label)),
+            Some(_) => None,
+        }
+    }
+}
+
+/// The step record: the reference executions, the candidates and their probes, the composition
+/// decisions, and the successor's execution. This is what makes a successor auditable after the
+/// fact, and what the harnessing-level recursion reads to extract experience from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepRecord {
+    pub task: String,
+    pub prompt: String,
+    pub base_harness: String,
+    /// The run this step happened in, relative to nothing: an absolute path, so a record copied out
+    /// of a tree still says where its evidence lives.
+    pub run_dir: String,
+    pub started_at: u64,
+    pub finished_at: u64,
+    /// How the reference was obtained. One for a single step; more once the recursion widens it.
+    pub references: Vec<ExecutionRecord>,
+    pub candidates: Vec<CandidateRecord>,
+    /// The composer's own trajectory summary, so a decision can be traced into the session that
+    /// made it.
+    pub composer: StageOutcome,
+    /// The decisions the composer stated, in the shape it was asked for.
+    pub decisions: Vec<Decision>,
+    /// Its notes that did not parse as decisions, kept verbatim.
+    pub other_notes: Vec<String>,
+    /// What the successor changed against the base, and the run it made.
+    pub successor_diff: Vec<String>,
+    pub successor_touched: Vec<String>,
+    pub successor_always_on_delta: i64,
+    /// What `validate` says about the successor. Errors here are kept and reported rather than
+    /// reverted: a step record that quietly went back to the base would hide the fact that the
+    /// pipeline produced something broken, which is the thing worth knowing.
+    pub successor_problems: Vec<String>,
+    pub successor: ExecutionRecord,
+}
+
+impl StepRecord {
+    /// `step.json` and `step.md` in the run directory.
+    pub fn write(&self, run_dir: &Path) -> Result<(), HarnessError> {
+        let json = std::fs::File::create(run_dir.join("step.json")).map_err(|error| HarnessError::io(&run_dir.join("step.json"), &error))?;
+        serde_json::to_writer_pretty(&json, self).map_err(|error| HarnessError(format!("could not write the step record: {error}")))?;
+        std::fs::write(run_dir.join("step.md"), self.markdown()).map_err(|error| HarnessError::io(&run_dir.join("step.md"), &error))?;
+        Ok(())
+    }
+
+    pub fn read(run_dir: &Path) -> Result<Self, HarnessError> {
+        let path = run_dir.join("step.json");
+        let raw = std::fs::read_to_string(&path).map_err(|error| HarnessError::io(&path, &error))?;
+        serde_json::from_str(&raw).map_err(|error| HarnessError(format!("{} is not a step record: {error}", shown(&path))))
+    }
+
+    /// The step as a person reads it: the reference, each candidate and what it did, the decisions,
+    /// and the successor.
+    pub fn markdown(&self) -> String {
+        let mut out = vec![
+            format!("# Improvement step: {}", self.task),
+            String::new(),
+            format!("- base harness: `{}`", self.base_harness),
+            format!("- run: {}", self.run_dir),
+            format!("- request: {}", self.prompt.lines().next().unwrap_or("").trim()),
+            String::new(),
+        ];
+        for reference in &self.references {
+            out.push(reference.markdown());
+            out.push(String::new());
+        }
+        out.push("## Candidates".to_owned());
+        out.push(String::new());
+        for candidate in &self.candidates {
+            out.push(format!("### {} ({}) — {}", candidate.label, candidate.dimension.as_str(), if candidate.declined { "kept the base" } else { "probed" }));
+            out.push(String::new());
+            for line in &candidate.diff {
+                out.push(format!("- {line}"));
+            }
+            if let Some(execution) = &candidate.execution {
+                out.push(String::new());
+                for line in execution.format().lines().skip(1) {
+                    out.push(format!("  {line}"));
+                }
+            }
+            if !candidate.notes.is_empty() {
+                out.push(String::new());
+                for note in &candidate.notes {
+                    out.push(format!("> {note}"));
+                }
+            }
+            out.push(String::new());
+        }
+        out.push("## The successor".to_owned());
+        out.push(String::new());
+        for line in &self.successor_diff {
+            out.push(format!("- {line}"));
+        }
+        out.push(format!("- always-on cost: {:+} B", self.successor_always_on_delta));
+        for problem in &self.successor_problems {
+            out.push(format!("- **does not validate**: {problem}"));
+        }
+        out.push(String::new());
+        if self.decisions.is_empty() {
+            out.push("No composition decisions were stated in the shape asked for.".to_owned());
+        }
+        for decision in &self.decisions {
+            out.push(format!("- **{}** {} — {}", decision.action.as_str(), decision.edit, decision.evidence));
+        }
+        for note in &self.other_notes {
+            out.push(format!("- ({note})"));
+        }
+        out.push(String::new());
+        out.push(self.successor.markdown());
+        out.join("\n") + "\n"
+    }
+}
+
+/// What a step runs with.
+#[derive(Debug, Clone, Default)]
+pub struct ImproveConfig {
+    /// How the task runs go: budget, tools, labels.
+    pub run: RunConfig,
+    /// How the editor sessions go.
+    pub editor: EditorConfig,
+}
+
+/// The directories of one step, created once and referred to by name everywhere else.
+#[derive(Debug, Clone)]
+pub struct RunDir {
+    root: PathBuf,
+}
+
+impl RunDir {
+    /// Create the layout and put the task and the harness in it. The task's request is copied in so
+    /// the run is self-contained: a later reader has the question, the evidence and the answer in
+    /// one place, and the editor sessions are all pointed at the same path.
+    pub fn create(task: &Task, harness: &Path, root: &Path) -> Result<Self, HarnessError> {
+        let run = RunDir { root: root.to_path_buf() };
+        std::fs::create_dir_all(run.context()).map_err(|error| HarnessError(format!("could not create {}: {error}", run.context().display())))?;
+        std::fs::create_dir_all(run.candidates()).map_err(|error| HarnessError(format!("could not create {}: {error}", run.candidates().display())))?;
+        std::fs::create_dir_all(run.stages()).map_err(|error| HarnessError(format!("could not create {}: {error}", run.stages().display())))?;
+        std::fs::write(run.root.join("context/task.md"), task.prompt())
+            .map_err(|error| HarnessError(format!("could not write the task into the run: {error}")))?;
+        if let Some(source) = task.source() {
+            crate::harness::components::copy_tree(source, &run.root.join("context/source"))
+                .map_err(|error| HarnessError(format!("could not copy the task's material into the run: {error}")))?;
+        }
+        let base = run.base_harness();
+        if base.exists() {
+            return Err(HarnessError(format!("{} already exists; a step starts in a fresh directory", shown(&base))));
+        }
+        Harness::open(harness)?.copy_to(&base)?;
+        run.reset_harness()?;
+        Ok(run)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn context(&self) -> PathBuf {
+        self.root.join("context")
+    }
+
+    pub fn base_harness(&self) -> PathBuf {
+        self.context().join("base_harness")
+    }
+
+    /// What the session in front of you edits.
+    pub fn working_harness(&self) -> PathBuf {
+        self.context().join("harness")
+    }
+
+    pub fn candidates(&self) -> PathBuf {
+        self.context().join("candidates")
+    }
+
+    pub fn stages(&self) -> PathBuf {
+        self.root.join("stages")
+    }
+
+    /// Put the working copy back to the base, for the next session to start from.
+    pub fn reset_harness(&self) -> Result<(), HarnessError> {
+        let working = self.working_harness();
+        if working.exists() {
+            std::fs::remove_dir_all(&working).map_err(|error| HarnessError(format!("could not clear {}: {error}", shown(&working))))?;
+        }
+        Harness::open(self.base_harness())?.copy_to(&working).map(|_| ())
+    }
+}
+
+/// One contrastive step: reference, two proposals, two probes, one composition, one successor.
+///
+/// `base` is the `SessionOptions` the task runs and the editor sessions both go out under, minus
+/// what each of them overrides — so a step's five runs differ from one another in the harness and
+/// the stage prompt, and in nothing else.
+pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base: &SessionOptions, config: &ImproveConfig) -> Result<StepRecord, String> {
+    let run = RunDir::create(task, harness, run_dir).map_err(|error| error.to_string())?;
+    let opened = Harness::open(harness).map_err(|error| error.to_string())?;
+    let started_at = crate::harness::run::now();
+
+    // Propose starts by obtaining a reference execution: how the harness behaves, which is not the
+    // same as whether its answer is correct.
+    let reference = probe(task, &run.base_harness(), &run.context(), "reference", base, &config.run).await?;
+
+    let mut candidates = Vec::new();
+    for dimension in Dimension::all() {
+        let label = dimension.label(1);
+        run.reset_harness().map_err(|error| error.to_string())?;
+        let prompt = format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt());
+        let stage = run_stage(&run.root, &format!("propose-{label}"), &prompt, base, &config.editor).await?;
+        write_notes(&run.stages().join(format!("propose-{label}.notes.md")), &stage).map_err(|error| error.to_string())?;
+
+        let proposed = Harness::open(run.working_harness()).map_err(|error| error.to_string())?;
+        let diff = Harness::open(run.base_harness()).map_err(|error| error.to_string())?.diff(&proposed);
+        if diff.is_empty() {
+            candidates.push(CandidateRecord {
+                dimension,
+                label,
+                harness: shown(&run.working_harness()),
+                diff: Vec::new(),
+                touched: Vec::new(),
+                notes: stage.notes,
+                declined: true,
+                execution: None,
+            });
+            continue;
+        }
+        // One directory per candidate, holding its harness, its diff, its run and its trajectory:
+        // a path like `context/candidates/invariant-1/` is the whole proposal.
+        let workspace = Workspace::create(task, &run.candidates(), &label).map_err(|error| error.to_string())?;
+        let candidate_harness = workspace.root().join("harness");
+        proposed.copy_to(&candidate_harness).map_err(|error| error.to_string())?;
+        std::fs::write(workspace.root().join("diff.md"), diff.format()).map_err(|error| format!("could not write the diff: {error}"))?;
+        let execution = run_in(task, &candidate_harness, &workspace, base, &config.run).await?;
+        candidates.push(CandidateRecord {
+            dimension,
+            label,
+            harness: shown(&candidate_harness),
+            diff: diff.lines(),
+            touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
+            notes: stage.notes,
+            declined: false,
+            execution: Some(execution),
+        });
+    }
+
+    // Compose reads everything and emits one harness, which is then executed to produce the
+    // successor's own record.
+    run.reset_harness().map_err(|error| error.to_string())?;
+    let evidence = evidence_index(&run, &reference, &candidates);
+    let prompt = format!("{PREAMBLE}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}");
+    let composer = run_stage(&run.root, "compose", &prompt, base, &config.editor).await?;
+    write_notes(&run.stages().join("compose.notes.md"), &composer).map_err(|error| error.to_string())?;
+
+    let (decisions, other_notes) = partition_notes(&composer.notes);
+    let successor_harness = Harness::open(run.working_harness()).map_err(|error| error.to_string())?;
+    let base_harness = Harness::open(run.base_harness()).map_err(|error| error.to_string())?;
+    let diff = base_harness.diff(&successor_harness);
+    let successor_problems =
+        successor_harness.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
+    let successor = probe(task, &run.working_harness(), &run.root, "successor", base, &config.run).await?;
+
+    let record = StepRecord {
+        task: task.label(),
+        prompt: task.prompt().to_owned(),
+        base_harness: opened.label(),
+        run_dir: shown(&run.root),
+        started_at,
+        finished_at: crate::harness::run::now(),
+        references: vec![reference],
+        candidates,
+        composer,
+        decisions,
+        other_notes,
+        successor_diff: diff.lines(),
+        successor_touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
+        successor_always_on_delta: diff.always_on_delta,
+        successor_problems,
+        successor,
+    };
+    record.write(&run.root).map_err(|error| error.to_string())?;
+    Ok(record)
+}
+
+/// Run a task under one harness in a fresh workspace under `parent`, named `label`.
+async fn probe(task: &Task, harness: &Path, parent: &Path, label: &str, base: &SessionOptions, config: &RunConfig) -> Result<ExecutionRecord, String> {
+    let workspace = Workspace::create(task, parent, label).map_err(|error| error.to_string())?;
+    run_in(task, harness, &workspace, base, config).await
+}
+
+/// Run a task in a workspace that already exists, because a candidate's own harness and diff live
+/// beside it: one directory holds one proposal completely.
+async fn run_in(task: &Task, harness: &Path, workspace: &Workspace, base: &SessionOptions, config: &RunConfig) -> Result<ExecutionRecord, String> {
+    let label = workspace.root().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    execute(task, harness, workspace, base, &RunConfig { label, ..config.clone() }).await
+}
+
+/// How many files each side changed, and which of them produced anything — the two things a
+/// composer is worst at judging from prose alone.
+fn evidence_index(run: &RunDir, reference: &ExecutionRecord, candidates: &[CandidateRecord]) -> String {
+    let mut lines = vec!["## The evidence".to_owned(), String::new(), format!("Reference run: `context/reference/` — {}", one_line(reference))];
+    for candidate in candidates {
+        let directory = format!("context/candidates/{}", candidate.label);
+        if candidate.declined {
+            lines.push(format!(
+                "Candidate `{}` ({}): changed nothing. Its notes: {}",
+                candidate.label,
+                candidate.dimension.as_str(),
+                if candidate.notes.is_empty() { "none" } else { "see below" }
+            ));
+            continue;
+        }
+        let record = candidate.execution.as_ref();
+        lines.push(format!(
+            "Candidate `{}` ({}): `{}/harness`, diff in `{}/diff.md`, run in `{}` — {}",
+            candidate.label,
+            candidate.dimension.as_str(),
+            directory,
+            directory,
+            directory,
+            record.map(one_line).unwrap_or_else(|| "never run".to_owned())
+        ));
+    }
+    if let Some(warning) = candidates.iter().find_map(CandidateRecord::warning) {
+        lines.push(String::new());
+        lines.push(format!("**Unsafe to merge without saying why:** {warning}"));
+    }
+    lines.push(String::new());
+    lines.push(format!("The harness you edit is `{}`.", shown(&run.working_harness())));
+    lines.push(
+        "Read the trajectories before you decide: the session files are `session.jsonl` in each of those directories, and yours is being written to `stages/`."
+            .to_owned(),
+    );
+    lines.push("Every candidate's own notes are in its `execution.json` beside it, and in the record below.".to_owned());
+    lines.push(String::new());
+    for candidate in candidates {
+        if !candidate.notes.is_empty() {
+            lines.push(format!("### {} notes", candidate.label));
+            for note in &candidate.notes {
+                lines.push(format!("- {note}"));
+            }
+            lines.push(String::new());
+        }
+    }
+    lines.join("\n")
+}
+
+fn one_line(record: &ExecutionRecord) -> String {
+    format!(
+        "{}, {} steps, {} tool calls, produced {}",
+        record.outcome.as_str(),
+        record.steps,
+        record.tool_calls,
+        match record.deliverables.len() {
+            0 => "nothing".to_owned(),
+            count => format!("{count} file(s)"),
+        }
+    )
+}
+
+/// The composer's notes, split into the decisions it was asked for and whatever else it said.
+pub fn partition_notes(notes: &[String]) -> (Vec<Decision>, Vec<String>) {
+    let mut decisions = Vec::new();
+    let mut other = Vec::new();
+    for note in notes {
+        match Decision::parse(note) {
+            Some(decision) => decisions.push(decision),
+            None => other.push(note.clone()),
+        }
+    }
+    (decisions, other)
+}
+
+/// Which components a step's successor touched, for a summary line.
+pub fn successor_components(diff: &HarnessDiff) -> Vec<ComponentKind> {
+    diff.touched()
+}
+
+/// Whether the successor is the base again, which is the step's way of saying the evidence did not
+/// carry any edit.
+pub fn kept_base(diff: &HarnessDiff) -> bool {
+    diff.is_empty()
+}
+
+/// What a step ended with, for a caller that only wants the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// The successor differs from the base and its run finished the work.
+    Changed,
+    /// The successor is the base again.
+    Unchanged,
+    /// The successor differs, but its run did not finish what the base's run finished.
+    Worse,
+}
+
+impl StepOutcome {
+    pub fn of(record: &StepRecord) -> Self {
+        let changed = !record.successor_diff.is_empty();
+        if !changed {
+            return Self::Unchanged;
+        }
+        let base_finished = record.references.first().map(|reference| reference.outcome == Outcome::Completed).unwrap_or(false);
+        if !record.successor.outcome.finished()
+            || (base_finished && !record.successor.produced() && record.references.first().is_some_and(|reference| reference.produced()))
+        {
+            return Self::Worse;
+        }
+        Self::Changed
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "kept the base harness",
+            Self::Worse => "changed, and the successor's run did worse",
+        }
+    }
+}

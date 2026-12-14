@@ -378,17 +378,18 @@ pub enum Command {
     },
     /// Inspect, check, or compare a harness directory, or run a task under one.
     Harness {
-        /// components, validate, diff, run, or init. Defaults to components. A first word that is
-        /// a directory is read as that directory, so `tau harness A B` compares two harnesses.
+        /// components, validate, diff, run, improve, or init. Defaults to components. A first word
+        /// that is a directory is read as that directory, so `tau harness A B` compares two.
         #[arg(value_hint = clap::ValueHint::Other)]
         action: Option<String>,
-        /// What the action reads: a harness directory, or for `run` the task directory. Defaults
+        /// What the action reads: a harness directory, or for `run` and `improve` the task
+        /// directory. Defaults
         /// to `harness` in the current directory, or to the current directory itself when that
         /// already holds components.
         #[arg(value_hint = clap::ValueHint::DirPath)]
         directory: Option<PathBuf>,
-        /// The second directory: the harness to compare against for `diff`, the harness to run for
-        /// `run`.
+        /// The second directory: the harness to compare against for `diff`, the harness to run or
+        /// improve for `run` and `improve`.
         #[arg(value_hint = clap::ValueHint::DirPath)]
         other: Option<PathBuf>,
         /// Where a run puts its workspaces, each holding its material, its session file and its
@@ -408,6 +409,17 @@ pub enum Command {
         /// Stop the run after this many whole seconds, the way `--timeout` does in print mode.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
+        /// The model the proposing and composing sessions use, as `provider/model`. Without it they
+        /// use `--model`, or the model your settings name: the same model that runs the task is the
+        /// one that improves the harness for it.
+        #[arg(long, value_name = "MODEL", value_hint = clap::ValueHint::Other)]
+        editor_model: Option<String>,
+        /// Most model requests an editor session may make. Defaults to 24.
+        #[arg(long, value_name = "TURNS")]
+        editor_turns: Option<u32>,
+        /// Wall-clock limit on one editor session, in whole seconds. Defaults to 900.
+        #[arg(long, value_name = "SECONDS")]
+        editor_timeout: Option<u64>,
         #[arg(long)]
         json: bool,
     },

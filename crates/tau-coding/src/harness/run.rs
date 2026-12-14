@@ -373,7 +373,7 @@ pub async fn execute(task: &Task, harness: &Path, workspace: &Workspace, base: &
 /// Read events until the run is idle. What the run was worth is read off the transcript after it,
 /// not off the events: the events say what happened while it ran, the last message says how it
 /// ended, and only one of those two is saved for someone to check later.
-async fn drain(mut events: SessionEvents) {
+pub(crate) async fn drain(mut events: SessionEvents) {
     while let Some(event) = events.recv().await {
         if matches!(event, SessionEvent::AgentSettled) {
             break;
@@ -384,7 +384,7 @@ async fn drain(mut events: SessionEvents) {
 /// How the run ended, from its last message. `max_turns` is its own answer rather than a failure:
 /// a run that was cut off mid-work says something different about a harness than one that could
 /// not get an answer at all.
-fn ending(session: &CodingSession) -> Outcome {
+pub(crate) fn ending(session: &CodingSession) -> Outcome {
     let messages = session.messages();
     match messages.iter().rev().find_map(|message| message.as_assistant()) {
         Some(last) if last.stop_reason == StopReason::Error => {
@@ -400,7 +400,7 @@ fn ending(session: &CodingSession) -> Outcome {
 }
 
 /// The text of the failure the run ended on, if it ended on one.
-fn last_failure(session: &CodingSession) -> Option<String> {
+pub(crate) fn last_failure(session: &CodingSession) -> Option<String> {
     let messages = session.messages();
     let last = messages.iter().rev().find_map(|message| message.as_assistant())?;
     if last.stop_reason != StopReason::Error && last.stop_reason != StopReason::Aborted {
@@ -525,7 +525,7 @@ fn fingerprint(path: &Path) -> (u64, String) {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default()
 }
 
