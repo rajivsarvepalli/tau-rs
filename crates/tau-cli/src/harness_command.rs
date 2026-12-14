@@ -20,7 +20,7 @@ use crate::output::{say, say_aside};
 use crate::subcommands::print_table;
 
 /// What `tau harness` does, in the order the words are accepted.
-const ACTIONS: [&str; 7] = ["components", "validate", "diff", "run", "improve", "adopt", "init"];
+const ACTIONS: [&str; 8] = ["components", "validate", "diff", "run", "improve", "adopt", "library", "init"];
 
 /// Every flag `run` takes, so the positional shuffling below does not have to name them again.
 #[derive(Debug, Default)]
@@ -36,6 +36,9 @@ pub(crate) struct Options {
     pub rounds: Option<usize>,
     pub parallel: Option<usize>,
     pub keep_going: bool,
+    pub library: Option<PathBuf>,
+    pub library_entries: Option<usize>,
+    pub learn: bool,
 }
 
 pub(crate) async fn run(
@@ -76,6 +79,7 @@ pub(crate) async fn run(
         "run" => task_run(paths, extensions, &root, other, &options, json).await,
         "improve" => improve(paths, extensions, &root, other, &options, json).await,
         "adopt" => adopt(&root, &options, json),
+        "library" => library(paths, &root, other.as_deref(), options.library_entries, json),
         _ => {
             let harness = Harness::open(&root).map_err(|error| format!("{error}; `tau harness init` writes a skeleton"))?;
             match action {
@@ -203,6 +207,69 @@ fn replace(successor: &Path, base: &Path, label: &str, options: &Options, json: 
     Ok(ExitCode::SUCCESS)
 }
 
+/// Read and edit an improvement library: `library [DIR]` lists what is there,
+/// `library DIR SLUG` prints one entry, and `library DIR --retire SLUG --reason TEXT` moves it aside.
+/// Without a directory, the one `tau harness improve --library` would use.
+fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, entries: Option<usize>, json: bool) -> Result<ExitCode, String> {
+    use tau_coding::harness::Library;
+
+    let dir = if root.components().count() == 1 && root.display().to_string() == "." { Library::default_for(paths) } else { root.to_path_buf() };
+    let library = Library::open(&dir);
+    let (found, broken) = library.list();
+    match slug {
+        Some(name) => {
+            let name = name.to_string_lossy().into_owned();
+            let entry = library.get(&name).ok_or_else(|| format!("there is no entry `{name}` in {}", shown(&dir)))?;
+            if json {
+                let value = serde_json::json!({
+                    "slug": entry.slug,
+                    "kind": entry.kind.as_str(),
+                    "component": entry.component,
+                    "when": entry.when,
+                    "applied": entry.applied,
+                    "delivered": entry.delivered,
+                    "holds": entry.holds(),
+                    "body": entry.body,
+                    "evidence": entry.evidence,
+                });
+                say!("{}", serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned()));
+            } else {
+                print!("{}", entry.render());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        None => {
+            if json {
+                let rows: Vec<serde_json::Value> = found
+                    .iter()
+                    .map(|entry| {
+                        serde_json::json!({
+                            "slug": entry.slug,
+                            "kind": entry.kind.as_str(),
+                            "component": entry.component,
+                            "when": entry.when,
+                            "applied": entry.applied,
+                            "delivered": entry.delivered,
+                        })
+                    })
+                    .collect();
+                say!("{}", serde_json::to_string(&rows).unwrap_or_else(|_| "[]".to_owned()));
+            } else {
+                print!("{}", library.index_text());
+                say_aside!("library: {}", shown(&dir));
+            }
+            if !broken.is_empty() {
+                for problem in &broken {
+                    say_aside!("error: {problem}");
+                }
+                return Ok(ExitCode::FAILURE);
+            }
+            let _ = entries;
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
 /// A task often keeps its own harness beside its own material; that is the one meant when the
 /// second directory is left out.
 fn harness_for(task_dir: &Path, harness_dir: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -253,6 +320,11 @@ async fn improve(
         editor: EditorConfig { max_turns: options.editor_turns, timeout: options.editor_timeout.map(Duration::from_secs) },
         proposals_per_dimension: proposals,
         editor_options: options.editor_model.as_ref().map(|model| SessionOptions { model: Some(model.clone()), ..base.clone() }),
+        // A step consults the library only when one was named: an entry is a claim carried across
+        // tasks, and reaching for it should be the operator's choice, not the default.
+        library: options.library.clone(),
+        library_entries: options.library_entries.unwrap_or(6),
+        extract: options.learn,
     };
 
     if rounds == 1 {
@@ -283,6 +355,12 @@ async fn improve(
             }
             if !record.other_notes.is_empty() {
                 say!("  (stated some other way: {})", record.other_notes.join(" / "));
+            }
+            if !record.entries_written.is_empty() {
+                say!("Learned: {}", record.entries_written.join(", "));
+            }
+            for problem in &record.entry_problems {
+                say_aside!("warning: {problem}");
             }
             say!("Successor: {}", record.successor_harness().display().to_string().replace('\\', "/"));
             say!("{}", record.successor.format());

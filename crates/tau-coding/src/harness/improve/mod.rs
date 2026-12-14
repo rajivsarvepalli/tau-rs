@@ -23,6 +23,7 @@
 //! context/source/              the material the work is done from
 //! context/base_harness/        what the step started from; never edited
 //! context/harness/             what the session in front of you is editing
+//! context/library.md           what previous tasks learned, when a library was consulted
 //! context/reference/           the reference run: work/, session.jsonl, execution.json
 //! context/proposals/<label>/   one session's copy of the base, which is the only thing it edits
 //! context/candidates/<label>/  that proposal's run: harness/, diff.md, work/, execution.json
@@ -223,6 +224,16 @@ pub struct StepRecord {
     /// reverted: a step record that quietly went back to the base would hide the fact that the
     /// pipeline produced something broken, which is the thing worth knowing.
     pub successor_problems: Vec<String>,
+    /// What the extraction session added to the library, and what it wrote that did not parse. Empty
+    /// unless the step was told to extract, which is why they serialise as absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries_written: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_problems: Vec<String>,
+    /// Names the step's notes cited as `applied -> …` that are not in the library. Empty is the
+    /// normal case; anything else means a session said it stood on something that is not there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_citations: Vec<String>,
     pub successor: ExecutionRecord,
 }
 
@@ -232,6 +243,16 @@ impl StepRecord {
     /// place that says where the thing a step produced actually is.
     pub fn successor_harness(&self) -> PathBuf {
         Path::new(&self.run_dir).join("context/harness")
+    }
+
+    /// Every `<notes>` line the step produced: the composer's, then each proposal's. The library
+    /// reads this to find out which of its entries the step says it used.
+    pub fn all_notes(&self) -> Vec<String> {
+        let mut notes = self.composer.notes.clone();
+        for candidate in &self.candidates {
+            notes.extend(candidate.notes.iter().cloned());
+        }
+        notes
     }
 
     /// `step.json` and `step.md` in the run directory.
@@ -325,11 +346,29 @@ pub struct ImproveConfig {
     /// stronger model proposes and a cheaper one runs is the paper's default shape, and the one
     /// people actually want. `None` means the editors use the options the step was given.
     pub editor_options: Option<SessionOptions>,
+    /// The improvement library to consult before proposing, and to write back afterwards. `None`
+    /// keeps a step entirely inside its own task, which is the default: a library is a claim carried
+    /// across tasks, and it should be somebody's decision.
+    pub library: Option<PathBuf>,
+    /// After the successor has run, hold one more session over the step and ask what it taught. This
+    /// is the outer loop: the step improved the harness, this improves what the next step will know.
+    /// Costs one more editor session.
+    pub extract: bool,
+    /// How many library entries a step is shown. Each one is context the editor pays for.
+    pub library_entries: usize,
 }
 
 impl Default for ImproveConfig {
     fn default() -> Self {
-        Self { run: RunConfig::default(), editor: EditorConfig::default(), proposals_per_dimension: 1, editor_options: None }
+        Self {
+            run: RunConfig::default(),
+            editor: EditorConfig::default(),
+            proposals_per_dimension: 1,
+            editor_options: None,
+            library: None,
+            extract: false,
+            library_entries: 6,
+        }
     }
 }
 
@@ -412,6 +451,17 @@ impl RunDir {
 pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base: &SessionOptions, config: &ImproveConfig) -> Result<StepRecord, String> {
     let run = RunDir::create(task, harness, run_dir).map_err(|error| error.to_string())?;
     let editor = config.editor_options.as_ref().unwrap_or(base);
+
+    // Consult the library first, if there is one: what previous tasks learned about this kind of
+    // problem, in a file the editors are pointed at. Written into the run so the step record's
+    // evidence includes what the step was told going in.
+    let library = config.library.as_deref().map(crate::harness::library::Library::open);
+    let consulted = library.is_some();
+    if let Some(library) = &library {
+        let words = crate::harness::library::query_words(task.prompt());
+        let digest = library.digest(&words, config.library_entries.max(1));
+        std::fs::write(run.root().join("context/library.md"), digest).map_err(|error| format!("could not write the library digest: {error}"))?;
+    }
     let opened = Harness::open(harness).map_err(|error| error.to_string())?;
     let started_at = crate::harness::run::now();
 
@@ -439,7 +489,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         }
         let step_dir = run.root().to_path_buf();
         let stages = futures_util::future::join_all(jobs.iter().map(|(label, dir)| {
-            let prompt = brief(dimension, &dir.join("harness"));
+            let prompt = brief(dimension, &dir.join("harness"), consulted);
             let stage = format!("propose-{label}");
             let dir = dir.clone();
             let step_dir = step_dir.clone();
@@ -506,7 +556,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     // successor's own record.
     run.reset_harness().map_err(|error| error.to_string())?;
     let evidence = evidence_index(&run, &reference, &candidates);
-    let prompt = format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, &run.working_harness()));
+    let prompt = format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, &run.working_harness(), consulted));
     let composer = run_stage(&run.root, &run.root, "compose", &prompt, editor, &config.editor).await?;
     write_notes(&run.stages().join("compose.notes.md"), &composer).map_err(|error| error.to_string())?;
 
@@ -518,7 +568,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         successor_harness.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
     let successor = probe(task, &run.working_harness(), &run.root, "successor", base, &config.run).await?;
 
-    let record = StepRecord {
+    let mut record = StepRecord {
         task: task.label(),
         prompt: task.prompt().to_owned(),
         base_harness: opened.label(),
@@ -534,22 +584,70 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         successor_touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
         successor_always_on_delta: diff.always_on_delta,
         successor_problems,
+        entries_written: Vec::new(),
+        entry_problems: Vec::new(),
+        unknown_citations: Vec::new(),
         successor,
     };
     record.write(&run.root).map_err(|error| error.to_string())?;
+
+    // Write back to the library: what the step says it used, and whether the successor delivered.
+    // Then, if asked, the outer loop — a session reads this step and writes what it taught, which is
+    // the only way the next task's step starts out knowing more than this one did.
+    if let Some(library) = &library {
+        let cited = crate::harness::library::cited_in(&record.all_notes());
+        // A name the step invented is reported, not fatal: the step ran, and the invention is a fact
+        // about it that the next reader should see. The counters of the entries it *did* cite still
+        // move.
+        record.unknown_citations = library.unknown(&cited);
+        let delivered = record.successor.produced() && record.successor.outcome.finished();
+        library.reinforce(&cited, delivered).map_err(|error| format!("the library was not updated: {error}"))?;
+    }
+    if config.extract {
+        crate::harness::library::extract::extract(&run.root, editor, &config.editor).await.map_err(|error| format!("extraction: {error}"))?;
+        let provenance = format!(
+            "{}@{}",
+            task.label(),
+            Path::new(&record.run_dir).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "step".to_owned())
+        );
+        let (added, problems) = crate::harness::library::extract::ingest(
+            library.as_ref().ok_or_else(|| "extract needs a library: pass ImproveConfig::library".to_owned())?,
+            &run.root,
+            &provenance,
+        )?;
+        record.entries_written = added;
+        record.entry_problems = problems;
+        record.write(&run.root).map_err(|error| error.to_string())?;
+    }
     Ok(record)
 }
 
 /// What a proposer is told: the shared preamble, its axis, and the directory it owns.
-fn brief(dimension: Dimension, owned: &Path) -> String {
-    brief_with_owned(&format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt()), owned)
+fn brief(dimension: Dimension, owned: &Path, library: bool) -> String {
+    brief_with_owned(&format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt()), owned, library)
 }
 
 /// The line that turns a generic brief into a specific one. Every session of a step reads the same
 /// two documents; this is what tells it which copy of the harness is its own to change.
-fn brief_with_owned(prompt: &str, owned: &Path) -> String {
-    format!("{prompt}\n---\n\nThe harness you are editing is `{}`. Everything outside that directory is evidence: read it, do not change it.\n", shown(owned))
+fn brief_with_owned(prompt: &str, owned: &Path, library: bool) -> String {
+    let mut out = format!(
+        "{prompt}\n---\n\nThe harness you are editing is `{}`. Everything outside that directory is evidence: read it, do not change it.\n",
+        shown(owned)
+    );
+    if library {
+        out.push_str(LIBRARY_LINE);
+    }
+    out
 }
+
+/// The one paragraph that reaches across tasks. Short, because every editor reads it, and because a
+/// library entry is a hint from somewhere else rather than a rule for here.
+const LIBRARY_LINE: &str = concat!(
+    "\n`context/library.md` holds what previous tasks learned about this kind of problem, with how often ",
+    "each entry has held. Read it. An entry is a hint from another task, not a rule for this one: use it ",
+    "only if something in *this* step's evidence points the same way, and cite it as `applied -> <slug>` ",
+    "in your notes when you do.\n"
+);
 
 /// A proposal waiting to be run: where its harness is, the workspace it runs in, and which line of
 /// the step record its execution belongs to.

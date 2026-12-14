@@ -14,6 +14,7 @@
 
 pub mod components;
 pub mod improve;
+pub mod library;
 pub mod mount;
 pub mod run;
 pub mod task;
@@ -26,6 +27,7 @@ pub use improve::{
     CandidateRecord, Decision, DecisionAction, Dimension, EDITOR_TOOLS, EditorConfig, ImproveConfig, RoundRecord, RunDir, SeriesConfig, SeriesRecord,
     StageOutcome, StepOutcome, StepRecord, contrastive_step, improve_series, partition_notes,
 };
+pub use library::{Entry, Kind as EntryKind, Library, cited_in, slugify};
 pub use mount::{Availability, Mount};
 pub use run::{Deliverable, ExecutionRecord, Outcome, RunConditions, RunConfig, Workspace, execute, matched};
 pub use task::{SOURCE_DIRECTORY, TASK_FILE, Task, TaskError};

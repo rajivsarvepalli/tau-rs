@@ -268,11 +268,164 @@ same material copied fresh for each, same model, same budget. What the two recor
 about is what the two harnesses do differently, and `tau harness diff` says how much prompt text the
 difference costs.
 
+## From one run to a better harness
+
+A harness is a hypothesis about what a task needs, so it is worth trying to improve one. The first
+thing that requires is somewhere to put what happened, and the run directory above is the unit of
+evidence: the request, the harness that produced the behaviour, what came back, and what the run
+actually wrote. Everything else follows from having that record.
+
+`tau harness improve TASK [HARNESS]` runs one step. It costs model calls — four runs of the task and
+three short sessions — and it says so before it starts.
+
+```bash
+tau harness improve task harness --model anthropic/claude-sonnet-4-5
+```
+
+The step is one round of propose, probe, compose:
+
+1. **The reference.** The task runs under the current harness. This is the thing to beat, and the
+   thing to read.
+2. **Proposals, on two axes.** A session is asked to improve the harness in place, and the sessions
+   are given different axes: the **invariant** one — the procedure, the tool use, when the model lets
+   go of a task — and the **domain** one — the practitioner knowledge a correct answer takes, and the
+   contract the deliverable has to satisfy. Two sessions asked to "improve this" write prose at the
+   problem; two sessions each held to one axis write things that can be merged. Each closes with a
+   `<notes>` block: one line per change, `action -> location: content -> why`.
+3. **A probe for each proposal.** Every candidate that changed a file runs the task, in a workspace of
+   its own, from the same staged source. The candidate's record is compared to the reference's.
+4. **The composition.** A third session reads both proposals, both sets of notes, the diffs and all
+   the records, and writes the successor. It is told that two editors agreeing is support, not
+   independent proof — they read the same trajectory and will agree on a bad idea — and shown the
+   edits the step rejected, so a rejected candidate is never an example to copy.
+5. **The successor runs the task once too.** A harness change that was never run against anything is a
+   guess, so the successor's record is part of the step.
+
+The step never edits the harness it was given. The base is copied into the run directory before
+anything is proposed, so the thing the successor is scored against survives even if a session
+misbehaves. The successor is the working copy the composer wrote — `context/harness/` — and it sits
+there, next to the record of what it did, for you to read. `tau harness adopt STEP_DIR` is what moves
+it over the live harness: it validates the successor first, refuses one that does not validate, and
+leaves the replaced harness beside the live one named for the step that replaced it. Pass `--out` to
+write it somewhere else instead.
+
+```text
+steps/step-1700000000/
+  step.json            the step: base, candidates, references, decisions, successor
+  step.md              the same, readable
+  context/
+    task.md            source/            base_harness/
+    reference/         execution.json + work/ — the run everything is compared to
+    candidates/<label>/  harness/  diff.md  execution.json  work/
+  context/proposals/<label>/  the copy each editor actually edited
+  stages/              one .jsonl and one .notes.md per editor session
+  context/harness/     the successor
+```
+
+Why a step ended is computed rather than recorded: `changed` (the successor differs from the base and
+its run delivered), `worse` (it differs and its run did less), or `unchanged` (it is the base again).
+`improve` exits 1 on the first and last of those two that lost.
+
+A probe is a weak check on purpose: one task, one run. `matched()` reports what differs instead of
+deciding whether the difference is acceptable, because with a sample of one that judgement is yours.
+And the model is not trusted with its own bookkeeping: each session must state what it changed and
+where, and the step's own diff of the working copy is what gets checked against that statement.
+
+## Recursion: more proposals, then more steps
+
+One step is a weak instrument. Two knobs make it less so, and both are on the same command.
+
+`--parallel K` samples. Instead of one session per axis, K sessions per axis are asked the same
+question at the same time, each editing a copy of the base of its own — two editors sharing a
+directory would each be reading the other's work and calling it its own. Every candidate that changed
+a file is probed, also side by side, and the composer chooses among them rather than inheriting one.
+
+`--rounds N` recurs. Round 2's base harness is round 1's successor, so a harness accumulates the edits
+that survived being run.
+
+```bash
+tau harness improve task harness --rounds 4 --parallel 2 --editor-model anthropic/claude-opus-4-5
+```
+
+A round is carried forward only when its successor changed the harness, ran the task to the end,
+produced what its base's run produced, and validates. A round that ended `worse` leaves its successor
+on disk, unread by the next round and not deleted: it is evidence. A round that could not run at all —
+a leftover directory from an interrupted series, say — is recorded as `failed` and the series stops,
+rather than continuing from a state nothing has read. A round that changed nothing ends it too, unless
+you ask for the trace with `--keep-going`.
+
+```text
+steps/series-1700000000/
+  series.json     every round: base, outcome, always-on bytes, deliverables, cost
+  series.md       the trace as a table
+  step-1/ step-2/ …   a whole step each
+```
+
+`tau harness adopt` on a series directory takes the last round that was worth carrying. `--editor-model`
+is the paper's default shape made available: a stronger model proposes and composes, the model that
+will actually run the work stays where it was.
+
+## The other loop: what the steps taught
+
+Four rounds against one task improve that task's harness. They do not improve the thing that improves
+harnesses — and without that second loop, every new task starts from a blank page and rediscovers the
+same three mistakes.
+
+A library is a directory of what previous steps learned:
+
+```text
+library/
+  INDEX.md            one line per entry, most reliable first; what a step reads
+  entries/<slug>.md   front matter, then the lesson and when to reach for it
+  retired/<slug>.md   entries that stopped holding, kept rather than deleted
+```
+
+```bash
+tau harness improve task harness --library ~/.tau/harness-library --learn
+tau harness library ~/.tau/harness-library
+tau harness library ~/.tau/harness-library reopen-the-file
+```
+
+`--library` makes the step read the library before it proposes: the entries whose `when` line speaks to
+this task are written into the run at `context/library.md`, and the editor brief points at them — a
+hint from another task, not a rule for this one; use it only if something in *this* step's evidence
+points the same way. `--learn` holds one more session afterwards, over the finished step rather than
+the task, asking what this step taught about improving harnesses in general.
+
+**The counters are the part worth trusting, and the model never writes them.** `applied` and
+`delivered` move only from a step record: an editor cites what it used as `applied -> <slug>`, and if
+the successor's run finished and delivered, the cited entries count one more hold. A draft that arrives
+claiming `applied: 400` is filed at zero — an entry's prose is an author's claim, its counters are what
+happened. A name that is not in the library is reported in `step.json` as an unknown citation rather
+than being fatal: the step ran, and the invention is a fact about it.
+
+Three kinds of entry, because three kinds of thing are worth carrying: **invariant** (how agents go
+wrong, whatever the domain), **domain** (what a practitioner knows that will not be guessed), and
+**trap** — an edit that looked right and was rejected. Traps are the reason the library is not just
+more skills: nothing else in the tree remembers a discarded mistake, so a step four tasks later
+proposes it again with a straight face.
+
+Retrieval matches on `when`, whole words only: an entry whose lesson merely *contains* a word this task
+happens to use is not about this task. Nothing is excluded for failing to match, because a library that
+says nothing to a step is a library that never gets consulted again — the matching ones rank first, the
+most-tried follow. `tau harness library` exits 1 when a file in the directory will not parse.
+
+This is not the same thing as `memory.md`, and the difference matters when you decide which to use: a
+memory is written by the agent that will read it, at the moment it is confident, and it says what the
+agent believed. A library entry is written afterwards, by a session whose only input is the record of
+what happened, and it carries the counters of what happened since. When they disagree, believe the
+counters.
+
 ## What is not here yet
 
-A harness can be copied, edited, diffed, run and recorded, and two runs can be proved comparable.
-What is not written is the part that *proposes* an edit: nothing here suggests a change to
-`guardrails.md` from what a session did wrong, runs a candidate against a task, composes the
-survivors into a successor, or keeps a winner. Nor is there a `/harness` command inside a session.
-The pipeline needs exactly what is here — a harness that can be read, a task that can be run, and a
-record that can be read back — and the step that closes the loop is the next one.
+There is no `/harness` command inside a session: the step is run from the shell, and `/resources`
+shows what a harness is contributing to the session you are in.
+
+The recursion is over **one task at a time**. Every round is chosen against the same request, so a
+series converges on that task, and four rounds of it is a fast way to overfit — `series.md` will show
+you always-on bytes climbing while the deliverables stop changing, which is the shape of that failure,
+but nothing detects it for you. There is no held-out task, no cross-task selection and no budget shared
+across rounds.
+
+Nothing adopts on its own. `improve` leaves a successor beside the record of what it did, and `adopt`
+is the command that replaces your harness, so that a person reads the diff first.

@@ -433,6 +433,20 @@ pub enum Command {
         /// task per round to find out the same thing again.
         #[arg(long)]
         keep_going: bool,
+        /// For `improve`: the improvement library to read before proposing and write back after. Give
+        /// the same directory to every task whose steps should teach each other; leave it out to keep
+        /// a step inside its own task. `tau harness library` reads and edits one.
+        #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+        library: Option<PathBuf>,
+        /// For `improve`: how many library entries a step is shown. Defaults to 6. Each one is
+        /// context the editor sessions pay for.
+        #[arg(long, value_name = "ENTRIES")]
+        library_entries: Option<usize>,
+        /// For `improve`: after the successor has run, hold one more session over the step and write
+        /// what it taught into the library. This is the part that makes the next task's step start
+        /// out knowing more; it costs one editor session.
+        #[arg(long)]
+        learn: bool,
         #[arg(long)]
         json: bool,
     },
