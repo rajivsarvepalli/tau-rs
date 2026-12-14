@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use tau_ai::providers::fake::{FakeProvider, FakeTurn};
 
+use super::series::improve_series;
 use super::*;
 use crate::harness::run::matched;
 use crate::testing::scripted_options;
@@ -102,12 +103,18 @@ async fn step(turns: Vec<FakeTurn>) -> Step {
 
 /// The turns of a whole step where both candidates propose and both deliver.
 fn whole_step() -> Vec<FakeTurn> {
+    step_composing("context/harness/tool-guidance.md", "# Tool guidance\n\nRead the material before writing.\n")
+}
+
+/// A whole step whose composer writes one named file, so a second round can be given something the
+/// first round did not already produce.
+fn step_composing(path: &str, body: &str) -> Vec<FakeTurn> {
     let mut turns = task_run();
-    turns.extend(proposal("context/harness/guardrails.md", &format!("{GUARDRAILS}Reopen the file you wrote before finishing.\n"), &invariant_notes()));
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Reopen the file you wrote before finishing.\n"), &invariant_notes()));
     turns.extend(task_run());
-    turns.extend(proposal("context/harness/memory.md", "- The ledger's second column is the amount.\n", &domain_notes()));
+    turns.extend(proposal("harness/memory.md", "- The ledger's second column is the amount.\n", &domain_notes()));
     turns.extend(task_run());
-    turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead the material before writing.\n", &compose_notes()));
+    turns.extend(proposal(path, body, &compose_notes()));
     turns.extend(task_run());
     turns
 }
@@ -178,7 +185,7 @@ async fn the_decisions_the_composer_stated_are_kept_in_the_shape_they_were_state
 async fn a_proposal_that_changed_nothing_is_recorded_and_not_probed() {
     let mut turns = task_run();
     turns.extend(keep_base()); // the invariant session declines
-    turns.extend(proposal("context/harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
     turns.extend(task_run()); // only the domain candidate is run
     turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
     turns.extend(task_run());
@@ -200,9 +207,9 @@ async fn a_proposal_that_changed_nothing_is_recorded_and_not_probed() {
 #[tokio::test]
 async fn a_candidate_whose_run_produced_nothing_is_flagged_before_it_can_be_merged() {
     let mut turns = task_run_nothing(); // the reference produces nothing either
-    turns.extend(proposal("context/harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
     turns.extend(task_run_nothing()); // and so does this candidate
-    turns.extend(proposal("context/harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
     turns.extend(task_run());
     turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
     turns.extend(task_run());
@@ -223,9 +230,9 @@ async fn a_successor_that_does_not_validate_is_kept_and_said() {
     // ever open it, which is exactly what validation is for.
     let orphan = "---\ndescription: Reconcile the ledger\ndisable-model-invocation: true\n---\n1. Read the ledger.\n";
     let mut turns = task_run();
-    turns.extend(proposal("context/harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
     turns.extend(task_run());
-    turns.extend(proposal("context/harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
     turns.extend(task_run());
     turns.extend(proposal("context/harness/skills/reconcile/SKILL.md", orphan, &compose_notes()));
     turns.extend(task_run());
@@ -241,9 +248,9 @@ async fn a_successor_that_does_not_validate_is_kept_and_said() {
 #[tokio::test]
 async fn notes_that_are_not_decisions_survive_verbatim() {
     let mut turns = task_run();
-    turns.extend(proposal("context/harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
     turns.extend(task_run());
-    turns.extend(proposal("context/harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
     turns.extend(task_run());
     // The composer answers in prose, with one decision-shaped line and two that are not.
     turns.extend(vec![
@@ -312,6 +319,55 @@ fn the_prompts_name_the_directories_the_step_actually_creates() {
 }
 
 #[tokio::test]
+async fn several_proposals_per_axis_are_made_and_probed_side_by_side() {
+    // Three tries at each axis. The script cycles rather than running out, because sessions that are
+    // up at the same time answer in an order nobody can predict — which is precisely what this test
+    // is for: the record has to come out the same shape whatever order the sessions finished in.
+    let root = tempfile::tempdir().unwrap();
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    let provider = FakeProvider::cycling([
+        FakeTurn::tool_call("write", json!({"path": "harness/memory.md", "content": "- Reconcile the columns before summing.\n"})),
+        FakeTurn::text("<notes>\nkept -> memory.md: the columns -> the run guessed\n</notes>"),
+    ]);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run = root.path().join("run");
+    let config = ImproveConfig { proposals_per_dimension: 3, ..ImproveConfig::default() };
+    let record = contrastive_step(&task, &harness, &run, &base, &config).await.unwrap();
+
+    let labels: Vec<&str> = record.candidates.iter().map(|candidate| candidate.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["invariant-1", "invariant-2", "invariant-3", "domain-1", "domain-2", "domain-3"],
+        "the record lists them by axis, in the order they were asked for"
+    );
+    for candidate in &record.candidates {
+        let refused = candidate.notes.iter().any(|note| note.contains("KEEP_BASE"));
+        assert!(!refused || candidate.declined, "{} wrote KEEP_BASE and was probed anyway", candidate.label);
+    }
+    for candidate in &record.candidates {
+        // Every proposal got a copy of the base of its own, and a trajectory.
+        assert!(run.join(format!("context/proposals/{}/harness/guardrails.md", candidate.label)).is_file(), "{} had no copy of the base", candidate.label);
+        assert!(run.join(format!("stages/propose-{}.jsonl", candidate.label)).is_file(), "{} left no trajectory", candidate.label);
+        // And every one that changed something was run against the task, in a workspace of its own.
+        if candidate.declined {
+            assert!(candidate.execution.is_none(), "{} changed nothing and was run anyway", candidate.label);
+        } else {
+            assert!(candidate.execution.is_some(), "{} was never probed", candidate.label);
+            assert!(run.join(format!("context/candidates/{}/execution.json", candidate.label)).is_file(), "{} left no record", candidate.label);
+        }
+    }
+    assert!(
+        record.candidates.iter().filter(|candidate| !candidate.declined).count() >= 2,
+        "with six sessions, at least two should have written a component: {:?}",
+        record.candidates
+    );
+    // The axes stayed in order: every invariant candidate is listed before any domain one, and the
+    // composer saw all six.
+    assert!(record.markdown().contains("invariant-3") && record.markdown().contains("domain-3"));
+}
+
+#[tokio::test]
 async fn a_step_refuses_a_harness_that_is_not_there() {
     let root = tempfile::tempdir().unwrap();
     let task = write_task(root.path());
@@ -320,4 +376,145 @@ async fn a_step_refuses_a_harness_that_is_not_there() {
     let error = contrastive_step(&task, &root.path().join("nope"), &root.path().join("run"), &base, &ImproveConfig::default()).await.unwrap_err();
     assert!(error.contains("no harness at"), "{error}");
     assert_eq!(provider.requests().len(), 0, "nothing was asked of the model before the refusal");
+}
+
+/// A step whose successor's run delivers nothing, so the round is `worse`.
+fn worse_step() -> Vec<FakeTurn> {
+    let mut turns = task_run();
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
+    turns.extend(task_run_nothing());
+    turns
+}
+
+/// A step where every session declines: the loop is out of ideas about this task.
+fn stuck_step() -> Vec<FakeTurn> {
+    let mut turns = task_run();
+    turns.extend(keep_base());
+    turns.extend(keep_base());
+    turns.extend(keep_base());
+    turns.extend(task_run());
+    turns
+}
+
+fn series_config(rounds: usize) -> SeriesConfig {
+    SeriesConfig { rounds, ..SeriesConfig::default() }
+}
+
+async fn series(turns: Vec<FakeTurn>, root: tempfile::TempDir, config: SeriesConfig) -> (SeriesRecord, PathBuf, tempfile::TempDir) {
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    let provider = FakeProvider::new(turns);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let out = root.path().join("steps");
+    let record = improve_series(&task, &harness, &out, &base, &config).await.unwrap();
+    (record, out, root)
+}
+
+#[tokio::test]
+async fn a_round_carries_its_successor_into_the_next_round() {
+    let root = tempfile::tempdir().unwrap();
+    let mut turns = whole_step();
+    turns.extend(step_composing("context/harness/skills/reconcile/SKILL.md", "---\ndescription: Reconcile the ledger\n---\n1. Read the ledger.\n"));
+    let (record, out, _root) = series(turns, root, series_config(2)).await;
+
+    assert_eq!(record.rounds.len(), 2);
+    assert!(record.rounds.iter().all(|round| round.carried), "{:?}", record.rounds.iter().map(|round| &round.carried_because).collect::<Vec<_>>());
+    assert_eq!(record.task_runs, 8, "four task runs a round: reference, two probes, the successor");
+    // The proof that this is a recursion and not the same step twice: round 2's base harness is
+    // round 1's successor, including the file the composer wrote.
+    let carried = out.join("step-2/context/base_harness/tool-guidance.md");
+    assert!(fs::read_to_string(&carried).unwrap().contains("Read the material"), "{} was not carried forward", carried.display());
+    assert_eq!(record.best_round, Some(2));
+    assert!(record.best_harness.ends_with("step-2/context/harness"), "{}", record.best_harness);
+    assert!(
+        record.rounds[1].base_always_on_bytes > record.rounds[0].base_always_on_bytes,
+        "the second round starts from a bigger harness: {:?}",
+        record.rounds[1].base_always_on_bytes
+    );
+    // The series is written down next to the steps it describes.
+    let read = SeriesRecord::read(&out).unwrap();
+    assert_eq!(read, record);
+    let markdown = fs::read_to_string(out.join("series.md")).unwrap();
+    assert!(markdown.contains("| round | outcome | files changed | always-on |"), "{markdown}");
+    assert!(markdown.contains("changed"), "{markdown}");
+}
+
+#[tokio::test]
+async fn a_round_that_ended_worse_is_left_behind_but_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let mut turns = whole_step();
+    turns.extend(worse_step());
+    let (record, out, _root) = series(turns, root, series_config(2)).await;
+
+    assert_eq!(record.rounds.len(), 2);
+    assert_eq!(record.rounds[1].outcome, "worse");
+    assert!(!record.rounds[1].carried, "a successor that did less than its base is not carried");
+    assert!(record.rounds[1].carried_because.contains("did not finish"), "{:?}", record.rounds[1].carried_because);
+    assert_eq!(record.best_round, Some(1), "the best harness is the last one that was worth carrying");
+    assert!(record.best_harness.ends_with("step-1/context/harness"), "{}", record.best_harness);
+    // Kept, not deleted: the round that failed is evidence.
+    assert!(out.join("step-2/step.json").is_file());
+    assert!(out.join("step-2/context/harness/tool-guidance.md").is_file());
+}
+
+#[tokio::test]
+async fn a_series_that_stops_finding_nothing_stops() {
+    let root = tempfile::tempdir().unwrap();
+    // Three rounds asked for; the first one finds nothing to change.
+    let (record, _out, _root) = series(stuck_step(), root, series_config(3)).await;
+    assert_eq!(record.rounds.len(), 1, "a step that changed nothing ends the recursion");
+    assert_eq!(record.rounds[0].outcome, "unchanged");
+    assert_eq!(record.best_round, None);
+    assert!(record.best_harness.ends_with("harness"), "{}", record.best_harness);
+    assert_eq!(record.outcome(), StepOutcome::Unchanged);
+}
+
+#[tokio::test]
+async fn a_round_that_could_not_run_ends_the_series_saying_so() {
+    let root = tempfile::tempdir().unwrap();
+    let mut turns = whole_step();
+    turns.extend(step_composing("context/harness/skills/reconcile/SKILL.md", "---\ndescription: Reconcile the ledger\n---\n1. Read the ledger.\n"));
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    let provider = FakeProvider::new(turns);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let out = root.path().join("steps");
+    // A step insists on a directory of its own, so a leftover from an interrupted series stops the
+    // round that would have written into it. The series records that rather than vanishing.
+    std::fs::create_dir_all(out.join("step-2/context/base_harness")).unwrap();
+    let record = improve_series(&task, &harness, &out, &base, &series_config(2)).await.unwrap();
+
+    assert_eq!(record.rounds.len(), 2);
+    assert_eq!(record.rounds[0].outcome, "changed");
+    assert_eq!(record.rounds[1].outcome, "failed");
+    assert!(!record.rounds[1].carried);
+    assert!(record.rounds[1].carried_because.contains("fresh directory"), "{:?}", record.rounds[1].carried_because);
+    assert_eq!(record.best_round, Some(1), "the series still knows what it last had that worked");
+    assert!(record.best_harness.ends_with("step-1/context/harness"), "{}", record.best_harness);
+    // The failure is written down with everything else.
+    assert!(fs::read_to_string(out.join("series.md")).unwrap().contains("failed"));
+}
+
+#[tokio::test]
+async fn a_successor_that_does_not_validate_is_not_carried() {
+    let root = tempfile::tempdir().unwrap();
+    let orphan = "---\ndescription: Reconcile the ledger\ndisable-model-invocation: true\n---\n1. Read the ledger.\n";
+    let mut turns = task_run();
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("context/harness/skills/reconcile/SKILL.md", orphan, &compose_notes()));
+    turns.extend(task_run());
+    turns.extend(stuck_step());
+    let (record, _out, _root) = series(turns, root, series_config(2)).await;
+
+    assert_eq!(record.rounds[0].outcome, "changed", "it did change the harness and its run did deliver");
+    assert!(!record.rounds[0].carried, "{:?}", record.rounds[0].carried_because);
+    assert!(record.rounds[0].carried_because.contains("does not validate"), "{:?}", record.rounds[0].carried_because);
+    assert_eq!(record.best_round, None, "nothing in this series is worth handing on");
 }

@@ -7,10 +7,13 @@
 //! trajectories.
 //!
 //! ```text
-//! Propose   two sessions edit context/harness/, one per dimension
-//! Probe     each edited harness runs the same task in its own workspace
+//! Propose   sessions edit copies of the harness, `proposals_per_dimension` per axis, at once
+//! Probe     each edited harness runs the same task in its own workspace, at once
 //! Compose   one session reads every diff and every record, and emits the successor
 //! ```
+//!
+//! [`series`] runs these back to back: the successor of one step is the base of the next, which is
+//! where a harness starts to accumulate the edits that survived being run.
 //!
 //! The directory a step happens in is the evidence. Everything the successor was built from is a
 //! file inside it, and a person can open the run long after and check whether the reasoning held:
@@ -21,7 +24,9 @@
 //! context/base_harness/        what the step started from; never edited
 //! context/harness/             what the session in front of you is editing
 //! context/reference/           the reference run: work/, session.jsonl, execution.json
-//! context/candidates/<label>/  one edited harness, its diff, and the run it earned
+//! context/proposals/<label>/   one session's copy of the base, which is the only thing it edits
+//! context/candidates/<label>/  that proposal's run: harness/, diff.md, work/, execution.json
+//! context/harness/             the composer's working copy, which becomes the successor
 //! stages/<label>.jsonl         the editor sessions' own trajectories
 //! step.json / step.md          the step record: every run, every decision, every note
 //! ```
@@ -41,10 +46,12 @@ use crate::harness::run::{ExecutionRecord, Outcome, RunConfig, Workspace, execut
 use crate::harness::task::Task;
 use crate::session::SessionOptions;
 
+mod series;
 mod stage;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use series::{RoundRecord, SeriesConfig, SeriesRecord, improve_series};
 use stage::write_notes;
 pub use stage::{EditorConfig, StageOutcome, run_stage};
 
@@ -58,7 +65,7 @@ pub const COMPOSE: &str = include_str!("prompts/compose.md");
 
 /// What a proposal is about. Two, deliberately: one session asked to improve everything writes prose
 /// at the problem; two sessions each forced to pick one axis produce things that can be merged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dimension {
     /// How the agent works: planning, tool use, context management, delegation, completion.
@@ -220,6 +227,13 @@ pub struct StepRecord {
 }
 
 impl StepRecord {
+    /// The successor is the working copy the composer left behind. The record names the run and the
+    /// run names the directory: `ExecutionRecord::harness` is a label, not a path, so this is the one
+    /// place that says where the thing a step produced actually is.
+    pub fn successor_harness(&self) -> PathBuf {
+        Path::new(&self.run_dir).join("context/harness")
+    }
+
     /// `step.json` and `step.md` in the run directory.
     pub fn write(&self, run_dir: &Path) -> Result<(), HarnessError> {
         let json = std::fs::File::create(run_dir.join("step.json")).map_err(|error| HarnessError::io(&run_dir.join("step.json"), &error))?;
@@ -297,12 +311,26 @@ impl StepRecord {
 }
 
 /// What a step runs with.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ImproveConfig {
     /// How the task runs go: budget, tools, labels.
     pub run: RunConfig,
     /// How the editor sessions go.
     pub editor: EditorConfig,
+    /// How many sessions per axis propose a harness. One is the paper's smallest contrastive step;
+    /// more is the sampling the paper leans on, where the composer picks among several tries at the
+    /// same axis instead of inheriting one.
+    pub proposals_per_dimension: usize,
+    /// The options the editor sessions run under, when they differ from the task's — a step where a
+    /// stronger model proposes and a cheaper one runs is the paper's default shape, and the one
+    /// people actually want. `None` means the editors use the options the step was given.
+    pub editor_options: Option<SessionOptions>,
+}
+
+impl Default for ImproveConfig {
+    fn default() -> Self {
+        Self { run: RunConfig::default(), editor: EditorConfig::default(), proposals_per_dimension: 1, editor_options: None }
+    }
 }
 
 /// The directories of one step, created once and referred to by name everywhere else.
@@ -360,6 +388,12 @@ impl RunDir {
         self.root.join("stages")
     }
 
+    /// Where one proposal lives: its own copy of the base, which only it edits. Two sessions cannot
+    /// share a directory, because each would then be reading the other's work and calling it its own.
+    pub fn proposal_dir(&self, label: &str) -> PathBuf {
+        self.context().join("proposals").join(label)
+    }
+
     /// Put the working copy back to the base, for the next session to start from.
     pub fn reset_harness(&self) -> Result<(), HarnessError> {
         let working = self.working_harness();
@@ -377,6 +411,7 @@ impl RunDir {
 /// the stage prompt, and in nothing else.
 pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base: &SessionOptions, config: &ImproveConfig) -> Result<StepRecord, String> {
     let run = RunDir::create(task, harness, run_dir).map_err(|error| error.to_string())?;
+    let editor = config.editor_options.as_ref().unwrap_or(base);
     let opened = Harness::open(harness).map_err(|error| error.to_string())?;
     let started_at = crate::harness::run::now();
 
@@ -384,54 +419,95 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     // same as whether its answer is correct.
     let reference = probe(task, &run.base_harness(), &run.context(), "reference", base, &config.run).await?;
 
+    // Propose, then probe, one axis at a time. The sessions on an axis run side by side — that is
+    // the sampling the paper leans on, several tries at the same question rather than one — while the
+    // axes stay in order, because a step whose two axes interleave cannot say which proposal came
+    // from which reading of the reference run. With one proposal per axis, the whole step is one
+    // session after another, and the record reads in the order it happened.
+    let proposals = config.proposals_per_dimension.max(1);
     let mut candidates = Vec::new();
     for dimension in Dimension::all() {
-        let label = dimension.label(1);
-        run.reset_harness().map_err(|error| error.to_string())?;
-        let prompt = format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt());
-        let stage = run_stage(&run.root, &format!("propose-{label}"), &prompt, base, &config.editor).await?;
-        write_notes(&run.stages().join(format!("propose-{label}.notes.md")), &stage).map_err(|error| error.to_string())?;
+        let mut jobs = Vec::new();
+        for index in 1..=proposals {
+            let label = dimension.label(index);
+            let dir = run.proposal_dir(&label);
+            std::fs::create_dir_all(&dir).map_err(|error| format!("could not create {}: {error}", shown(&dir)))?;
+            // Each session gets a copy of the base of its own. Two sessions editing one directory
+            // would each be reading the other's work and calling it their own.
+            Harness::open(run.base_harness()).and_then(|base| base.copy_to(&dir.join("harness"))).map_err(|error| error.to_string())?;
+            jobs.push((label, dir));
+        }
+        let step_dir = run.root().to_path_buf();
+        let stages = futures_util::future::join_all(jobs.iter().map(|(label, dir)| {
+            let prompt = brief(dimension, &dir.join("harness"));
+            let stage = format!("propose-{label}");
+            let dir = dir.clone();
+            let step_dir = step_dir.clone();
+            async move { run_stage(&step_dir, &dir, &stage, &prompt, editor, &config.editor).await }
+        }))
+        .await;
 
-        let proposed = Harness::open(run.working_harness()).map_err(|error| error.to_string())?;
-        let diff = Harness::open(run.base_harness()).map_err(|error| error.to_string())?.diff(&proposed);
-        if diff.is_empty() {
-            candidates.push(CandidateRecord {
+        // Everything this axis proposed, probed on the same task in a workspace of its own. The
+        // candidates are held in the order they were asked for, and each probe is written back into
+        // its own slot: sessions finish in an order nobody can predict, and a record whose candidates
+        // came out in completion order would make two identical steps look different.
+        let mut slots: Vec<CandidateRecord> = Vec::with_capacity(stages.len());
+        let mut probes = Vec::new();
+        for ((label, dir), stage) in jobs.into_iter().zip(stages) {
+            let stage = stage.map_err(|error| format!("{label}: {error}"))?;
+            write_notes(&run.stages().join(format!("propose-{label}.notes.md")), &stage).map_err(|error| error.to_string())?;
+            let proposed = Harness::open(dir.join("harness")).map_err(|error| format!("{label}: {error}"))?;
+            let diff = Harness::open(run.base_harness()).map_err(|error| error.to_string())?.diff(&proposed);
+            if diff.is_empty() {
+                // A session that says it changed something and changed no file is a finding the
+                // reader needs, so it is written into the notes rather than counted as a refusal.
+                let mut notes = stage.notes;
+                if !notes.iter().any(|note| note.contains("KEEP_BASE")) {
+                    notes.push("(said it changed something; its copy is byte-identical to the base)".to_owned());
+                }
+                slots.push(CandidateRecord {
+                    dimension,
+                    label,
+                    harness: shown(&dir.join("harness")),
+                    diff: Vec::new(),
+                    touched: Vec::new(),
+                    notes,
+                    declined: true,
+                    execution: None,
+                });
+                continue;
+            }
+            // One directory per candidate, holding its harness, its diff, its run and its trajectory:
+            // a path like `context/candidates/invariant-1/` is the whole proposal.
+            let workspace = Workspace::create(task, &run.candidates(), &label).map_err(|error| error.to_string())?;
+            let candidate_harness = workspace.root().join("harness");
+            proposed.copy_to(&candidate_harness).map_err(|error| error.to_string())?;
+            std::fs::write(workspace.root().join("diff.md"), diff.format()).map_err(|error| format!("could not write the diff: {error}"))?;
+            slots.push(CandidateRecord {
                 dimension,
                 label,
-                harness: shown(&run.working_harness()),
-                diff: Vec::new(),
-                touched: Vec::new(),
+                harness: shown(&candidate_harness),
+                diff: diff.lines(),
+                touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
                 notes: stage.notes,
-                declined: true,
+                declined: false,
                 execution: None,
             });
-            continue;
+            probes.push(Probing { slot: slots.len() - 1, harness: candidate_harness, workspace });
         }
-        // One directory per candidate, holding its harness, its diff, its run and its trajectory:
-        // a path like `context/candidates/invariant-1/` is the whole proposal.
-        let workspace = Workspace::create(task, &run.candidates(), &label).map_err(|error| error.to_string())?;
-        let candidate_harness = workspace.root().join("harness");
-        proposed.copy_to(&candidate_harness).map_err(|error| error.to_string())?;
-        std::fs::write(workspace.root().join("diff.md"), diff.format()).map_err(|error| format!("could not write the diff: {error}"))?;
-        let execution = run_in(task, &candidate_harness, &workspace, base, &config.run).await?;
-        candidates.push(CandidateRecord {
-            dimension,
-            label,
-            harness: shown(&candidate_harness),
-            diff: diff.lines(),
-            touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
-            notes: stage.notes,
-            declined: false,
-            execution: Some(execution),
-        });
+        let runs = futures_util::future::join_all(probes.iter().map(|probe| run_in(task, &probe.harness, &probe.workspace, base, &config.run))).await;
+        for (probe, execution) in probes.into_iter().zip(runs) {
+            slots[probe.slot].execution = Some(execution.map_err(|error| format!("{}: {error}", slots[probe.slot].label))?);
+        }
+        candidates.extend(slots);
     }
 
     // Compose reads everything and emits one harness, which is then executed to produce the
     // successor's own record.
     run.reset_harness().map_err(|error| error.to_string())?;
     let evidence = evidence_index(&run, &reference, &candidates);
-    let prompt = format!("{PREAMBLE}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}");
-    let composer = run_stage(&run.root, "compose", &prompt, base, &config.editor).await?;
+    let prompt = format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, &run.working_harness()));
+    let composer = run_stage(&run.root, &run.root, "compose", &prompt, editor, &config.editor).await?;
     write_notes(&run.stages().join("compose.notes.md"), &composer).map_err(|error| error.to_string())?;
 
     let (decisions, other_notes) = partition_notes(&composer.notes);
@@ -462,6 +538,25 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     };
     record.write(&run.root).map_err(|error| error.to_string())?;
     Ok(record)
+}
+
+/// What a proposer is told: the shared preamble, its axis, and the directory it owns.
+fn brief(dimension: Dimension, owned: &Path) -> String {
+    brief_with_owned(&format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt()), owned)
+}
+
+/// The line that turns a generic brief into a specific one. Every session of a step reads the same
+/// two documents; this is what tells it which copy of the harness is its own to change.
+fn brief_with_owned(prompt: &str, owned: &Path) -> String {
+    format!("{prompt}\n---\n\nThe harness you are editing is `{}`. Everything outside that directory is evidence: read it, do not change it.\n", shown(owned))
+}
+
+/// A proposal waiting to be run: where its harness is, the workspace it runs in, and which line of
+/// the step record its execution belongs to.
+struct Probing {
+    slot: usize,
+    harness: PathBuf,
+    workspace: Workspace,
 }
 
 /// Run a task under one harness in a fresh workspace under `parent`, named `label`.
@@ -576,6 +671,25 @@ pub enum StepOutcome {
 }
 
 impl StepOutcome {
+    /// The word a record stores. `as_str` is for a person to read; this is for a file to be read
+    /// back by the next round, or by a script.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+            Self::Worse => "worse",
+        }
+    }
+
+    /// The way an outcome reads in a record written earlier, or by a person.
+    pub fn parse(word: &str) -> Self {
+        match word {
+            "changed" => Self::Changed,
+            "worse" => Self::Worse,
+            _ => Self::Unchanged,
+        }
+    }
+
     pub fn of(record: &StepRecord) -> Self {
         let changed = !record.successor_diff.is_empty();
         if !changed {

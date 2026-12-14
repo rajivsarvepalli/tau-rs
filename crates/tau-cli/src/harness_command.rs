@@ -33,6 +33,9 @@ pub(crate) struct Options {
     pub editor_model: Option<String>,
     pub editor_turns: Option<u32>,
     pub editor_timeout: Option<u64>,
+    pub rounds: Option<usize>,
+    pub parallel: Option<usize>,
+    pub keep_going: bool,
 }
 
 pub(crate) async fn run(
@@ -135,65 +138,65 @@ async fn task_run(
     Ok(if record.outcome.finished() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
-/// Move a step's successor harness over the live one, keeping the thing it replaces.
+/// Move a step's, or a whole series' best, successor harness over the live one.
 ///
 /// This is the only place the improvement machinery writes to a harness it was not given as its
-/// working copy, so it validates first, says what it is about to cost, and leaves the replaced
-/// harness beside the live one.
+/// working copy, so it validates first and leaves the replaced harness beside the live one.
 fn adopt(run_dir: &Path, options: &Options, json: bool) -> Result<ExitCode, String> {
-    use tau_coding::harness::StepRecord;
+    use tau_coding::harness::{SeriesRecord, StepRecord};
 
-    let record_path = run_dir.join("step.json");
-    let text = std::fs::read_to_string(&record_path)
-        .map_err(|_| format!("{} holds no step: `tau harness improve` writes `step.json` there", run_dir.display().to_string().replace('\\', "/")))?;
-    let record: StepRecord = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", record_path.display().to_string().replace('\\', "/")))?;
-    // The successor is the working copy the composer wrote: the record names the run, and the run
-    // names the directory. `successor.harness` in the record is the harness's label, not a path.
-    let successor_path = Path::new(&record.run_dir).join("context/harness");
-    let successor = Harness::open(&successor_path).map_err(|error| error.to_string())?;
-    let problems: Vec<String> = successor
-        .validate()
-        .into_iter()
-        .filter(|diagnostic| diagnostic.severity == tau_coding::resources::Severity::Error)
-        .map(|diagnostic| diagnostic.format())
-        .collect();
-    if !problems.is_empty() {
-        return Err(format!(
-            "the successor at {} does not validate, so it is not being adopted:\n{}",
-            successor_path.display().to_string().replace('\\', "/"),
-            problems.join("\n")
-        ));
+    if run_dir.join("series.json").is_file() && !run_dir.join("step.json").is_file() {
+        // A series directory holds the rounds; what is worth adopting is the last one carried
+        // forward, and what it replaces is what the first round started from.
+        let series = SeriesRecord::read(run_dir).map_err(|error| error.to_string())?;
+        let replaced = series.rounds.first().map(|round| PathBuf::from(&round.base_harness)).unwrap_or_else(|| PathBuf::from(&series.started_from));
+        return replace(&PathBuf::from(&series.best_harness), &replaced, &format!("round-{}", series.best_round.unwrap_or(0)), options, json);
     }
-    let target = match &options.out {
+    let record_path = run_dir.join("step.json");
+    let text = std::fs::read_to_string(&record_path).map_err(|_| format!("{} holds no step: `tau harness improve` writes one there", shown(run_dir)))?;
+    let record: StepRecord = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", shown(&record_path)))?;
+    replace(&record.successor_harness(), &PathBuf::from(&record.base_harness), &record.run_dir, options, json)
+}
+
+/// Put `successor` where `base` is, keeping `base` under a name that says which step replaced it.
+/// With `--out`, the successor is written there instead and nothing is moved aside.
+fn replace(successor: &Path, base: &Path, label: &str, options: &Options, json: bool) -> Result<ExitCode, String> {
+    let opened = Harness::open(successor).map_err(|error| error.to_string())?;
+    let problems: Vec<String> = opened.validate().into_iter().filter(|note| note.severity == Severity::Error).map(|note| note.format()).collect();
+    if !problems.is_empty() {
+        return Err(format!("the successor at {} does not validate, so it is not being adopted:\n{}", shown(successor), problems.join("\n")));
+    }
+    let (target, kept) = match &options.out {
         Some(into) => {
-            std::fs::create_dir_all(into).map_err(|error| format!("cannot create {}: {error}", into.display()))?;
-            let _ = std::fs::remove_dir_all(into);
-            successor.copy_to(into).map_err(|error| error.to_string())?;
-            into.clone()
+            if into.is_dir() {
+                std::fs::remove_dir_all(into).map_err(|error| format!("cannot clear {}: {error}", shown(into)))?;
+            }
+            opened.copy_to(into).map_err(|error| error.to_string())?;
+            (into.clone(), None)
         }
         None => {
-            let base = Path::new(&record.base_harness);
-            if base == successor_path {
+            if base == successor {
                 return Err("the step recorded the successor as its own base, which cannot be replaced by itself".to_owned());
             }
-            let kept = base.with_extension(format!("before-{}", record.run_dir.rsplit('/').next().unwrap_or("step")));
-            std::fs::rename(base, &kept).map_err(|error| format!("cannot move {} aside: {error}", base.display()))?;
-            let _ = std::fs::remove_dir(base);
-            if let Err(error) = successor.copy_to(base) {
-                let _ = std::fs::rename(&kept, base);
+            if !base.exists() {
+                return Err(format!("there is no harness at {} to replace", shown(base)));
+            }
+            let step_name = Path::new(label).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "step".to_owned());
+            let aside = base.with_extension(format!("before-{step_name}"));
+            std::fs::rename(base, &aside).map_err(|error| format!("cannot move {} aside: {error}", shown(base)))?;
+            if let Err(error) = opened.copy_to(base) {
+                let _ = std::fs::rename(&aside, base);
                 return Err(error.to_string());
             }
-            base.to_path_buf()
+            (base.to_path_buf(), Some(aside))
         }
     };
-    let message = format!(
-        "{} is now {}; the harness it replaced is at {}",
-        successor_path.display().to_string().replace('\\', "/"),
-        target.display().to_string().replace('\\', "/"),
-        record.base_harness
-    );
+    let message = match &kept {
+        Some(aside) => format!("{} is now {}; the harness it replaced is at {}", shown(successor), shown(&target), shown(aside)),
+        None => format!("{} is now {}", shown(successor), shown(&target)),
+    };
     if json {
-        say!("{}", serde_json::json!({ "adopted": target, "replaced": record.base_harness }));
+        say!("{}", serde_json::json!({ "adopted": target, "replaced": base, "kept": kept.map(|path| shown(&path)) }));
     } else {
         println!("{message}");
     }
@@ -212,7 +215,7 @@ fn harness_for(task_dir: &Path, harness_dir: Option<PathBuf>) -> Result<PathBuf,
     })
 }
 
-/// One improvement step against the task, printing what each stage did as it finishes.
+/// One improvement step, or a series of them, against the task.
 async fn improve(
     paths: &TauPaths,
     extensions: &[Arc<dyn Extension>],
@@ -221,25 +224,23 @@ async fn improve(
     options: &Options,
     json: bool,
 ) -> Result<ExitCode, String> {
-    use tau_coding::harness::{EditorConfig, ImproveConfig, contrastive_step};
+    use tau_coding::harness::{EditorConfig, ImproveConfig, SeriesConfig, contrastive_step, improve_series};
 
     let task = Task::open(task_dir).map_err(|error| format!("{error}; a task directory holds `task.md`, and optionally `source/`"))?;
     let harness = harness_for(task_dir, harness_dir)?;
     let opened = Harness::open(&harness).map_err(|error| error.to_string())?;
     let out = options.out.clone().unwrap_or_else(|| task_dir.join("steps"));
-    let run_dir = out
-        .join(format!("step-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default()))
-        .to_path_buf();
     let base = base_options(paths, extensions, options.model.as_deref())?;
-    let mut editor_base = base.clone();
-    if let Some(model) = &options.editor_model {
-        editor_base.model = Some(model.clone());
-    }
+    let rounds = options.rounds.unwrap_or(1).max(1);
+    let proposals = options.parallel.unwrap_or(1).max(1);
+    let runs_per_round = 2 + 2 * proposals;
+    let tail = if options.keep_going || rounds == 1 { "" } else { " A round that changes nothing stops the series." };
     say_aside!(
-        "One improvement step: the task run once for reference, one proposal per dimension, each probed on the same task, then composed and run again — about four runs of `{}` under `{}`, and {} editor sessions.",
-        task.label(),
-        opened.label(),
-        3
+        "{rounds} round(s) of `{task}` under `{harness}`: {runs} task run(s) per round, {proposals} proposal session(s) per axis and a composer.{tail}",
+        task = task.label(),
+        harness = opened.label(),
+        runs = runs_per_round,
+        proposals = proposals
     );
     let config = ImproveConfig {
         run: RunConfig {
@@ -250,40 +251,75 @@ async fn improve(
             skills_enabled: true,
         },
         editor: EditorConfig { max_turns: options.editor_turns, timeout: options.editor_timeout.map(Duration::from_secs) },
+        proposals_per_dimension: proposals,
+        editor_options: options.editor_model.as_ref().map(|model| SessionOptions { model: Some(model.clone()), ..base.clone() }),
     };
-    let record = contrastive_step(&task, &harness, &run_dir, &editor_base, &config).await?;
-    for candidate in &record.candidates {
-        let summary = candidate.execution.as_ref().map(|execution| execution.format()).unwrap_or_else(|| "changed nothing".to_owned());
-        say_aside!("{summary}");
+
+    if rounds == 1 {
+        let run_dir = out
+            .join(format!("step-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default()))
+            .to_path_buf();
+        let record = contrastive_step(&task, &harness, &run_dir, &base, &config).await?;
+        for candidate in &record.candidates {
+            let summary = candidate.execution.as_ref().map(ExecutionRecord::format).unwrap_or_else(|| format!("{} changed nothing", candidate.label));
+            say_aside!("{summary}");
+        }
+        if json {
+            say!("{}", serde_json::to_string(&record).unwrap_or_else(|_| "{}".to_owned()));
+        } else {
+            say!("Run: {}", record.run_dir);
+            for line in record.successor_diff.iter() {
+                say!("  {line}");
+            }
+            say!("  always-on cost: {:+} B", record.successor_always_on_delta);
+            for problem in &record.successor_problems {
+                say_aside!("warning: {problem}");
+            }
+            if !record.decisions.is_empty() {
+                say!("Decisions:");
+                for decision in &record.decisions {
+                    say!("  {} {} — {}", decision.action.as_str(), decision.edit, decision.evidence);
+                }
+            }
+            if !record.other_notes.is_empty() {
+                say!("  (stated some other way: {})", record.other_notes.join(" / "));
+            }
+            say!("Successor: {}", record.successor_harness().display().to_string().replace('\\', "/"));
+            say!("{}", record.successor.format());
+            say!("Record: {}", run_dir.join("step.md").display().to_string().replace('\\', "/"));
+        }
+        return Ok(match tau_coding::harness::StepOutcome::of(&record) {
+            tau_coding::harness::StepOutcome::Changed | tau_coding::harness::StepOutcome::Unchanged => ExitCode::SUCCESS,
+            tau_coding::harness::StepOutcome::Worse => ExitCode::FAILURE,
+        });
+    }
+
+    let series_dir = out
+        .join(format!("series-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default()))
+        .to_path_buf();
+    let series = SeriesConfig { rounds, improve: config, stop_when_stuck: !options.keep_going };
+    let record = improve_series(&task, &harness, &series_dir, &base, &series).await?;
+    for round in &record.rounds {
+        say!(
+            "Round {}: {} — {} file(s), {:+} B always-on — {}",
+            round.round,
+            round.outcome,
+            round.changed_files.len(),
+            round.always_on_delta,
+            round.carried_because
+        );
+        for problem in &round.problems {
+            say_aside!("  warning: {problem}");
+        }
     }
     if json {
         say!("{}", serde_json::to_string(&record).unwrap_or_else(|_| "{}".to_owned()));
     } else {
-        say!("Run: {}", record.run_dir);
-        for line in record.successor_diff.iter() {
-            say!("  {line}");
-        }
-        say!("  always-on cost: {:+} B", record.successor_always_on_delta);
-        for problem in &record.successor_problems {
-            say_aside!("warning: {problem}");
-        }
-        if !record.decisions.is_empty() {
-            say!("Decisions:");
-            for decision in &record.decisions {
-                say!("  {} {} — {}", decision.action.as_str(), decision.edit, decision.evidence);
-            }
-        }
-        if !record.other_notes.is_empty() {
-            say!("  (stated some other way: {})", record.other_notes.join(" / "));
-        }
-        say!("Successor: {}", run_dir.join("context/harness").display().to_string().replace('\\', "/"));
-        say!("{}", record.successor.format());
-        say!("Record: {}", run_dir.join("step.md").display().to_string().replace('\\', "/"));
+        println!("{}", record.markdown());
     }
-    Ok(match tau_coding::harness::StepOutcome::of(&record) {
-        tau_coding::harness::StepOutcome::Changed => ExitCode::SUCCESS,
-        tau_coding::harness::StepOutcome::Unchanged => ExitCode::SUCCESS,
+    Ok(match record.outcome() {
         tau_coding::harness::StepOutcome::Worse => ExitCode::FAILURE,
+        _ => ExitCode::SUCCESS,
     })
 }
 

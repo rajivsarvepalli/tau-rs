@@ -4489,3 +4489,113 @@ Try it: make a directory with `task.md` saying "Add the totals to totals.md, usi
 `source/ledger.csv` with two rows, then `tau harness run task` and read
 `task/runs/<harness>/execution.json`. Run it again with `--label second` under an edited harness and
 compare the two records — that pair is the thing the next phase has to read.
+
+### 110. A contrastive step: propose, probe, compose
+
+Phase 3 of the Harness^2 implementation, and the part the paper is actually about. A harness is a
+hypothesis about what a task needs; this is the machinery that tries to improve one against the
+evidence of a run, with no rubric and no answer key anywhere in sight.
+
+**`harness/improve/`** holds the step. `contrastive_step(task, harness, run_dir, base, config)` runs
+the task once under the current harness to get a reference; opens one session per axis — *invariant*
+(how the agent plans, uses tools, decides it is finished) and *domain* (what a practitioner knows,
+what shape the deliverable has to be) — each editing a copy of the base; probes every candidate that
+changed a file on the same task from the same staged material; then hands a third session both
+proposals, both sets of notes, every diff and all three records, and asks for a successor, which runs
+the task once itself. A harness change that was never run against anything is a guess.
+
+**The step never edits the harness it was given.** The base is copied into `context/base_harness/`
+before anything is proposed, so the thing the successor is scored against outlives a misbehaving
+session. `tau harness adopt STEP_DIR` is the only place this machinery writes to a harness it was not
+handed, and it validates the successor first.
+
+**`stage.rs`** is one editor session: a `CodingSession` with four tools (`read`, `write`, `edit`,
+`bash`), its cwd inside the run, memory/skills/`@`-walk off, and its transcript in `stages/` whether
+it finished, errored or ran out of turns. The improvement is done by Tau's own agent, so the harness
+being improved is a directory of files in front of it and is *not* mounted on the sessions that
+change it: the thing being changed never gets to steer the change.
+
+**The bookkeeping is not trusted to the model.** Each editor must end with a `<notes>` block, one line
+per change, `action -> location: content -> why`. The step's own diff of the working copy is checked
+against that claim, and a session that says it changed something and changed no file is recorded as
+having done exactly that. The composer is told that two editors agreeing is support, not independent
+proof — they read the same trajectory and will agree on a bad idea — and is shown the edits the step
+already rejected, so a candidate whose harness shrank and whose run then produced nothing is a
+counterexample, never an example.
+
+`tau harness improve TASK [HARNESS]` runs one step; `tau harness adopt` moves its successor over the
+live harness, keeping what it replaced. 17 tests on a scripted model in `improve/tests.rs`, three
+end-to-end in `crates/tau-cli/tests/harness.rs` — one of which drives fourteen turns across five
+sessions, checks the whole step directory, then adopts what came out.
+
+Checked: `cargo test --workspace`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo fmt --all --check`.
+
+Try it: `tau harness improve task harness --out steps`, then read `steps/step-*/step.md`. It runs the
+task four times and three editor sessions, so script the model first with `TAU_FAKE_PROVIDER`.
+
+One note on the journal itself: this entry was first written as a standalone `dev-notes/111-*.md`,
+which is not how this journal is kept. It lives here now, numbered for the order it merged.
+
+
+### 111. Candidates side by side, and the step repeats
+
+Phase 4 of the Harness^2 implementation: recursion. Several proposals per axis, run at the
+same time, and steps back to back where each round starts from the successor of the round before.
+
+Done: `tau harness improve --parallel K` samples K proposals per axis and probes every one
+that changed a file; `--rounds N` runs N steps in sequence, carrying a successor forward only when the
+round earned it. `tau harness adopt` now takes a series directory and adopts the best round in it.
+20 tests in `improve/tests.rs` — five about the series — and 20 end-to-end CLI tests.
+
+**What landed.**
+
+- `improve/series.rs`: `improve_series`, `SeriesConfig`, `RoundRecord`, `SeriesRecord`, and
+  `series.md` — the paper's Figure 4 as a table: round, outcome, files changed, always-on bytes before
+  and after, whether it was carried, what the round's run delivered.
+- Carrying is a rule, not a judgement call: the successor changed the harness, its own run finished,
+  it produced what its base's run produced, and `validate` is silent. A round that ended `worse`
+  leaves its successor on disk — unread by the next round, not deleted. A round that could not run
+  (a leftover directory from an interrupted series) is recorded as `failed` and the series stops,
+  rather than continuing from a state nothing has read.
+- Proposals on one axis run together through `join_all`, each editing a copy of the base of its own;
+  the axes stay in order, because a step whose axes interleave cannot say which proposal came from
+  which reading of the reference run.
+- `ImproveConfig.proposals_per_dimension`, and `editor_options`, so `--editor-model` changes only the
+  proposing and composing sessions. Task runs keep the model they were handed: the paper's default
+  shape is a stronger model improving the harness of a cheaper one, and until this flag the step could
+  not express that.
+- `FakeProvider::cycling` in tau-ai: a script that never runs out, because with sessions up at once
+  the order requests arrive in is not knowable, and a script that says "the first session gets this
+  turn" cannot be honoured.
+
+**Dead ends.** The first version appended candidates to the record as their probes finished, so two
+runs of the same script produced records in different orders. Nothing caught it until a test ran
+sessions concurrently — the sequential scripts had hidden the ordering behind their own determinism.
+Candidates now take slots in the order they were asked for and a finished probe is written back into
+its slot. The other one was `run_stage(run_dir, …)`, which used one directory both as the evidence
+root and as the session's working directory: harmless with three sessions, wrong with six.
+
+**What surprised me.** Writing the parallel test changed what the record was for. Every assertion I
+started out wanting — "the third candidate did X" — had to become "the candidate labelled
+`invariant-3` did X". That is a better claim, and it exposed a worse record: order had been carrying
+information the labels should have carried.
+
+**Honest limits.** This recurses over **one task**. Every round is selected against the same request,
+so a series converges on that task, and four rounds of it is a fast way to overfit. The paper's
+§Limitations says exactly this about the verifier; nothing here detects it. What the series record
+gives you is the shape of the failure — always-on bytes climbing while the deliverables stop changing
+— and `adopt` stays a separate command so that a person, not the loop, decides. There is no held-out
+task, no cross-task selection, no budget shared across rounds.
+
+**Docs.** `docs/guides/harness-components.md` gains "Recursion: more proposals, then more steps";
+`docs/reference/cli.md` names `--rounds`, `--parallel`, `--keep-going`; the earlier draft's claim that
+parallel candidates and the recursion were "later phases" is gone, along with the composer brief's
+claim that both proposals had already edited the same copy — they have not, since each got its own.
+
+Checked: `cargo test --workspace` (1207 tests), `cargo clippy --workspace --all-targets --locked --
+-D warnings`, `cargo fmt --all --check`.
+
+Try it: `tau harness improve task harness --rounds 3 --parallel 2 --out steps`, then read
+`steps/series-*/series.md`. The always-on column is the one to watch: a series that adds a kilobyte
+and delivers the same file twice is a series that has stopped learning anything.
