@@ -126,6 +126,10 @@ pub struct SessionOptions {
     pub system_prompt: Option<String>,
     /// Added after the system prompt and any `APPEND_SYSTEM.md`.
     pub append_system_prompt: Option<String>,
+    /// Mount this harness directory: its prompt, guardrails, memory, tool guidance, skills,
+    /// scripts and plugin declarations become what the session runs with. See
+    /// [`harness`](crate::harness).
+    pub harness: Option<PathBuf>,
     /// Replaces the built-in tools. Extension tools are still added.
     pub tools: Option<Vec<AgentTool>>,
     /// When set, only tools with these names are kept, wherever they come from.
@@ -187,6 +191,7 @@ impl SessionOptions {
             thinking: None,
             system_prompt: None,
             append_system_prompt: None,
+            harness: None,
             tools: None,
             allowed_tools: None,
             skills_enabled: true,
@@ -762,7 +767,7 @@ impl CodingSession {
 
         let tool_env = ToolEnv::new(&cwd).with_shell_command_prefix(options.config.shell_prefix());
         let (tools, tool_sources) = resources::compose_tools(&options, &tool_env, &registrations).map_err(SessionError::Setup)?;
-        let session_resources = resources::load_resources(&options, &cwd, trust.1.trusted, &registrations)?;
+        let session_resources = resources::load_resources(&options, &cwd, trust.1.trusted, &registrations, &tools)?;
         let system = resources::build_prompt(&options, &cwd, &tools, &session_resources, &registrations);
         let restored_route = model::restored_huggingface_route(&state, &selection.model, &opened.header.id);
         let huggingface_route = model::huggingface_route_for(&options, &registrations, &selection, &opened.header.id, restored_route);

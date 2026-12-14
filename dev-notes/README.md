@@ -4351,3 +4351,77 @@ changed, so the workspace suite is expected to be untouched — run anyway, 80 s
 
 Try it: `grep -n "leave these three alone" docs/guides/extensions.md`, then `tau extensions` and compare
 what it says your four cost.
+
+### 108. A harness is a directory of components
+
+The word had two meanings here and only one of them had a name. `tau_agent::AgentHarness` is the
+loop runner; what a person edits when they want the agent to work differently — the prompt, the
+standing rules, the notes, the skills, the helper scripts, the delegated agents, the middleware —
+was seven features and no noun. It has one now: a **harness** is one directory with up to eight
+kinds of component in it, and `--harness DIR` says *run with this set*.
+
+The rule that kept it small is that mounting is not a second runtime. Every component maps onto
+machinery that already existed: `system-prompt.md` becomes the session's custom prompt, the three
+standing files become prompt sections, `skills/` becomes the last directory on the existing search
+path, `scripts/` become a list in the prompt, `plugin/*.md` and `subagents/*.md` are read and
+reported. `crates/tau-coding/src/harness/mount.rs` is 158 lines because almost all of the work was already
+done elsewhere and needed a source, not an implementation.
+
+What a component *costs* is the part worth naming, because it is the only figure available before a
+run: the four root files are in context on every request, a skill costs a line until it is opened, a
+subagent costs its answer, a script costs the run. `tau harness components` prints the always-on
+total, and `tau harness diff A B` prints the change in it, which is the number a proposal has to
+survive on. `Activation` has five states because those are the five different answers, and
+`Cost` has one field per state.
+
+**Six things the writing of it turned up.**
+
+1. `tau harness A B` could never have compared two harnesses. The positionals are
+   `[ACTION] [DIRECTORY] [OTHER]`, filled left to right, so `other` is unreachable unless `action`
+   is one of the four words — and the code's own comment claimed "naming a second directory … names
+   the action too". The comment described the intent and the parser disagreed. Now a first word that
+   names a directory is read as the directory it names, which also buys `tau harness ./some-harness`.
+2. `tau harness validate` said a random folder *is a harness*, because `Harness::open` accepts any
+   directory and the empty component list passed every rule. The fix belongs in `Harness::validate`
+   rather than in the command, so that a session mounting the same directory reports the same thing:
+   zero components is an error, with the two readings told apart by `is_harness_like` — nothing here
+   was meant to be a harness, versus the directories are there and the components are not. That
+   helper had been written for exactly this complaint, was exported, was tested, and was called by
+   nothing but its own test; it now decides both the error's wording and which directory an
+   argument-less `tau harness` reads.
+3. The flag's help said the default directory was `harness` in the current directory; the code used
+   the current directory. The default now resolves `./harness` first, then the current directory if
+   it is harness-shaped — the order matters, because a project with its own top-level `scripts/` is
+   harness-shaped, and a directory actually called `harness` should beat a shape.
+4. Handover ate a whole afternoon of tokens. `tau harness validate` on a dev build execs
+   `~/.tau/bin/tau` when installed extensions were built for the same version — and the installed
+   0.5.0 has never heard of `harness`, so the words became a prompt and a real model was asked to
+   explain the harness, twice, before the second answer's tone gave it away. Version equality is not
+   command equality. Tests already set `TAU_NO_HANDOVER`; the row in the environment table says why
+   now, because the failure is silent and expensive rather than loud.
+5. A plugin was named `keep-secrets.md`, so `tau harness components` showed a component that matched
+   nothing anyone would type. Scripts keep their extension because they are invoked with it; a
+   plugin's `.md` is not part of its name.
+6. One missing script named in two always-on files produced two identical errors, because the four
+   files are searched as one concatenated body. Notes are deduped by path and message.
+
+Also: `Mount::describe` had no caller outside its test. `/resources` now starts with the mounted
+harness and its cost, since that line decides the meaning of everything below it — and says nothing
+when no harness is mounted, because `/resources` is not a list of absences.
+
+**Not built:** the improvement pipeline. The module doc promised `task`, `run` and `improve`, so the
+links were dead and `cargo doc` said so; the paragraph now says what exists and that the loop does
+not. `copy_to`, `write_component` and `diff` are the preconditions and they are tested; a command
+that runs a task under two harnesses and keeps the winner is not here, and pretending otherwise in a
+doc comment is how the next person ends up writing a test for code that was never written.
+
+Checked: `cargo test --workspace` (82 suites, 1156 tests), `cargo clippy --workspace --all-targets
+--locked -- -D warnings`, and `cargo doc`, which now reports the same five warnings main does — the
+three unresolved links are gone, and so is a fourth this branch had introduced by making `closest`
+public while its doc comment linked the private `nearest`. `tau-cli/tests/harness.rs` is new: eight tests over listing, the default directory,
+validate's two refusals, a dangling script, the diff's byte count, init and its guard, and the typo
+suggestion.
+
+Try it: `mkdir -p /tmp/demo && cd /tmp/demo && tau harness init && tau harness validate && tau
+harness components`, then point a run at it: `tau --harness /tmp/demo/harness -p "what is mounted?"`
+and look at the first line of `/resources`.

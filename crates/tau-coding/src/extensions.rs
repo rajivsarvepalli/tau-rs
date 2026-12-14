@@ -357,6 +357,10 @@ pub struct Registrations {
     /// Lines extensions draw above the input, in registration order. A list rather than a map:
     /// two widgets can coexist, and there is no name to argue about.
     pub widgets: Vec<Arc<dyn Widget>>,
+    /// The names of everything that registered, in installation order, whether or not it
+    /// registered anything. A hook-only extension has no tool, command or section to be found
+    /// through, and a harness that names it still needs an answer about whether it is in the run.
+    pub extensions: Vec<String>,
     /// Problems found while registering, such as two extensions claiming one command.
     pub problems: Vec<String>,
     /// Filled in with the session once it is open.
@@ -839,6 +843,7 @@ pub fn collect_registrations(extensions: &[Arc<dyn Extension>], cwd: &Path, path
 pub(crate) fn register_extensions(extensions: &[NamedExtension], cwd: &Path, paths: &TauPaths) -> Registrations {
     let mut registrations = Registrations::default();
     for NamedExtension { name, extension } in extensions {
+        registrations.extensions.push(name.clone());
         // What an extension registered before it panicked stays; the session still opens.
         let registered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             extension.register(&mut ExtensionApi::new(name, cwd, paths, &mut registrations));

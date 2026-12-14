@@ -11,6 +11,7 @@ use crate::commands::reserved_command_names;
 use crate::context_files::{ContextFile, discover_context_files};
 use crate::events::{SessionEvent, SessionStartReason};
 use crate::extensions::{Registrations, register_extensions};
+use crate::harness::{Availability, Mount};
 use crate::prompt_templates::{PromptTemplate, load_prompt_templates};
 use crate::resources::{ResourceDiagnostic, ResourceError, ResourcePaths, Severity};
 use crate::skills::{Skill, load_skills};
@@ -29,6 +30,8 @@ pub struct SessionResources {
     pub custom_prompt: Option<(String, String)>,
     /// Text added after the system prompt, in order.
     pub append_sections: Vec<PromptSection>,
+    /// The harness mounted for this session, and what it contributed.
+    pub mounted: Option<Mount>,
     pub diagnostics: Vec<ResourceDiagnostic>,
 }
 
@@ -51,13 +54,29 @@ pub(crate) fn load_resources(
     cwd: &Path,
     project_enabled: bool,
     registrations: &Registrations,
+    tools: &[AgentTool],
 ) -> Result<SessionResources, ResourceError> {
-    let paths = ResourcePaths::new(options.paths.clone(), cwd, project_enabled);
     let mut resources = SessionResources::default();
+    // The harness is read first, because it decides where skills are looked for and what the
+    // prompt is built from. A harness that cannot be read stops the session from opening: a run
+    // under a harness nobody mounted is not the run that was asked for.
+    let mounted = mount_harness(options, &mut resources, tools, registrations)?;
+    let paths =
+        ResourcePaths::new(options.paths.clone(), cwd, project_enabled).with_extra(mounted.as_ref().into_iter().flat_map(|mount: &Mount| mount.skills_dirs()));
+    resources.mounted = mounted;
     if options.skills_enabled {
         let (skills, diagnostics) = load_skills(&paths);
         resources.skills = skills;
         resources.diagnostics.extend(diagnostics);
+    } else if let Some(mount) = &resources.mounted {
+        let carried = mount.harness.of_kind(crate::harness::ComponentKind::Skill).len();
+        if carried > 0 {
+            resources.diagnostics.push(ResourceDiagnostic::new(
+                "harness",
+                Severity::Warning,
+                format!("the mounted harness carries {carried} skill(s) and skills are turned off for this run, so none of them load"),
+            ));
+        }
     }
     let mut reserved = reserved_command_names();
     reserved.extend(registrations.commands.iter().flat_map(|command| command.names()));
@@ -75,6 +94,7 @@ pub(crate) fn load_resources(
     let user_dir = options.paths.home.clone();
     let project_dir = project_enabled.then(|| options.paths.project_tau_dir(cwd));
     let replacement_files = project_dir.iter().chain(std::iter::once(&user_dir)).map(|directory| directory.join("SYSTEM.md"));
+    let from_harness = resources.mounted.as_ref().and_then(|mount| mount.system_prompt.clone());
     match &options.system_prompt {
         Some(prompt) => {
             resources.custom_prompt = Some((prompt.clone(), "--system-prompt".to_owned()));
@@ -82,14 +102,40 @@ pub(crate) fn load_resources(
                 let note = ResourceDiagnostic::new("system-prompt", Severity::Info, "ignored because a system prompt was given explicitly");
                 resources.diagnostics.push(note.at(path));
             }
+            if let Some((_, source)) = &from_harness {
+                resources
+                    .diagnostics
+                    .push(ResourceDiagnostic::new("harness", Severity::Info, "system-prompt.md is ignored because --system-prompt was given").at(source));
+            }
         }
         None => {
-            for path in replacement_files {
-                if let Some(text) = read_prompt_file(&path, &mut resources.diagnostics) {
-                    resources.custom_prompt = Some((text, path.display().to_string()));
-                    break;
+            // A mounted harness owns the prompt: what its `system-prompt.md` says is the run's
+            // role and procedure, in front of `SYSTEM.md`. A harness with no prompt file leaves
+            // Tau's own arrangement alone, which is what mounting a partial harness means.
+            match from_harness {
+                Some(prompt) => {
+                    resources.custom_prompt = Some(prompt);
+                    for path in replacement_files.filter(|path| path.is_file()) {
+                        let note = ResourceDiagnostic::new("system-prompt", Severity::Info, "ignored because a mounted harness replaces the prompt").at(path);
+                        resources.diagnostics.push(note);
+                    }
+                }
+                None => {
+                    for path in replacement_files {
+                        if let Some(text) = read_prompt_file(&path, &mut resources.diagnostics) {
+                            resources.custom_prompt = Some((text, path.display().to_string()));
+                            break;
+                        }
+                    }
                 }
             }
+        }
+    }
+    // The harness's standing text goes in front of what a person appends: guardrails are the
+    // harness speaking, and `APPEND_SYSTEM.md` is the person adding to it.
+    if let Some(mount) = &resources.mounted {
+        for section in &mount.sections {
+            resources.append_sections.push(section.clone());
         }
     }
     for directory in std::iter::once(&user_dir).chain(project_dir.iter()) {
@@ -102,6 +148,36 @@ pub(crate) fn load_resources(
         resources.append_sections.push(PromptSection { title: None, body: body.to_owned(), source: "--append-system-prompt".to_owned() });
     }
     Ok(resources)
+}
+
+/// Read the harness the session was told to mount, and say what it contributes.
+///
+/// Nothing here is optional in the sense of being skipped quietly: `--harness` names a directory,
+/// and if it is not one, opening the session fails. What is merely *wrong* with a harness that
+/// exists is reported as diagnostics and the run goes ahead, so a person can see the complaint in
+/// `/resources` rather than being told to fix the file before working.
+fn mount_harness(
+    options: &SessionOptions,
+    resources: &mut SessionResources,
+    tools: &[AgentTool],
+    registrations: &Registrations,
+) -> Result<Option<Mount>, ResourceError> {
+    let Some(root) = options.harness.as_ref() else { return Ok(None) };
+    let mut mount = match Mount::load(root) {
+        Ok(mount) => mount,
+        Err(error) => {
+            // The directory may exist and still not be readable; say which, in the error, because
+            // this one is the end of the run rather than a line in `/resources`.
+            resources.diagnostics.push(ResourceDiagnostic::new("harness", Severity::Error, error.to_string()).at(root.clone()));
+            return Err(ResourceError(format!("the harness at {} cannot be mounted: {error}", root.display())));
+        }
+    };
+    // The extensions that survived being turned off, by the names they gave themselves: a name in
+    // a plugin declaration that is not among them is not in this run.
+    let names: Vec<&str> = registrations.extensions.iter().map(String::as_str).collect();
+    mount.check(Availability { tools, extensions: &names });
+    resources.diagnostics.extend(mount.diagnostics.iter().cloned());
+    Ok(Some(mount))
 }
 
 /// The session's tools: the built-in ones (or the host's replacement), then extension tools,
@@ -210,6 +286,19 @@ impl CodingSession {
         self.core().resources.context_files.clone()
     }
 
+    /// The harness mounted for this session, if one was: `--harness`, or the host's
+    /// `SessionOptions::harness`. The whole directory is returned, not only what mounted cleanly,
+    /// so an extension can read the components Tau itself does not read.
+    pub fn mounted_harness(&self) -> Option<crate::harness::Harness> {
+        self.core().resources.mounted.as_ref().map(|mount| mount.harness.clone())
+    }
+
+    /// What the mounted harness contributed to the prompt, and what it asked for that this run
+    /// does not have. Empty when no harness is mounted.
+    pub fn harness_mount(&self) -> Option<crate::harness::Mount> {
+        self.core().resources.mounted.clone()
+    }
+
     /// Read skills, prompt templates and instruction files again, register extensions again,
     /// and rebuild the tools and the system prompt.
     ///
@@ -234,7 +323,7 @@ impl CodingSession {
         self.bind_registrations(&registrations);
         let mut catalog = options.catalog.clone().with_user_tables(registrations.providers.clone()).map_err(|error| SessionError::Setup(error.0))?;
         let (tools, tool_sources) = compose_tools(options, &self.shared.tool_env, &registrations).map_err(SessionError::Setup)?;
-        let resources = load_resources(options, cwd, trust.1.trusted, &registrations)?;
+        let resources = load_resources(options, cwd, trust.1.trusted, &registrations, &tools)?;
         let system = build_prompt(options, cwd, &tools, &resources, &registrations);
 
         let mut diagnostics = options.diagnostics.clone();

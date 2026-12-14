@@ -65,9 +65,9 @@ pub(crate) fn nearest<'a>(wanted: &str, names: &'a [String], limit: usize) -> Ve
 }
 
 /// The `limit` words closest to `wanted` by edit distance alone, nearest first, ties broken by
-/// the name. See the module note for why this does not take the containment shortcut [`nearest`]
-/// does: among short words, containment answers `/me` with `/memory`.
-pub(crate) fn closest<'a>(wanted: &str, names: &[&'a str], limit: usize) -> Vec<&'a str> {
+/// the name. See the module note for why this does not take the containment shortcut the private
+/// `nearest` does: among short words, containment answers `/me` with `/memory`.
+pub fn closest<'a>(wanted: &str, names: &[&'a str], limit: usize) -> Vec<&'a str> {
     let wanted = wanted.to_lowercase();
     if wanted.is_empty() {
         return Vec::new();

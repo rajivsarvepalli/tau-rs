@@ -79,6 +79,11 @@ pub struct ResourcePaths {
     pub cwd: PathBuf,
     /// Whether project-level resources may be loaded: the project is trusted.
     pub project_enabled: bool,
+    /// Directories a mounted harness adds to the search, last of all: highest precedence. A
+    /// harness is chosen for the run, so it outranks what a project or a person happens to have
+    /// under the same name. Only skills are searched here; a harness has no prompt templates or
+    /// themes to contribute.
+    pub extra: Vec<PathBuf>,
 }
 
 fn dedupe(directories: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -93,7 +98,13 @@ fn dedupe(directories: Vec<PathBuf>) -> Vec<PathBuf> {
 
 impl ResourcePaths {
     pub fn new(paths: TauPaths, cwd: impl Into<PathBuf>, project_enabled: bool) -> Self {
-        Self { paths, cwd: cwd.into(), project_enabled }
+        Self { paths, cwd: cwd.into(), project_enabled, extra: Vec::new() }
+    }
+
+    /// Add the highest-precedence layer, from a mounted harness.
+    pub fn with_extra(mut self, extra: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.extra = extra.into_iter().collect();
+        self
     }
 
     fn layered(&self, name: &str, with_agents: bool) -> Vec<PathBuf> {
@@ -112,7 +123,9 @@ impl ResourcePaths {
 
     /// Skill directories, lowest precedence first.
     pub fn skills_dirs(&self) -> Vec<PathBuf> {
-        self.layered("skills", true)
+        let mut directories = self.layered("skills", true);
+        directories.extend(self.extra.iter().cloned());
+        dedupe(directories)
     }
 
     /// Prompt template directories, lowest precedence first.
