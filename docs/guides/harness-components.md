@@ -326,6 +326,11 @@ Why a step ended is computed rather than recorded: `changed` (the successor diff
 its run delivered), `worse` (it differs and its run did less), or `unchanged` (it is the base again).
 `improve` exits 1 on the first and last of those two that lost.
 
+Each candidate is validated by the step itself — a skill nothing will ever open, a script that is
+named and not there, a plugin that names no extension — and the answer is written into its `diff.md`
+and handed to the composer as a warning. The brief also tells the session to run `tau harness validate`,
+but the step does not depend on `tau` being on a sandbox's PATH for the gate to hold.
+
 A probe is a weak check on purpose: one task, one run. `matched()` reports what differs instead of
 deciding whether the difference is acceptable, because with a sample of one that judgement is yours.
 And the model is not trusted with its own bookkeeping: each session must state what it changed and

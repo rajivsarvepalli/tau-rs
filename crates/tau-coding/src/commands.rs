@@ -64,6 +64,13 @@ pub const BUILTIN_COMMANDS: &[CommandSpec] = &[
     spec_with("system", "/system", "Show the active system prompt and where each part comes from.", &[], &["prompt", "instructions"]),
     spec_with("context", "/context [browse]", "Show the project instruction files in use.", &[], &["agents.md"]),
     spec_with("resources", "/resources", "Show loaded skills, prompt templates and diagnostics.", &[], &["diagnostics"]),
+    spec_with(
+        "harness",
+        "/harness [DIR | diff DIR]",
+        "Show the mounted harness, or one you name: every component, what it costs, what is wrong with it.",
+        &[],
+        &["components", "guardrails", "plugins", "skills", "subagents", "scripts", "validate"],
+    ),
     spec("reload", "/reload", "Reload skills, prompt templates, instructions and extensions."),
     spec("model", "/model [provider/model]", "Choose the active model."),
     spec("local", "/local [action]", "Discover, choose, or manage models on a local llama.cpp server."),

@@ -432,6 +432,7 @@ impl CodingSession {
                 lines.extend(self.diagnostics_text(None));
                 message(lines.join("\n"))
             }
+            "harness" => message(self.harness_text(args)?),
             "reload" => message(self.reload().await?.format()),
             "model" if args.is_empty() => open(Picker::Models),
             "model" => message(format!("Model: {}", self.set_model_spec(args).await?.key())),
@@ -526,6 +527,45 @@ impl CodingSession {
 }
 
 /// One line of `/resources`: the name, what it costs, and when that cost is paid.
+/// A harness as a page: every component, what it costs, and what is wrong with it. The order is the
+/// order the components are mounted in, so the always-on text a request pays for is at the top.
+pub(crate) fn harness_report(harness: &crate::harness::Harness) -> String {
+    use crate::harness::{ComponentKind, shown};
+
+    let mut lines = vec![format!("Harness: {}", shown(harness.root())), harness.cost().format()];
+    let mut problems = harness.validate();
+    problems.retain(|note| note.severity != crate::resources::Severity::Info);
+    for kind in ComponentKind::all() {
+        let components = harness.of_kind(kind);
+        if components.is_empty() {
+            continue;
+        }
+        lines.push(format!("\n{} ({}):", kind.as_str(), components.len()));
+        for component in components {
+            let cost = if component.is_always_on() { "every request" } else { "when used" };
+            let description = component.description.as_deref().unwrap_or("");
+            lines.push(format!(
+                "  {} · {} B · {cost}{}",
+                component.path,
+                component.bytes,
+                if description.is_empty() { String::new() } else { format!(" · {description}") }
+            ));
+        }
+    }
+    if lines.len() == 2 {
+        lines.push("\nNothing in it: a harness with no components changes nothing about a session.".to_owned());
+    }
+    if !problems.is_empty() {
+        lines.push(String::new());
+        for note in &problems {
+            lines.push(format!("  {}", note.format()));
+        }
+    }
+    lines.push(String::new());
+    lines.push("`tau harness validate|diff|run|improve <DIR>` for the same outside a session.".to_owned());
+    lines.join("\n")
+}
+
 fn resource_line(name: &str, tokens: u64, when: &str) -> String {
     format!("- {name} (about {} {when})", format_tokens(tokens))
 }

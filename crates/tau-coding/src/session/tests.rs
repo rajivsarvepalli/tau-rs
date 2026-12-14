@@ -3107,6 +3107,77 @@ async fn resources_says_what_is_loaded_and_what_it_will_cost() {
     assert!(instructions.contains("/context"), "and it says where to read the paths: {instructions}");
 }
 
+fn write_harness(root: &Path) -> PathBuf {
+    let harness = root.join("harness");
+    std::fs::create_dir_all(harness.join("skills/reconcile")).unwrap();
+    std::fs::write(harness.join("system-prompt.md"), "You finish the file the task names.\n").unwrap();
+    std::fs::write(harness.join("guardrails.md"), "Never force-push.\n").unwrap();
+    std::fs::write(harness.join("skills/reconcile/SKILL.md"), "---\ndescription: Reconcile two ledgers\ndisable-model-invocation: true\n---\n1. Read both.\n")
+        .unwrap();
+    harness
+}
+
+#[tokio::test]
+async fn harness_lists_what_a_mounted_harness_holds_and_what_it_costs() {
+    let fixture = fixture([]);
+    let harness = write_harness(&fixture.cwd);
+    let mut options = fixture.options();
+    options.harness = Some(harness.clone());
+    options.trust_override = Some(true);
+    let session = CodingSession::open(options).await.unwrap();
+
+    let CommandOutcome::Done(Some(said)) = session.run_command("/harness").await.unwrap() else { panic!("expected output") };
+    assert!(said.starts_with("Harness: "), "{said}");
+    assert!(said.contains("always on across 2 file(s)"), "the cost line is the first thing after the path: {said}");
+    assert!(said.contains("system-prompt.md · "), "{said}");
+    // Each component says when its cost is paid, which is the difference between a guardrail and a skill.
+    let guardrails = said.lines().find(|line| line.contains("guardrails.md")).unwrap_or_else(|| panic!("{said}"));
+    assert!(guardrails.contains("every request"), "{guardrails}");
+    let skill = said.lines().find(|line| line.contains("reconcile")).unwrap_or_else(|| panic!("{said}"));
+    assert!(skill.contains("when used"), "{skill}");
+    assert!(skill.contains("Reconcile two ledgers"), "and what its own file says about it: {skill}");
+    // The unreachable skill is said here too: `/harness` is where you look when the harness is not
+    // doing what it was written to do.
+    assert!(said.contains("nothing will ever open it"), "{said}");
+    assert!(said.contains("tau harness validate"), "it says where else to look: {said}");
+}
+
+#[tokio::test]
+async fn harness_names_a_directory_or_says_there_is_no_mount() {
+    let fixture = fixture([]);
+    let harness = write_harness(&fixture.cwd);
+    let session = CodingSession::open(fixture.options()).await.unwrap();
+
+    // Nothing is mounted, and that is said rather than an empty page: it is an answer, not a mistake.
+    let CommandOutcome::Done(Some(said)) = session.run_command("/harness").await.unwrap() else { panic!("expected output") };
+    assert!(said.contains("no harness is mounted"), "{said}");
+    assert!(said.contains("/harness path/to/harness"), "and it says what to do instead: {said}");
+    // Naming a directory works either way, because the questions are about the directory.
+    let CommandOutcome::Done(Some(said)) = session.run_command(&format!("/harness {}", harness.display())).await.unwrap() else { panic!("expected output") };
+    assert!(said.contains("guardrails.md"), "{said}");
+    let CommandOutcome::Done(Some(missing)) = session.run_command("/harness nowhere").await.unwrap() else { panic!("expected output") };
+    assert!(missing.contains("no harness at"), "it names the directory it could not read: {missing}");
+}
+
+#[tokio::test]
+async fn harness_diff_compares_the_mount_against_another_directory() {
+    let fixture = fixture([]);
+    let harness = write_harness(&fixture.cwd);
+    let other = harness.join("../other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("system-prompt.md"), "You finish the file the task names.\n").unwrap();
+    std::fs::write(other.join("memory.md"), "- The second column is the amount.\n").unwrap();
+    let mut options = fixture.options();
+    options.harness = Some(harness.clone());
+    options.trust_override = Some(true);
+    let session = CodingSession::open(options).await.unwrap();
+
+    let CommandOutcome::Done(Some(said)) = session.run_command(&format!("/harness diff {}", other.display())).await.unwrap() else { panic!("expected output") };
+    assert!(said.contains("+ memory.md [memory]"), "{said}");
+    assert!(said.contains("- guardrails.md"), "{said}");
+    assert!(said.contains("always-on cost"), "{said}");
+}
+
 #[tokio::test]
 async fn a_folder_full_of_skills_is_reported_rather_than_printed() {
     let fixture = fixture([]);
