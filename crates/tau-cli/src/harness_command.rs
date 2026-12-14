@@ -79,7 +79,7 @@ pub(crate) async fn run(
         "run" => task_run(paths, extensions, &root, other, &options, json).await,
         "improve" => improve(paths, extensions, &root, other, &options, json).await,
         "adopt" => adopt(&root, &options, json),
-        "library" => library(paths, &root, other.as_deref(), options.library_entries, json),
+        "library" => library(paths, &root, other.as_deref(), json),
         _ => {
             let harness = Harness::open(&root).map_err(|error| format!("{error}; `tau harness init` writes a skeleton"))?;
             match action {
@@ -210,7 +210,7 @@ fn replace(successor: &Path, base: &Path, label: &str, options: &Options, json: 
 /// Read and edit an improvement library: `library [DIR]` lists what is there,
 /// `library DIR SLUG` prints one entry, and `library DIR --retire SLUG --reason TEXT` moves it aside.
 /// Without a directory, the one `tau harness improve --library` would use.
-fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, entries: Option<usize>, json: bool) -> Result<ExitCode, String> {
+fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, json: bool) -> Result<ExitCode, String> {
     use tau_coding::harness::Library;
 
     let dir = if root.components().count() == 1 && root.display().to_string() == "." { Library::default_for(paths) } else { root.to_path_buf() };
@@ -264,7 +264,6 @@ fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, entries: Option<u
                 }
                 return Ok(ExitCode::FAILURE);
             }
-            let _ = entries;
             Ok(ExitCode::SUCCESS)
         }
     }
