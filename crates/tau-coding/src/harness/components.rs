@@ -256,7 +256,7 @@ impl Cost {
 pub struct HarnessError(pub String);
 
 impl HarnessError {
-    fn io(path: &Path, error: &std::io::Error) -> Self {
+    pub(crate) fn io(path: &Path, error: &std::io::Error) -> Self {
         Self(format!("could not read {}: {error}", shown(path)))
     }
 }
@@ -918,7 +918,7 @@ pub fn is_harness_like(root: &Path) -> bool {
 }
 
 /// Copy a directory: its files, and its directories including the empty ones a `.gitkeep` holds.
-fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_tree(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(destination)?;
     for entry in sorted_entries(source) {
         let name = match entry.file_name() {

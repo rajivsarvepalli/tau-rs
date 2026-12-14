@@ -376,19 +376,38 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect, check, compare or create a harness directory.
+    /// Inspect, check, or compare a harness directory, or run a task under one.
     Harness {
-        /// components, validate, diff, or init. Defaults to components. A first word that is a
-        /// directory is read as that directory, so `tau harness A B` compares two harnesses.
+        /// components, validate, diff, run, or init. Defaults to components. A first word that is
+        /// a directory is read as that directory, so `tau harness A B` compares two harnesses.
         #[arg(value_hint = clap::ValueHint::Other)]
         action: Option<String>,
-        /// The harness directory. Defaults to `harness` in the current directory, or to the
-        /// current directory itself when that already holds components.
+        /// What the action reads: a harness directory, or for `run` the task directory. Defaults
+        /// to `harness` in the current directory, or to the current directory itself when that
+        /// already holds components.
         #[arg(value_hint = clap::ValueHint::DirPath)]
         directory: Option<PathBuf>,
-        /// The harness to compare against, for `tau harness diff`.
+        /// The second directory: the harness to compare against for `diff`, the harness to run for
+        /// `run`.
         #[arg(value_hint = clap::ValueHint::DirPath)]
         other: Option<PathBuf>,
+        /// Where a run puts its workspaces, each holding its material, its session file and its
+        /// `execution.json`. Defaults to `runs` inside the task directory.
+        #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+        out: Option<PathBuf>,
+        /// What to call this run, which is the name of its workspace directory. Defaults to the
+        /// harness directory's name.
+        #[arg(long, value_name = "NAME", value_hint = clap::ValueHint::Other)]
+        label: Option<String>,
+        /// The model to run with, as `provider/model`. Without it, the model your settings name.
+        #[arg(long, value_name = "MODEL", value_hint = clap::ValueHint::Other)]
+        model: Option<String>,
+        /// Stop the run after this many model requests, the way `--max-turns` bounds a session.
+        #[arg(long, value_name = "TURNS")]
+        max_turns: Option<u32>,
+        /// Stop the run after this many whole seconds, the way `--timeout` does in print mode.
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<u64>,
         #[arg(long)]
         json: bool,
     },

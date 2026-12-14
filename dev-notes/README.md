@@ -4425,3 +4425,67 @@ suggestion.
 Try it: `mkdir -p /tmp/demo && cd /tmp/demo && tau harness init && tau harness validate && tau
 harness components`, then point a run at it: `tau --harness /tmp/demo/harness -p "what is mounted?"`
 and look at the first line of `/resources`.
+
+### 109. A task, a run, and a record of what happened
+
+A harness you cannot run is a folder of prose, and the improvement Harness^2 describes is built on
+running one: *Propose* edits, *Probe* them by executing the task again, *Compose* a successor from
+what the two runs did differently. There is no grader in that loop, so the contrast between two runs
+is the whole basis for saying an edit helped. That contrast is only evidence if the two runs were
+otherwise alike — which is a claim about code, not an intention — so this phase built the part that
+has to be honest first: a task, a workspace, a run, and a record.
+
+**`harness/task.rs`** is a request and its material: `task.md` verbatim, `source/` beside it. A task
+with an empty request is refused, because a pipeline that runs an agent against nothing will go on to
+call the result evidence. Nothing in a task is substituted or templated: a task that changes between
+two runs compares two different things.
+
+**`harness/run.rs`** stages the material into a fresh workspace, opens an ordinary `CodingSession`
+with the harness mounted, sends the request once, and writes two things: `session.jsonl` — the whole
+trajectory, an append-only session file that `/resume` and `tau -r` read like any other — and
+`execution.json`, the record. The session is not a special kind of session. `execute` takes the
+`SessionOptions` the *caller* built, which is why `tau harness run` and a print-mode run of the same
+task go out under the same provider, the same catalog and the same `TAU_FAKE_PROVIDER` script: the
+factoring is in `apply_scripted_provider`, shared rather than copied.
+
+Four decisions in the record are worth their lines:
+
+- **Outcome is read off the transcript, not inferred from the answer.** `completed`, `out of turns`,
+  `out of time`, `failed`, `cancelled`. A run cut off mid-work and a run that stopped when it was
+  done say different things about a harness, and `!record.outcome.finished()` is why the command
+  exits 1: a script that chains on `&&` should be chaining on "this harness saw the job through".
+- **A deliverable is a content difference, not a size difference.** The first version keyed the
+  inventory on byte counts, and `ledger.csv` going from `b,2` to `b,9` — same length — reported
+  "produced nothing". Files are now fingerprinted with SHA-256. The same bug would have made the
+  pipeline conclude that a candidate harness which fixed the file had changed nothing.
+- **"Produced nothing" is said out loud**, because the costliest failure on this work is a run that
+  writes no file and answers fluently anyway. `produced()` is one call and `format` prints `nothing`.
+- **The conditions travel with the record** — model, provider, turn budget, time limit, tool
+  restriction, whether skills and project instructions loaded, the extensions in the build — and
+  `matched(a, b)` returns the list of what else differed. A boolean would say "not comparable" and
+  leave you to find which of eight things drifted; the list is the actionable half.
+
+`Outcome::Cancelled` came out of the timeout path: a run that was interrupted ends with an aborted
+message, and calling that "failed" would blame the harness for the clock.
+
+**`tau harness run TASK [HARNESS]`** is the surface, and the second directory defaults to `harness`
+*inside the task* because a task that travels with its own harness is the common case. Positionals
+are `[ACTION] [DIRECTORY] [OTHER]`, filled left to right, so a word that names a directory is read as
+a directory — `tau harness A B` compares two — and that also means a typo like `componentz` is
+answered with the word it resembled rather than a list, through `tau_coding::closest`, which is public
+now because the command line needed the same answer the interface already gave.
+
+Five unit tests over the task and thirteen over a run, all on a scripted model, plus six
+end-to-end `tau-cli` tests that run the command as a process with `TAU_FAKE_PROVIDER` — including the
+turn-limit and timeout paths, which is where a record that lies about how a run ended would otherwise
+hide. One of them, `a_run_that_changes_the_material_is_recorded_as_changing_it`, is the SHA-256 case
+above: it edits a file to another eight-byte string and asserts the run is credited with it.
+
+Checked: `cargo test --workspace` (82 suites, 1180 tests), `cargo clippy --workspace --all-targets
+--locked -- -D warnings`, `cargo fmt --all --check`, `cargo doc` at the same five `tau-coding`
+warnings as main.
+
+Try it: make a directory with `task.md` saying "Add the totals to totals.md, using ledger.csv" and
+`source/ledger.csv` with two rows, then `tau harness run task` and read
+`task/runs/<harness>/execution.json`. Run it again with `--label second` under an edited harness and
+compare the two records — that pair is the thing the next phase has to read.

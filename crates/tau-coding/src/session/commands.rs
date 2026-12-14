@@ -47,6 +47,12 @@ fn context_line(file: &ContextFile, total: u64) -> String {
 
 impl CodingSession {
     /// Totals for the active branch, priced with the catalog.
+    /// The tool names the run was narrowed to, if it was: what `--tools` and `--no-tools` leave
+    /// behind, read back off the session that ran with them.
+    pub fn allowed_tools(&self) -> Option<Vec<String>> {
+        self.shared.options.allowed_tools.clone()
+    }
+
     pub fn stats(&self) -> SessionStats {
         let core = self.core();
         let pricing = |provider: &str, model: &str, prompt_tokens: u64| core.catalog.provider(provider).and_then(|entry| entry.cost_for(model, prompt_tokens));

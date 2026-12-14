@@ -225,18 +225,27 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
     if args.offline {
         options.config.offline = Some(true);
     }
-    if let Ok(script) = std::env::var(FAKE_PROVIDER_ENV) {
-        let text = std::fs::read_to_string(&script).map_err(|error| format!("could not read {script}: {error}"))?;
-        let provider = FakeProvider::from_json(&text).map_err(|error| error.to_string())?;
-        let (table, _) = Config::parse(FAKE_PROVIDER_TABLE, FAKE_PROVIDER_ENV).map_err(|error| error.0)?;
-        options.catalog = options.catalog.with_user_tables(table.providers).map_err(|error| error.0)?;
-        options.provider_override = Some(Arc::new(provider));
-        options.provider.get_or_insert_with(|| "fake".to_owned());
-        // A naming request would take the first scripted answer.
-        options.config.session_naming = Some(false);
-        options.config.offline = Some(true);
-    }
+    apply_scripted_provider(&mut options)?;
     Ok(options)
+}
+
+/// Point a session's model at a script, when `TAU_FAKE_PROVIDER` names one.
+///
+/// Print mode has always done this, and `tau harness run` has to do exactly the same: a scripted
+/// probe that only works in one of the two would mean the pipeline is tested against a model no
+/// real run uses. Naming is off because a naming request would take the first scripted answer, and
+/// discovery is off because there is no server to discover.
+pub(crate) fn apply_scripted_provider(options: &mut SessionOptions) -> Result<(), String> {
+    let Ok(script) = std::env::var(FAKE_PROVIDER_ENV) else { return Ok(()) };
+    let text = std::fs::read_to_string(&script).map_err(|error| format!("could not read {script}: {error}"))?;
+    let provider = FakeProvider::from_json(&text).map_err(|error| error.to_string())?;
+    let (table, _) = Config::parse(FAKE_PROVIDER_TABLE, FAKE_PROVIDER_ENV).map_err(|error| error.0)?;
+    options.catalog = options.catalog.clone().with_user_tables(table.providers).map_err(|error| error.0)?;
+    options.provider_override = Some(Arc::new(provider));
+    options.provider.get_or_insert_with(|| "fake".to_owned());
+    options.config.session_naming = Some(false);
+    options.config.offline = Some(true);
+    Ok(())
 }
 
 /// What is piped in, when something is.
