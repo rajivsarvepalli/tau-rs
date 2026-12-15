@@ -4756,7 +4756,7 @@ landed by its own journal-numbered commit, and every one is named in `docs/guide
 `tau-cli/tests/install.rs` installs — so removing them would break the tests that check the docs, which
 is the opposite of a cleanup.
 
-### 114. One search the core already had, and three demos that moved house
+### 115. One search the core already had, and three demos that moved house
 
 Two cleanups in one pass, asked for as one: drop what duplicates a feature, and stop presenting the
 teaching examples as features.
@@ -4801,13 +4801,13 @@ Try it: `ls extensions/examples/`. If you want those crates gone entirely rather
 so — it is doable, but it means re-pointing the guide's whole-file example at another crate, choosing a
 new install-test fixture, and rewriting the parity claim about the Python version's six.
 
-### 115. Three demos, one worked example
+### 116. Three demos, one worked example
 
-§114 moved `hello-tool`, `prompt-section` and `sidebar-status` under `extensions/examples/`. This folds
+§115 moved `hello-tool`, `prompt-section` and `sidebar-status` under `extensions/examples/`. This folds
 them into one crate, `extensions/examples/shapes`, which registers a tool, adds prompt text and publishes
 a status line — the three shapes, one file, one installable thing that nobody should install.
 
-**Why fold rather than delete.** §107 and §114 both stopped short of deleting them, and both were right
+**Why fold rather than delete.** §107 and §115 both stopped short of deleting them, and both were right
 about the reason: they are load-bearing in the documentation, not just mentioned by it.
 `the_guides_quote_code_that_compiles_and_runs` reads the crate and asserts the guide contains it line for
 line; `every_example_extension_exports_the_entry_point_install_needs` walks every example and checks it
@@ -4852,7 +4852,7 @@ Try it: `tau install extensions/examples/shapes`, then ask for a greeting and wa
 the prompt of every session you never use. That is the cost the guide is teaching, and now it costs one
 crate to demonstrate rather than three.
 
-### 116. An answer that arrives as a tool result
+### 117. An answer that arrives as a tool result
 
 `structured_output` had a bug worth writing down, because every layer of the system was individually
 reasonable and the result was that the answer vanished.
@@ -4910,3 +4910,101 @@ exactly as before.
 Try it: `TAU_FAKE_PROVIDER='[{"toolCalls":[{"name":"structured_output","arguments":{…}}]}]' tau -p "go"`.
 Before this it was silent with exit 0.
 
+### 118. A rebuild names the extension it cannot find
+
+A follow-up to §115, which is the kind of thing a cleanup only reveals afterwards.
+
+`recall` was deleted and three demos moved, which is fine for the repository. It is not fine for a
+`~/.tau/extensions/installed.json` on a machine that had them: the registry still names
+`extensions/recall`, and the directory is gone. `build()` reads every entry through `inspect()` with a
+`?`, so a rebuild died with `No such file or directory (os error 2)` from deep in `cargo metadata` — no
+name, no cause, no way out. And because that error happens before anything is built, *every* later
+rebuild fails the same way, including the one that would have carried the fix. A single `?` turned a
+deleted example into a permanently broken install.
+
+The check now runs before anything reads a manifest, and says which extension, which path, and the one
+command that clears it:
+
+```text
+tau: tau-ext-recall was installed from …/extensions/recall, which no longer exists.
+     Run `tau uninstall tau-ext-recall` to drop it, or install the replacement and it will take its place.
+```
+
+**Skipping it was the tempting answer, and wrong.** Continuing with the stale entry quietly would rebuild
+a `tau` missing whatever it was, and an installed extension is something the person *asked* the agent to
+have — `keep-secrets` disappearing because some other crate’s directory moved is a worse surprise than a
+rebuild that fails loudly. So it refuses, legibly, and leaves the registry untouched for them to read
+rather than tidying it behind their back.
+
+**What the test caught that I had wrong.** The first fixture put the stale ghost second in a registry whose
+first entry pointed at `/x/search`, a fake path every test in the file already uses. The check dutifully
+named `search`, and the assertion failed. That failure was worth more than the passing test would have
+been: an error that names the *wrong* extension is worse than one that names none, because the reader
+uninstalls the wrong thing. The fixture now makes the first entry a directory that exists, so the test
+proves the scan reaches the right one.
+
+**How far this actually reaches.** A session never rebuilds, so nobody's new session was at risk:
+`hand_over_to_installed_build` compares the registry's `builtFor` against the running version, prints a
+warning, and continues without extensions. `tau install <dir>` already failed clearly on a missing source
+path. Only `tau install` with no argument — rebuild-all — and `tau uninstall`, both of which you asked
+for, could reach the opaque error.
+
+Checked: `cargo test -p tau-cli --lib install` (15 passed), `cargo fmt --all --check`, and end-to-end on a
+real binary against a hand-written registry holding one deleted path: rebuild-all prints the message
+above, and the `tau uninstall tau-ext-recall` it suggests clears the block and rebuilds.
+
+Try it: `tau install` on a machine that ever had an example that has since left the tree. Before this it
+was `os error 2` and a shrug.
+
+### 119. A shell's own words are not the tool's output
+
+`a_timeout_kills_the_whole_process_group` failed on a loaded macOS runner and passed everywhere else:
+
+```text
+left:  "start\n/bin/bash: line 1:  4172 Killed: 9               sleep 6\n
+        /bin/bash: line 1:  4171 Killed: 9               sleep 30\n\nCommand timed out after 1.5 seconds"
+right: "start\n\nCommand timed out after 1.5 seconds"
+```
+
+The test asserted the whole message with `assert_eq!`. It had been adjusted once already for a loaded
+runner — the comment records the old 1.5 s margin being eaten — but the margin was never the problem.
+The tool kills the process *group*, which kills the background `sleep` as well as the shell, and if
+bash is scheduled before it dies it reaps the children it noticed die and prints a job notification for
+each. Those bytes go to stderr, the tool merges stderr and stdout into one text — correctly, that is what
+a person wants to see — and the notification lands in the middle of the message. Whether bash gets that
+much scheduling is a race, so the assertion was pinning a coin toss. Linux passes because bash 5 reports
+killed background jobs differently, and an idle machine passes because the shell dies before it notices.
+
+**The fix is to assert the frame, not the sentence in the middle.** The tool promises the output it
+captured and then the sentence saying why it stopped. What the shell says between those is the shell's
+business: `starts_with("start")`, `ends_with("Command timed out after 1.5 seconds")`, `timedOut` true,
+and the real promise — the background child never wrote its file — still checked by waiting out its
+six seconds.
+
+**Then a test that does not wait for the race.** The same message can be provoked instead of awaited, and
+the first provocation was itself wrong in a way worth recording. It used job control — `(sleep 6) &
+sleep 1; kill -9 %1; …` — because bash prints the notification for a job it reaps while still alive. On
+macOS's bash 3.2 that prints `Killed: 9` every time. On Linux's bash 5 it prints **nothing**, and the new
+test failed on ubuntu while macOS went green: a test built on the shell-version difference flakes in the
+opposite direction to the one it was written to catch. (It also needed a foreground command after the
+kill, since bash defers asynchronous notifications until it next reaps — `sleep 30` straight after the
+`kill` and the line never appears, so the test passes for the wrong reason entirely.)
+
+The line is written to stderr by the command itself now. That needs no shell cooperation, is the same on
+every platform, and still exercises the only part that is tau's: the tool merges the two streams into one
+text, so a line the tool did not write passes through it. Verified both ways — against the old exact
+assertion it fails locally with CI's message reproduced character for character; against the new one it
+passes in 1.5 seconds on a quiet machine.
+
+**What this generalises to.** Any assertion that pins a whole tool result pins the operating system's
+chatter as well as the tool's words: job-control lines, `cmd.exe` notices, locale, terminal width. The
+frame is stable and the middle is not, so the frame is what gets asserted — while the part that must not
+change, that the child did not survive, is checked by its effect and not by its wording.
+
+Checked: `cargo test --workspace` (1228 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`, the new test observed failing against the assertion it replaces, and
+CI: macOS went from failing to passing, which is what identified the race; ubuntu then failed the *new*
+test, which is what found the second bug.
+
+Try it: `cargo test -p tau-coding --lib a_line_about_a_killed` — 1.5 seconds, deterministic, for what used
+to need a loaded runner.

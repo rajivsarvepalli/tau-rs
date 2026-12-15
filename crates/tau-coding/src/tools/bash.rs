@@ -680,7 +680,16 @@ mod tests {
                 .await
                 .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert_eq!(error.message, "start\n\nCommand timed out after 1.5 seconds");
+        // Not `assert_eq!` on the whole message. Killing the group kills the background `sleep` too, and
+        // if the shell is scheduled before it dies it notices the children went and prints a job
+        // notification for each -- `/bin/bash: line 1: 4172 Killed: 9  sleep 6` -- which arrives on the
+        // pipe and lands in the text between `start` and the timeout sentence. That is bash speaking,
+        // not the tool, and whether it gets the chance to speak is a scheduling race: on a loaded macOS
+        // runner this test failed for weeks while passing on a quiet machine and on Linux, where bash 5
+        // does not report killed background jobs the same way. What the tool promises is the frame: the
+        // output it captured, then the sentence saying why it stopped. The middle belongs to the shell.
+        assert!(error.message.starts_with("start"), "{}", error.message);
+        assert!(error.message.ends_with("Command timed out after 1.5 seconds"), "{}", error.message);
         assert_eq!(error.details["timedOut"], true);
         // On Unix the command is stopped by killing its process group, so nothing reports an exit
         // code. Windows has no process groups: the shell is killed and answers with a code, and the
@@ -693,6 +702,37 @@ mod tests {
         // the child's own wait, so the file is missing because of the kill and not because of luck.
         tokio::time::sleep(Duration::from_millis(7_000)).await;
         assert!(!directory.path().join("leaked.txt").exists(), "the background child was killed with the group");
+    }
+
+    // Job control and `/dev/null` redirection are shell features; the Windows path runs `cmd.exe`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_line_about_a_killed_process_does_not_hide_the_timeout() {
+        // The failure above is a race, so the same message is provoked instead of waited for.
+        //
+        // The first attempt provoked it with job control — `(sleep 6) & kill -9 %1` — which makes macOS's
+        // bash 3.2 print `Killed: 9` and Linux's bash 5 print nothing at all. That is the same
+        // shell-version difference that made the original test flake, so a test built on it would flake
+        // in the other direction. The line is written to stderr here instead: what is under test is the
+        // tool's framing surviving text it did not write, and that does not need the shell's
+        // cooperation. It does need stderr, because the tool merges the two streams into one text, and a
+        // line that reads like a process dying is exactly the thing that might be mistaken for one.
+        //
+        // The promise: a line about a killed process must not be read as the command having ended. The
+        // timeout still owns the last word, and `timedOut` is still true. A tool result that merely
+        // looked like it finished is how a harness concludes a run completed when it was cut off.
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        let error = call(
+            &tool,
+            json!({"command": "echo start; echo '/bin/bash: line 1:  4172 Killed: 9               sleep 6' >&2; sleep 30", "description": "Noisy", "timeout": 1.5}),
+            context(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("Killed: 9"), "stderr reaches the same text as stdout: {error:?}");
+        assert!(error.message.ends_with("Command timed out after 1.5 seconds"), "and the timeout still closes the message: {error:?}");
+        assert_eq!(error.details["timedOut"], true);
     }
 
     #[tokio::test]
