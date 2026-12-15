@@ -341,6 +341,20 @@ fn build(paths: &TauPaths, registry: &mut Registry) -> Result<(), String> {
         return write_registry(paths, registry);
     }
     let tau_source = source_root()?;
+    // Say which extension is the problem, and how to get rid of it, before anything reads its
+    // manifest. A registry entry whose source has been deleted — an example removed from the repository,
+    // a machine that pulled a new version — is otherwise a raw `No such file or directory` from deep in
+    // `cargo metadata`, and it fails *every* rebuild from then on, not just the one that tripped over
+    // it. Nothing is dropped silently: an extension the person installed is a thing they asked the agent
+    // to have, and the ones that guard the filesystem must not vanish because a path moved.
+    if let Some(stale) = registry.extensions.iter().find(|installed| !installed.path.is_dir()) {
+        return Err(format!(
+            "{} was installed from {}, which no longer exists. Run `tau uninstall {}` to drop it, or install the replacement and it will take its place.",
+            stale.name,
+            stale.path.display(),
+            stale.name
+        ));
+    }
     let mut inspected = Vec::new();
     for installed in &registry.extensions {
         inspected.push((installed.clone(), inspect(&installed.path, &tau_source)?));
@@ -911,6 +925,30 @@ mod tests {
 
     fn search() -> Installed {
         Installed { name: "search".into(), source: "./search".into(), path: PathBuf::from("/x/search") }
+    }
+
+    #[test]
+    fn a_rebuild_says_which_extension_it_cannot_find_and_what_to_do() {
+        // An example removed from the repository leaves every `~/.tau` that had it installed pointing
+        // at a directory that is gone. Deep in `cargo metadata` that is "No such file or directory",
+        // and it fails every rebuild from then on — including the one that would have picked up the fix.
+        let directory = tempfile::tempdir().unwrap();
+        let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
+        let ghost = Installed { name: "tau-ext-recall".into(), source: "extensions/recall".into(), path: directory.path().join("gone").join("recall") };
+        // The first entry exists on disk; only the second is the ghost. A check that reported the
+        // wrong one would be as confusing as one that reported nothing.
+        let kept = Installed { path: directory.path().to_path_buf(), ..search() };
+        write_registry(&paths, &Registry { extensions: vec![kept, ghost.clone()], ..Default::default() }).unwrap();
+
+        let error = install(&paths, None, false).unwrap_err();
+        assert!(error.contains("tau-ext-recall"), "it has to name the extension, not just fail: {error}");
+        assert!(error.contains("no longer exists"), "{error}");
+        assert!(error.contains("tau uninstall tau-ext-recall"), "and say how to clear it: {error}");
+        // Refusing is the safe half of the answer: an extension the person installed is never dropped
+        // quietly, and `keep-secrets` disappearing because some *other* path moved is worse than a
+        // rebuild that fails loudly.
+        assert_eq!(read_registry(&paths).extensions.len(), 2, "the registry is left as it was, for the person to read");
+        assert!(!paths.extensions_dir().join("host").exists(), "no half-written host crate");
     }
 
     #[test]
