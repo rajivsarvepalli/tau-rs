@@ -39,6 +39,7 @@ pub(crate) struct Options {
     pub library: Option<PathBuf>,
     pub library_entries: Option<usize>,
     pub learn: bool,
+    pub no_adopt: bool,
 }
 
 pub(crate) async fn run(
@@ -221,7 +222,7 @@ fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, json: bool) -> Re
             let name = name.to_string_lossy().into_owned();
             let entry = library.get(&name).ok_or_else(|| format!("there is no entry `{name}` in {}", shown(&dir)))?;
             if json {
-                let value = serde_json::json!({
+                let mut value = serde_json::json!({
                     "slug": entry.slug,
                     "kind": entry.kind.as_str(),
                     "component": entry.component,
@@ -231,10 +232,33 @@ fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, json: bool) -> Re
                     "holds": entry.holds(),
                     "body": entry.body,
                     "evidence": entry.evidence,
+                    "harness": library.ships_a_tree(&name),
                 });
+                if library.ships_a_tree(&name) {
+                    let tree = library.tree_dir(&name);
+                    let files: Vec<String> = tau_coding::harness::Harness::open(tree.clone())
+                        .map(|harness| harness.components().iter().map(|component| component.path.clone()).collect())
+                        .unwrap_or_default();
+                    value["harnessFiles"] = serde_json::json!(files);
+                    value["harnessPath"] = serde_json::json!(tree.display().to_string());
+                }
                 say!("{}", serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_owned()));
             } else {
                 print!("{}", entry.render());
+                // An adoption is mostly its tree, and a reader of the entry has to be told the files are
+                // there and what to call to open one.
+                if library.ships_a_tree(&name) {
+                    let tree = library.tree_dir(&name);
+                    match tau_coding::harness::Harness::open(tree.clone()) {
+                        Ok(harness) => {
+                            say!("\n`{name}` ships {} component file(s) under {}:", harness.components().len(), shown(&tree));
+                            for component in harness.components() {
+                                say!("  {:<34} {}", component.path, component.description.as_deref().unwrap_or("(no description)"));
+                            }
+                        }
+                        Err(error) => say_aside!("error: this entry's harness does not open: {error}"),
+                    }
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -250,6 +274,7 @@ fn library(paths: &TauPaths, root: &Path, slug: Option<&Path>, json: bool) -> Re
                             "when": entry.when,
                             "applied": entry.applied,
                             "delivered": entry.delivered,
+                            "harness": library.ships_a_tree(&entry.slug),
                         })
                     })
                     .collect();
@@ -324,6 +349,9 @@ async fn improve(
         library: options.library.clone(),
         library_entries: options.library_entries.unwrap_or(6),
         extract: options.learn,
+        // Keeping the successor is the point of the library, so it is on whenever there is one — and a
+        // series adopts once, at the end, over the harness the task actually ended with.
+        adopt: options.library.is_some() && !options.no_adopt,
     };
 
     if rounds == 1 {
@@ -343,6 +371,13 @@ async fn improve(
                 say!("  {line}");
             }
             say!("  always-on cost: {:+} B", record.successor_always_on_delta);
+            if let Some(slug) = &record.adopted_into {
+                say!(
+                    "  adopted harness kept in the library as `{slug}` ({}): read it with `tau harness library {} {slug}`",
+                    tau_coding::harness::library::HARNESS,
+                    options.library.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
+                );
+            }
             for problem in &record.successor_problems {
                 say_aside!("warning: {problem}");
             }

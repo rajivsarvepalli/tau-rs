@@ -19,6 +19,115 @@ fn entry(slug: &str, kind: Kind, when: &str, applied: usize, delivered: usize) -
     }
 }
 
+/// A harness on disk, to adopt. Two components is enough to prove the tree came with it.
+fn tree_at(root: &std::path::Path) -> std::path::PathBuf {
+    let harness = root.join("adopted");
+    fs::create_dir_all(harness.join("skills/totals")).unwrap();
+    fs::write(harness.join("guardrails.md"), "Re-read the file you just wrote before answering.\n").unwrap();
+    fs::write(harness.join("skills/totals/SKILL.md"), "---\nname: totals\ndescription: Add up a column\n---\n\nSum the column, then write the total.\n")
+        .unwrap();
+    harness
+}
+
+#[test]
+fn an_adopted_entry_keeps_the_harness_and_the_index_says_where_it_is() {
+    // The paper's library is a library of harnesses, not of notes about them: "executable components
+    // are retained rather than summarised as prose" (D.2). A paragraph saying an earlier task used a
+    // checklist cannot be copied; the tree can.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    let slug = library.adopt("ledger-2024", &tree_at(root.path()), "cue: a task that adds up a column", "Add the totals to totals.md").unwrap();
+
+    assert_eq!(slug, "ledger-2024");
+    assert!(library.ships_a_tree("ledger-2024"), "the harness itself is in the entry");
+    assert_eq!(fs::read_to_string(library.tree_dir("ledger-2024").join("guardrails.md")).unwrap(), "Re-read the file you just wrote before answering.\n");
+    assert!(library.tree_dir("ledger-2024").join("skills/totals/SKILL.md").is_file(), "a whole skill directory, not a description of one");
+
+    let entry = library.get("ledger-2024").unwrap();
+    assert_eq!(entry.kind, Kind::Adoption);
+    assert!(entry.when.contains("adds up a column"), "retrieval matches on `when`: {entry:?}");
+    let index = fs::read_to_string(library.index_path()).unwrap();
+    assert!(index.contains("ledger-2024") && index.contains("ships `harness/`"), "the index names the path: {index}");
+    // The digest is what a step actually reads, so the path has to be in it.
+    let digest = library.digest(&crate::harness::library::query_words("totals column ledger"), 4);
+    assert!(digest.contains("Its harness is at"), "{digest}");
+    assert!(digest.contains("harness"), "{digest}");
+}
+
+#[test]
+fn a_step_is_handed_the_library_harnesses_as_files_it_can_read() {
+    // Staging is the difference between "an earlier task adopted a harness" and a directory the session
+    // can open. This checks the files land where the digest says they do.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    library.adopt("ledger-2024", &tree_at(root.path()), "cue: when adding up a column", "Add the totals").unwrap();
+    let chosen = library.consult(&crate::harness::library::query_words("totals column"), 4);
+    let into = root.path().join("run/context/library");
+    let staged = library.stage_trees(&chosen, &into).unwrap();
+
+    assert_eq!(staged, ["ledger-2024"]);
+    assert!(into.join("ledger-2024/harness/guardrails.md").is_file(), "copied where the digest points");
+    assert!(into.join("ledger-2024/harness/skills/totals/SKILL.md").is_file());
+    let digest = library.digest_for(&chosen, Some(&into));
+    assert!(digest.contains("context/library/ledger-2024/harness"), "the digest names the staged path: {digest}");
+}
+
+#[test]
+fn adopting_twice_over_the_same_task_replaces_the_tree_and_keeps_the_counters() {
+    // Round three's successor is the task's adopted harness, not a second entry beside round two's.
+    // Two trees under one slug would leave a reader unable to say which one the counters describe.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    library.adopt("ledger", &tree_at(root.path()), "first", "Add the totals").unwrap();
+    library.reinforce(&["ledger".to_owned()], true).unwrap();
+    let before = library.get("ledger").unwrap();
+    assert_eq!((before.applied, before.delivered), (1, 1), "{before:?}");
+
+    let second = root.path().join("adopted2");
+    fs::create_dir_all(&second).unwrap();
+    fs::write(second.join("guardrails.md"), "Second version.\n").unwrap();
+    library.adopt("ledger", &second, "second", "Add the totals").unwrap();
+
+    let after = library.get("ledger").unwrap();
+    assert_eq!((after.applied, after.delivered), (1, 1), "the counters survive a re-adoption: {after:?}");
+    assert_eq!(fs::read_to_string(library.tree_dir("ledger").join("guardrails.md")).unwrap(), "Second version.\n");
+    assert!(!library.tree_dir("ledger").join("skills").exists(), "the earlier tree is replaced, not merged on top of");
+}
+
+#[test]
+fn a_tree_with_nothing_in_it_is_refused() {
+    // An entry that advertises a harness and ships an empty directory teaches a later step to distrust
+    // the index, which is worse than not filing it.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    let empty = root.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(library.adopt("nothing", &empty, "", "a task").is_err());
+    assert!(library.get("nothing").is_none(), "a refused adoption files nothing");
+}
+
+#[test]
+fn a_library_written_before_entries_shipped_trees_is_still_read() {
+    // The old form is a bare `entries/<slug>.md`. Real libraries on real machines are shaped like that,
+    // and a store that silently drops them on upgrade is a store that forgets what was learned.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    let legacy = library.entry_legacy("reopen-the-file");
+    fs::write(&legacy, "---\nslug: reopen-the-file\nkind: invariant\ncomponent: guardrails\nwhen: the run answered unchecked\napplied: 4\ndelivered: 3\n---\n\nRe-open the file.\n").unwrap();
+
+    let (entries, broken) = library.list();
+    assert_eq!(entries.len(), 1, "the flat file is an entry: {broken:?}");
+    assert_eq!(entries[0].applied, 4);
+    assert!(!library.ships_a_tree("reopen-the-file"), "and it has no tree, which is fine");
+
+    // The first write migrates it, so one slug has exactly one home from then on.
+    library.reinforce(&["reopen-the-file".to_owned()], true).unwrap();
+    assert!(!legacy.exists(), "the flat file is gone once the entry has been written");
+    assert_eq!(library.get("reopen-the-file").unwrap().applied, 5, "and its counter is the one that moved");
+    let (entries, _) = library.list();
+    assert_eq!(entries.len(), 1, "one entry, not the same lesson twice");
+}
+
 #[test]
 fn an_entry_renders_and_parses_back_with_its_counters() {
     let original = entry("reopen-the-file", Kind::Invariant, "the run answered without checking what it wrote", 7, 6);
@@ -139,10 +248,13 @@ fn retiring_an_entry_moves_it_and_says_why() {
     library.add(&entry("reopen-the-file", Kind::Invariant, "the run answered unchecked", 9, 1)).unwrap();
     let path = library.retire("reopen-the-file", "tried nine times, held once").unwrap();
 
-    assert!(path.is_file());
+    // The entry moves as a unit: `retired/<slug>/`, holding `EXPERIENCE.md` and, when it had one, the
+    // harness beside it.
+    assert!(path.is_dir(), "an entry is a directory now: {}", path.display());
+    assert_eq!(path.file_name().unwrap().to_string_lossy(), "reopen-the-file");
     assert_eq!(path.parent().unwrap().file_name().unwrap().to_string_lossy(), "retired");
     assert!(library.get("reopen-the-file").is_none(), "a retired entry is not in the index");
-    let retired = Entry::parse("reopen-the-file", &fs::read_to_string(path).unwrap()).unwrap();
+    let retired = Entry::parse("reopen-the-file", &fs::read_to_string(path.join(EXPERIENCE)).unwrap()).unwrap();
     assert_eq!(retired.note, "tried nine times, held once");
     assert!(!fs::read_to_string(library.index_path()).unwrap().contains("reopen-the-file"));
     assert!(library.retire("nope", "gone").is_err(), "retiring a name that is not there is an error");
@@ -187,10 +299,11 @@ fn a_step_that_cited_nothing_leaves_the_library_alone() {
     let root = tempfile::tempdir().unwrap();
     let library = Library::create(root.path()).unwrap();
     library.add(&entry("reopen-the-file", Kind::Invariant, "the run answered unchecked", 3, 3)).unwrap();
-    let before = fs::read_to_string(library.entries().join("reopen-the-file.md")).unwrap();
+    let file = library.entry_file("reopen-the-file");
+    let before = fs::read_to_string(&file).unwrap();
 
     assert!(library.reinforce(&cited_in(&["kept -> guardrails -> it checked".to_owned()]), true).unwrap().is_empty());
-    assert_eq!(fs::read_to_string(library.entries().join("reopen-the-file.md")).unwrap(), before);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
 }
 
 #[test]

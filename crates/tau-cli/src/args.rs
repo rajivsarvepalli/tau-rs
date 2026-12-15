@@ -447,6 +447,11 @@ pub enum Command {
         /// out knowing more; it costs one editor session.
         #[arg(long)]
         learn: bool,
+        /// For `improve`: do not keep the successor in the library as this task's adopted harness. The
+        /// library is a library of harnesses, so keeping it is the default and needs `--library`; this
+        /// only turns it off, for a run whose tree you would not want a later task copying.
+        #[arg(long)]
+        no_adopt: bool,
         #[arg(long)]
         json: bool,
     },

@@ -576,6 +576,58 @@ async fn a_step_is_shown_the_library_and_reinforces_what_it_used() {
 }
 
 #[tokio::test]
+async fn the_successor_is_filed_in_the_library_as_the_tasks_adopted_harness() {
+    // §2.3 and D.2: "the pipeline retains the adopted harness", and an entry is "the full adopted tree
+    // of a task plus an EXPERIENCE.md". This is the whole point of the outer loop — the next task gets
+    // a harness it can copy a component out of, not a paragraph saying one existed.
+    let mut turns = task_run();
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", "kept -> tool guidance -> both candidates read the file"));
+    turns.extend(task_run());
+    let (record, root, _run) = step_with_library(turns.clone(), false).await;
+
+    let library = crate::harness::library::Library::open(&root.path().join("library"));
+    let slug = record.adopted_into.clone().expect("a step with a library files its successor there");
+    assert_eq!(slug, "task", "the entry is named for the task it was adopted on");
+    assert!(library.ships_a_tree(&slug), "the entry ships files, not only prose");
+    assert_eq!(
+        fs::read_to_string(library.tree_dir(&slug).join("tool-guidance.md")).unwrap(),
+        "# Tool guidance\n\nRead first.\n",
+        "the successor as it stands, component for component"
+    );
+    assert_eq!(library.get(&slug).unwrap().kind, crate::harness::library::Kind::Adoption);
+    // The seeded lesson is prose only, so there was nothing to stage into this run.
+    assert!(record.staged_library.is_empty(), "{:?}", record.staged_library);
+
+    // The next task's step is handed those files. That is the closed loop: task two's editors can read
+    // what task one ended with, and copy from it. `cycling` because the second step is a whole step and
+    // the script above is already consumed by the first.
+    let task2 = write_task(root.path());
+    let harness2 = write_harness(root.path());
+    let provider2 = FakeProvider::cycling(turns);
+    let base2 = scripted_options(root.path(), &provider2).unwrap();
+    let run2 = root.path().join("run2");
+    let config2 = ImproveConfig { library: Some(root.path().join("library")), library_entries: 5, ..ImproveConfig::default() };
+    let record2 = contrastive_step(&task2, &harness2, &run2, &base2, &config2).await.unwrap();
+
+    assert_eq!(record2.staged_library, ["task"], "the adoption from the first step is staged for the second");
+    assert!(
+        run2.join("context/library/task/harness/tool-guidance.md").is_file(),
+        "the files are where the digest says they are: {}",
+        run2.join("context/library").display()
+    );
+    let digest = fs::read_to_string(run2.join("context/library.md")).unwrap();
+    assert!(digest.contains("context/library/task/harness"), "and the digest names the path: {digest}");
+    assert!(
+        fs::read_to_string(run2.join("stages/propose-invariant-1.jsonl")).unwrap().contains("copy the component"),
+        "the brief tells the editor it may copy a whole component, not merely think about it"
+    );
+}
+
+#[tokio::test]
 async fn citing_an_entry_that_is_not_there_is_the_steps_error_not_its_silence() {
     let mut turns = task_run();
     turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));

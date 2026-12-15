@@ -648,15 +648,31 @@ fn a_step_with_a_library_reads_it_then_writes_what_it_learned() {
     assert!(digest.contains("`reopen-the-file`"), "{digest}");
     assert!(digest.contains("2/2"), "the counters are shown with the claim: {digest}");
 
-    // Using the entry moved it; writing a new one grew the library.
-    let after = std::fs::read_to_string(library.join("entries/reopen-the-file.md")).unwrap();
+    // Using the entry moved it; writing a new one grew the library. The seed above was written in the
+    // flat shape a library from before entries shipped harnesses has, and it is read from there fine —
+    // but the first write migrates it, so that one slug has one home and one set of counters.
+    assert!(!library.join("entries/reopen-the-file.md").exists(), "the flat file is migrated, not left beside its replacement");
+    let after = std::fs::read_to_string(library.join("entries/reopen-the-file/EXPERIENCE.md")).unwrap();
     assert!(after.contains("applied: 3"), "the citation should have counted: {after}");
     assert!(after.contains("delivered: 3"), "{after}");
-    assert!(library.join("entries/reopen-before-finishing.md").is_file());
+    assert!(library.join("entries/reopen-before-finishing/EXPERIENCE.md").is_file());
     assert!(std::fs::read_to_string(library.join("INDEX.md")).unwrap().contains("reopen-before-finishing"));
     // A fresh entry starts unproven, whatever the draft's front matter said.
-    let fresh = std::fs::read_to_string(library.join("entries/reopen-before-finishing.md")).unwrap();
+    let fresh = std::fs::read_to_string(library.join("entries/reopen-before-finishing/EXPERIENCE.md")).unwrap();
     assert!(fresh.contains("applied: 0") && fresh.contains("delivered: 0"), "{fresh}");
+    // And the successor itself is kept: the library is a library of harnesses, not of notes about them.
+    let adopted = library.join("entries/task/harness");
+    assert!(adopted.is_dir(), "the adopted tree is in the library at {}", adopted.display());
+    assert!(library.join("entries/task/EXPERIENCE.md").is_file(), "with its experience beside it");
+    assert!(std::fs::read_to_string(library.join("INDEX.md")).unwrap().contains("ships `harness/`"), "the index says which entries ship files");
+    // The next step gets those files handed to it, which is the whole point of keeping them.
+    let staged = run.join("context/library");
+    assert!(!staged.exists(), "this step was shown a prose-only library, so there was nothing to stage: {}", staged.display());
+
+    let shown = scratch.tau(&["harness", "library", library.to_str().unwrap(), "task"]);
+    assert_eq!(shown.status, 0, "{}{}", shown.stdout, shown.stderr);
+    let printed = shown.stdout.clone();
+    assert!(printed.contains("ships") && printed.contains("component file"), "the CLI names the files: {printed}");
 
     // And the library is readable as a thing.
     let listed = scratch.tau(&["harness", "library", library.to_str().unwrap()]);
