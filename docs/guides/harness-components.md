@@ -571,13 +571,51 @@ agent believed. A library entry is written afterwards, by a session whose only i
 what happened, and it carries the counters of what happened since. When they disagree, believe the
 counters.
 
-## What is not here yet
+## Against the paper
 
-The recursion is over **one task at a time**. Every round is chosen against the same request, so a
-series converges on that task, and four rounds of it is a fast way to overfit — `series.md` will show
-you always-on bytes climbing while the deliverables stop changing, which is the shape of that failure,
-but nothing detects it for you. There is no held-out task, no cross-task selection and no budget shared
-across rounds.
+This machinery is an implementation of *Harness^2: Recursive Agent Harnessing for an Open World*
+(arXiv:2610.14224), checked claim by claim rather than inspired by it. The table is what a reader who has
+read the paper needs: which claim is where, and which is not here.
+
+| The paper | Here |
+|---|---|
+| A harness is `H = (c1, …, cK)` of file components, `K = 8` (Fig. 2, Table 5) | `harness/components.rs`: eight `ComponentKind`s, five activation states, and the upstream file names accepted as aliases |
+| Each component is *mounted* into an existing agent runtime | `harness/mount.rs` — mounting is not a second runtime: prompt sections, skill search path, script list |
+| An execution record `e = (τ, y)`: trajectory and deliverable | `harness/run.rs` `ExecutionRecord` — a session file beside `execution.json`, deliverables fingerprinted by SHA-256 so `b,2 → b,9` counts as a change |
+| Candidates are probed "under matched model and environment configurations" | `run::matched(a, b)` returns the list of what differed, not a boolean |
+| One contrastive step `Φ(q, H, E; R) → (H′, e′, ξ)` (§2.2.1) | `improve::contrastive_step` returns the step record `ξ` — reference, candidates and probes, composition decisions, successor |
+| Two editor scopes: invariant and domain (ablation: removing scoping costs 2.9 / 3.7 points) | `improve::Dimension`, one brief per axis, sessions editing separate copies of the base |
+| Parallel recursion: `k` reference executions, `2k` candidates, `k` independent composers each receiving the whole pool (Eq. 2) | width `k` in all three places; `context/composers/compose-j/` |
+| Sequential recursion chains `k` steps, each conditioned on the accumulated history (Eq. 3) | `improve/series.rs`, with earlier checkpoints and `context/history.md` handed to each later composer |
+| A terminal **blind** selector over the executed states, ids anonymised, artifacts only (Prompt 5) | `improve/select.rs`, `--select`; one tool, `read`, and a choice that refuses an id it was not shown |
+| The library keeps the **adopted tree** plus `EXPERIENCE.md`, indexed; "executable components are retained rather than summarised as prose" (D.2) | `library/`: `entries/<slug>/EXPERIENCE.md` beside `entries/<slug>/harness/`, filed by the step rather than by a session |
+| Consult the library, then reinforce what was cited; "an entry's prose is an author's claim; its counters are what happened" | `Library::consult` / `digest_for` / `stage_trees` / `reinforce` — the counters move only from a step record |
+| Reflect after each task: edit-attribution rows with a `confounded` verdict, and **at most one** durable lesson (Prompt 6) | `library/extract.rs` parses `<edits>` and `<experience>`; `entries/<task>/EDITS.md` |
+| An invalid tree is retried **once** with the validator's message, then the stage inherits the tree it started from, and the fallback is recorded (D.2) | `improve::tree_after_repair` |
+| "A guard refuses to hand over any working directory that contains a grader verdict, rubric, or score" (D.2) | `harness/guard.rs`, checked where a task opens and where a harness is staged |
+| Every session receives its evidence as **files in a working directory**, not inlined in a prompt (D.2) | the run directory is the session's cwd; the brief names the one subtree it may edit |
+| Stock on-demand directories hold a placeholder **naming the lever** (D.1) | `tau harness init` writes a `README.md` per lever, which the scanner skips |
+
+**And what is not, said plainly.**
+
+- **C8 is not middleware here.** The paper's eighth component is `plugin/<name>.ts`, code interposed in the
+  tool loop outside the model's discretion. Tau compiles its extensions into the binary and loads nothing at
+  run time, so a `.md` plugin *declares* that an extension is in the loop and a `.ts` is reported as inert.
+  The lever's effect — behaviour the model cannot skim past — is real in Tau, but it is reached by building,
+  not by editing a harness.
+- **No verifier, and no numbers.** The paper's benchmarks grade outside the loop; nothing here grades at all.
+  Every test runs on a scripted provider. So every claim in this guide is that the *machinery* is the
+  paper's — `series.md` is an instrument for measuring the effect, and it has only ever been filled in by
+  scripted models. Read it as an instrument, not as a result.
+- **One task at a time.** Every round is chosen against the same request, so a series converges on that task
+  and four rounds of it is a fast way to overfit. `series.md` shows the shape of that failure — always-on
+  bytes climbing while deliverables stop changing — and nothing detects it for you. There is no held-out
+  task, no cross-task selection, no budget shared across rounds.
+- **Nothing adopts on its own.** `improve` leaves a successor beside the record of what it did; `adopt` is the
+  command that replaces your harness, so a person reads the diff first. The library is the same: `--library`
+  is somebody's decision.
+
+## What is not here yet
 
 Nothing adopts on its own. `improve` leaves a successor beside the record of what it did, and `adopt`
 is the command that replaces your harness, so that a person reads the diff first.
