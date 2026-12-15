@@ -620,6 +620,32 @@ fn step_plus(extra: &str) -> String {
 }
 
 #[test]
+fn a_task_carrying_its_own_answer_key_is_refused_before_any_model_is_asked() {
+    // D.2's guard, through the real binary. The message has to name the file and the way out, because the
+    // alternative reading of this failure is "tau is broken", and the person it happens to has their own
+    // directory in front of them and no reason to suspect the file they wrote themselves.
+    let scratch = Scratch::new();
+    let task = scratch.work().join("ledger");
+    std::fs::create_dir_all(task.join("source")).unwrap();
+    std::fs::write(task.join("task.md"), "Add the totals to totals.md, from ledger.csv.\n").unwrap();
+    std::fs::write(task.join("source/ledger.csv"), "a,1\nb,2\n").unwrap();
+    std::fs::write(task.join("source/answer_key.csv"), "total,3\n").unwrap();
+    let harness = write_small_harness(&scratch);
+
+    let ran = scratch.tau(&["harness", "run", task.to_str().unwrap(), harness.to_str().unwrap()]);
+    assert_eq!(ran.status, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stderr.contains("answer_key.csv"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("TAU_ALLOW_GRADING_MATERIAL"), "{}", ran.stderr);
+    assert!(!task.join("runs").exists(), "nothing was staged: {}", task.join("runs").display());
+
+    // Removing the file makes it an ordinary task again, so the refusal is traceable to one cause.
+    std::fs::remove_file(task.join("source/answer_key.csv")).unwrap();
+    let script = r#"[{"text":"Wrote it."}]"#;
+    let second = scratch.tau_scripted(script, &["harness", "run", task.to_str().unwrap(), harness.to_str().unwrap()]);
+    assert_eq!(second.status, 0, "{}{}", second.stdout, second.stderr);
+}
+
+#[test]
 fn a_step_with_a_library_reads_it_then_writes_what_it_learned() {
     let scratch = Scratch::new();
     let task = write_task(&scratch);

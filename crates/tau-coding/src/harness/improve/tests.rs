@@ -607,6 +607,24 @@ fn state_with_work(root: &std::path::Path, source: &str, files: &[(&str, &str)])
 }
 
 #[tokio::test]
+async fn a_step_refuses_a_harness_that_carries_a_mark_scheme() {
+    // The task is checked when it opens; the harness needs the same look, because an editor is handed
+    // `context/base_harness/` and a rubric arrives just as easily that way — a harness is a directory of
+    // files someone else wrote, and nothing in it is trusted.
+    let root = tempfile::tempdir().unwrap();
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    fs::write(harness.join("rubric.md"), "# Rubric\n\n10 points for the total.\n").unwrap();
+    let provider = FakeProvider::cycling([FakeTurn::text("unused")]);
+    let base = scripted_options(root.path(), &provider).unwrap();
+
+    let error = contrastive_step(&task, &harness, &root.path().join("run"), &base, &ImproveConfig::default()).await.unwrap_err();
+    assert!(error.contains("rubric.md"), "{error}");
+    assert!(error.contains("the harness"), "it says which directory tripped it: {error}");
+    assert!(!root.path().join("run/context/base_harness").exists(), "nothing was staged before the refusal");
+}
+
+#[tokio::test]
 async fn a_wide_step_samples_the_base_several_times_and_composes_several_successors() {
     // \u00a72.2.2, Eq. 2. Parallel recursion is not "more candidates" alone: it collects k reference
     // executions, then runs k *independent* composition sessions, each handed the whole pool and each

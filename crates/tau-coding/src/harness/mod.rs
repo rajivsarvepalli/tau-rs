@@ -15,6 +15,7 @@
 //! [`library`] is where the steps leave what they learned for the next task.
 
 pub mod components;
+pub mod guard;
 pub mod improve;
 pub mod library;
 pub mod mount;

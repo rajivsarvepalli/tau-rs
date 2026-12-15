@@ -450,6 +450,9 @@ impl RunDir {
     /// the run is self-contained: a later reader has the question, the evidence and the answer in
     /// one place, and the editor sessions are all pointed at the same path.
     pub fn create(task: &Task, harness: &Path, root: &Path) -> Result<Self, HarnessError> {
+        // The task was checked when it opened; the harness needs the same look, because an editor session
+        // is handed `context/base_harness/` too and a rubric can arrive that way just as easily.
+        crate::harness::guard::refuse_grading_material("the harness", harness).map_err(HarnessError)?;
         let run = RunDir { root: root.to_path_buf() };
         std::fs::create_dir_all(run.context()).map_err(|error| HarnessError(format!("could not create {}: {error}", run.context().display())))?;
         std::fs::create_dir_all(run.candidates()).map_err(|error| HarnessError(format!("could not create {}: {error}", run.candidates().display())))?;

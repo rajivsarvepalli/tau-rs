@@ -385,6 +385,24 @@ steps/series-1700000000/
 is the paper's default shape made available: a stronger model proposes and composes, the model that
 will actually run the work stays where it was.
 
+### A task may not carry its own answer
+
+One thing is refused before any session starts: a task directory, or a harness directory, that contains
+material reading like the answer to its own grading — `answer_key.json`, `rubric.md`, `reference_solution.py`,
+a `verdict`. The rule is the paper's (D.2): *"A guard refuses to hand over any working directory that contains
+a grader verdict, rubric, or score."*
+
+It matters here for two reasons at once. The loop's only evidence is the contrast between runs, so an answer
+key does not sharpen that evidence, it replaces it: the harness that comes out teaches nothing about the task.
+And a benchmark's held-out grading must not be reachable by a task-local process on the way to writing a
+harness, or the number at the end is not the number you think it is.
+
+Refusal is the default and it names the file. `TAU_ALLOW_GRADING_MATERIAL=1` says the file is genuinely your
+input — a finance task does legitimately ship `scores.csv`, and the matcher is deliberately restricted to
+names that do not occur in real input data, because a guard that cries wolf is a guard people switch off.
+`tau harness run` and `tau harness improve` both check the task when it opens and the harness before anything
+is staged, so nothing is copied and no tokens are spent before the refusal.
+
 ### A tree that will not mount is repaired once, then refused
 
 Every session in a step finishes by writing files, and a written tree can be broken in ways that are not
