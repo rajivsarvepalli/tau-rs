@@ -4981,14 +4981,20 @@ business: `starts_with("start")`, `ends_with("Command timed out after 1.5 second
 and the real promise — the background child never wrote its file — still checked by waiting out its
 six seconds.
 
-**Then a test that does not wait for the race.** The same message can be provoked: the command kills its
-own background job, so the shell is alive to report it. The first attempt put `sleep 30` straight after
-the `kill` and passed with no notification at all, for a reason worth knowing — bash prints asynchronous
-job notifications only when it next reaps, which happens when a *foreground* command completes, so the
-deferred line never made it out before the timeout killed the shell. A `sleep 0.5; echo after` in between
-makes it deterministic. That version, run against the old exact-equality assertion, fails locally with
-CI's shape reproduced character for character — which is the check that the test is guarding the thing it
-claims to guard, and not merely passing.
+**Then a test that does not wait for the race.** The same message can be provoked instead of awaited, and
+the first provocation was itself wrong in a way worth recording. It used job control — `(sleep 6) &
+sleep 1; kill -9 %1; …` — because bash prints the notification for a job it reaps while still alive. On
+macOS's bash 3.2 that prints `Killed: 9` every time. On Linux's bash 5 it prints **nothing**, and the new
+test failed on ubuntu while macOS went green: a test built on the shell-version difference flakes in the
+opposite direction to the one it was written to catch. (It also needed a foreground command after the
+kill, since bash defers asynchronous notifications until it next reaps — `sleep 30` straight after the
+`kill` and the line never appears, so the test passes for the wrong reason entirely.)
+
+The line is written to stderr by the command itself now. That needs no shell cooperation, is the same on
+every platform, and still exercises the only part that is tau's: the tool merges the two streams into one
+text, so a line the tool did not write passes through it. Verified both ways — against the old exact
+assertion it fails locally with CI's message reproduced character for character; against the new one it
+passes in 1.5 seconds on a quiet machine.
 
 **What this generalises to.** Any assertion that pins a whole tool result pins the operating system's
 chatter as well as the tool's words: job-control lines, `cmd.exe` notices, locale, terminal width. The
@@ -4996,7 +5002,9 @@ frame is stable and the middle is not, so the frame is what gets asserted — wh
 change, that the child did not survive, is checked by its effect and not by its wording.
 
 Checked: `cargo test --workspace` (1228 tests), `cargo clippy --workspace --all-targets --locked -- -D
-warnings`, `cargo fmt --all --check`, and the new test observed failing against the assertion it replaces.
+warnings`, `cargo fmt --all --check`, the new test observed failing against the assertion it replaces, and
+CI: macOS went from failing to passing, which is what identified the race; ubuntu then failed the *new*
+test, which is what found the second bug.
 
-Try it: `cargo test -p tau-coding --lib a_shells_own_message` — three seconds, deterministic, on a quiet
-machine, for what used to need a loaded runner.
+Try it: `cargo test -p tau-coding --lib a_line_about_a_killed` — 1.5 seconds, deterministic, for what used
+to need a loaded runner.

@@ -704,32 +704,34 @@ mod tests {
         assert!(!directory.path().join("leaked.txt").exists(), "the background child was killed with the group");
     }
 
-    // Job control — `%1`, `kill -9` — is a shell feature, and the Windows path runs `cmd.exe`.
+    // Job control and `/dev/null` redirection are shell features; the Windows path runs `cmd.exe`.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_shells_own_message_about_a_killed_child_does_not_hide_the_timeout() {
-        // The failure above is a race, so the same message is provoked instead of waited for. Two
-        // details make it deterministic. Bash prints an asynchronous job notification only when it next
-        // reaps, so the `kill -9 %1` is followed by a foreground command that finishes (`sleep 0.5;
-        // echo after`) — with `sleep 30` straight after the kill, the shell defers the line, never
-        // prints it, and the test passes for the wrong reason. And the notification goes to stderr,
-        // which the tool merges into the same text as stdout, so it has to survive that path too.
+    async fn a_line_about_a_killed_process_does_not_hide_the_timeout() {
+        // The failure above is a race, so the same message is provoked instead of waited for.
         //
-        // The point is that a line the *shell* wrote, saying a process was killed, must not be read as
-        // the command having ended by itself: the timeout still owns the last word and `timedOut` is
-        // still true. A tool result that merely looked like it finished is how a harness concludes a
-        // run completed when it was cut off.
+        // The first attempt provoked it with job control — `(sleep 6) & kill -9 %1` — which makes macOS's
+        // bash 3.2 print `Killed: 9` and Linux's bash 5 print nothing at all. That is the same
+        // shell-version difference that made the original test flake, so a test built on it would flake
+        // in the other direction. The line is written to stderr here instead: what is under test is the
+        // tool's framing surviving text it did not write, and that does not need the shell's
+        // cooperation. It does need stderr, because the tool merges the two streams into one text, and a
+        // line that reads like a process dying is exactly the thing that might be mistaken for one.
+        //
+        // The promise: a line about a killed process must not be read as the command having ended. The
+        // timeout still owns the last word, and `timedOut` is still true. A tool result that merely
+        // looked like it finished is how a harness concludes a run completed when it was cut off.
         let directory = tempfile::tempdir().unwrap();
         let tool = tool(directory.path());
         let error = call(
             &tool,
-            json!({"command": "echo start; (sleep 6) & sleep 1; kill -9 %1; sleep 0.5; echo after; sleep 30", "description": "Noisy", "timeout": 3.0}),
+            json!({"command": "echo start; echo '/bin/bash: line 1:  4172 Killed: 9               sleep 6' >&2; sleep 30", "description": "Noisy", "timeout": 1.5}),
             context(),
         )
         .await
         .unwrap_err();
-        assert!(error.message.contains("Killed"), "the shell's notification is in the output, as it was on the runner: {:?}", error.message);
-        assert!(error.message.ends_with("Command timed out after 3 seconds"), "and the timeout still closes the message: {:?}", error.message);
+        assert!(error.message.contains("Killed: 9"), "stderr reaches the same text as stdout: {error:?}");
+        assert!(error.message.ends_with("Command timed out after 1.5 seconds"), "and the timeout still closes the message: {error:?}");
         assert_eq!(error.details["timedOut"], true);
     }
 
