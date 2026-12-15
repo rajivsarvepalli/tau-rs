@@ -647,11 +647,6 @@ impl Harness {
     pub fn memory(&self) -> Option<String> {
         self.singleton(ComponentKind::Memory)
     }
-
-    pub fn tool_guidance(&self) -> Option<String> {
-        self.singleton(ComponentKind::ToolGuidance)
-    }
-
     /// The definitions under `subagents/`, in directory order.
     pub fn subagents(&self) -> Vec<SubagentDefinition> {
         let mut definitions = Vec::new();
@@ -705,36 +700,6 @@ impl Harness {
         copy_tree(&self.root, destination).map_err(|error| HarnessError(format!("could not copy the harness to {}: {error}", shown(destination))))?;
         Harness::open(destination)
     }
-
-    /// Write one file of the harness, creating the directories it needs. This is how a proposal
-    /// lands: an edit on disk *is* the candidate.
-    pub fn write_component(&self, path: &str, text: &str) -> Result<(), HarnessError> {
-        let target = self.root.join(path);
-        if !target.starts_with(&self.root) {
-            return Err(HarnessError(format!("{path} is outside the harness")));
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| HarnessError::io(parent, &error))?;
-        }
-        std::fs::write(&target, text).map_err(|error| HarnessError::io(&target, &error))?;
-        Ok(())
-    }
-
-    /// Remove one file, and the directory above it when it has become empty. Deleting the file is
-    /// how a component is taken out of a harness.
-    pub fn remove_component(&self, path: &str) -> Result<(), HarnessError> {
-        let target = self.root.join(path);
-        std::fs::remove_file(&target).map_err(|error| HarnessError::io(&target, &error))?;
-        if let Some(parent) = target.parent()
-            && parent != self.root
-            && parent.is_dir()
-            && sorted_entries(parent).is_empty()
-        {
-            let _ = std::fs::remove_dir(parent);
-        }
-        Ok(())
-    }
-
     /// What `other` changed against `self`, file by file. The pair is the evidence a composition
     /// is made of: a candidate is only worth its diff.
     pub fn diff(&self, other: &Harness) -> HarnessDiff {

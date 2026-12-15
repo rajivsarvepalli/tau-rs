@@ -4705,3 +4705,54 @@ say whether the effect survives contact with one. `series.md` is the instrument 
 round, outcome, always-on bytes, what was delivered — and it has only ever been filled in by scripted
 providers. Read it as a harness for measuring, not as a result.
 
+### 114. Nine functions that were written before they were needed
+
+A cleanup pass over the five harness phases, asking one question of every public item: who calls this?
+
+**Nine had no caller.** `Harness::write_component` and `Harness::remove_component`, `Harness::tool_guidance`,
+`StageOutcome::said_anything`, `improve::successor_components` and `improve::kept_base`,
+`library::kind_of`, `Kind::dimension`, and `Entry::trap`. All nine were written while the design was
+still being thought about — plausible API surface, documented, named as if load-bearing — and the code
+that arrived later went a different way.
+
+They are gone, and two doc sentences with them:
+
+- `harness/mod.rs` still said *"the step that proposes one is not here yet"* four phases after the step
+  landed. A module's own header is the last place a stale claim should sit, because it is what a new
+  reader trusts.
+- `Harness::write_component` was named in that same paragraph. The editors write files with the `write`
+  tool into a copy of the harness; nothing in the tree has ever written one through `Harness`.
+
+**Why they were all wrong in the same way.** `successor_components(diff)` was `diff.touched()`;
+`kept_base(diff)` was `diff.is_empty()`. Both are one-line aliases of a method that already existed, and
+neither was wrong — they just added a name for a thing that had one. `write_component` and
+`remove_component` are the speculative-API shape of the same mistake: written for the caller that was
+planned but never came, and kept because deleting working code feels like a risk. It is the reverse. An
+uncalled function is a promise nobody checks: it is not exercised by any test, its error paths are
+unverifiable, and the next reader has to work out from scratch whether it is used.
+
+`Entry::trap` was the one with a real argument to keep — a constructor for the kind of entry the library
+exists to hold. But traps arrive through the extraction session as markdown files, not through Rust
+constructors, so the only caller of `Entry::trap` would have been its own test. `Kind::Trap` the variant
+stays; it is parsed, rendered and asserted.
+
+**`tool_guidance()` is the interesting one.** It is the fourth member of a family — `system_prompt()`,
+`guardrails()`, `memory()`, `tool_guidance()` — and three of them are used while the fourth is not,
+because `mount.rs` reads all three standing sections in one loop over `singleton(kind)`. Deleting it
+leaves an asymmetric family, which is the kind of thing a reviewer reasonably asks about. The asymmetry
+is the answer: nobody needs to read tool guidance on its own, and a symmetric API that describes a
+symmetric need that does not exist is the thing worth being suspicious of.
+
+Checked: `cargo test --workspace` (1231 tests — unchanged, because dead code has no tests to lose),
+`cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all --check`. `cargo doc
+-p tau-coding` went from 5 warnings to 4: one of the five was `[`series`]` on a private module, added by
+§110 and missed by the gate, which does not run `cargo doc`.
+
+**No extension was removed.** The other half of this task asked what should not be in the tree, and the
+answer turned out to be nothing: all 23 extensions under `extensions/` predate the harness work, each
+landed by its own journal-numbered commit, and every one is named in `docs/guides/extensions.md` or
+`docs/upstream.md`. `hello-tool`, `prompt-section` and `sidebar-status` are load-bearing fixtures —
+`hello-tool`'s source is asserted line for line by `tau-coding/tests/docs.rs` and it is what
+`tau-cli/tests/install.rs` installs — so removing them would break the tests that check the docs, which
+is the opposite of a cleanup.
+

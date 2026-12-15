@@ -12,8 +12,8 @@
 //! Compose   one session reads every diff and every record, and emits the successor
 //! ```
 //!
-//! [`series`] runs these back to back: the successor of one step is the base of the next, which is
-//! where a harness starts to accumulate the edits that survived being run.
+//! [`improve_series`] runs these back to back: the successor of one step is the base of the next,
+//! which is where a harness starts to accumulate the edits that survived being run.
 //!
 //! The directory a step happens in is the evidence. Everything the successor was built from is a
 //! file inside it, and a person can open the run long after and check whether the reasoning held:
@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::harness::components::{ComponentKind, Harness, HarnessDiff, HarnessError, shown};
+use crate::harness::components::{Harness, HarnessError, shown};
 use crate::harness::run::{ExecutionRecord, Outcome, RunConfig, Workspace, execute};
 use crate::harness::task::Task;
 use crate::session::SessionOptions;
@@ -767,18 +767,6 @@ pub fn partition_notes(notes: &[String]) -> (Vec<Decision>, Vec<String>) {
     }
     (decisions, other)
 }
-
-/// Which components a step's successor touched, for a summary line.
-pub fn successor_components(diff: &HarnessDiff) -> Vec<ComponentKind> {
-    diff.touched()
-}
-
-/// Whether the successor is the base again, which is the step's way of saying the evidence did not
-/// carry any edit.
-pub fn kept_base(diff: &HarnessDiff) -> bool {
-    diff.is_empty()
-}
-
 /// What a step ended with, for a caller that only wants the outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepOutcome {
