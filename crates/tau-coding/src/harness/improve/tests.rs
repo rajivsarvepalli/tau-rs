@@ -13,7 +13,7 @@ use tau_ai::providers::fake::{FakeProvider, FakeTurn};
 
 use super::series::improve_series;
 use super::*;
-use crate::harness::run::matched;
+use crate::harness::run::{Deliverable, matched};
 use crate::testing::scripted_options;
 
 const SYSTEM_PROMPT: &str = "You are an agent that finishes the file the task names.\n";
@@ -573,6 +573,106 @@ async fn a_step_is_shown_the_library_and_reinforces_what_it_used() {
     let entry = crate::harness::library::Library::open(&root.path().join("library")).get("reopen-the-file").unwrap();
     assert_eq!((entry.applied, entry.delivered), (5, 5), "one citation, one delivery: {entry:?}");
     assert!(entry.evidence.contains(&"older-task@step-1".to_owned()), "the history survives the merge: {:?}", entry.evidence);
+}
+
+/// A workspace with one deliverable, as a finished run would leave it.
+fn state_with_work(root: &std::path::Path, source: &str, files: &[(&str, &str)]) -> State {
+    let workspace = root.join(source);
+    let work = workspace.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut record = crate::harness::run::blank_record(source);
+    record.workspace = workspace.display().to_string();
+    for (name, body) in files {
+        fs::write(work.join(name), body).unwrap();
+        record.deliverables.push(Deliverable { path: name.to_string(), bytes: body.len() as u64 });
+    }
+    record.answer = format!("{source} finished");
+    State { source: source.to_owned(), record }
+}
+
+#[tokio::test]
+async fn a_blind_choice_maps_an_anonymous_id_back_to_the_state_it_came_from() {
+    // The selector is shown ids and nothing else, so the only thing that can map its answer back to a
+    // harness is the pool the caller built. If that mapping went wrong, the series would adopt the wrong
+    // harness while reporting a confident choice — the one failure mode this whole stage has.
+    let root = tempfile::tempdir().unwrap();
+    let states =
+        vec![state_with_work(root.path(), "base", &[("totals.md", "total,9\n")]), state_with_work(root.path(), "round-1", &[("totals.md", "total,3\n")])];
+    let seed = 7u64;
+    let picked = crate::harness::improve::select::anonymous_id(seed, "round-1");
+    let provider = FakeProvider::new(vec![FakeTurn::text(format!(
+        "<why>DELIVERY: both wrote totals.md. FIDELITY: ledger.csv says b,2 so the total is 3.</why>\n\nchoice: {picked}\n"
+    ))]);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run_dir = root.path().join("select");
+    fs::create_dir_all(&run_dir).unwrap();
+
+    let selection = crate::harness::improve::select::select(&states, &run_dir, &base, &EditorConfig::default(), seed).await.unwrap();
+    assert_eq!(selection.chosen(), Some("round-1"), "the id resolved to the state it came from");
+    assert_eq!(selection.chosen_id, picked);
+    assert!(selection.fallback.is_none(), "{:?}", selection.fallback);
+    assert_eq!(selection.pool.len(), 2);
+    // What the selector read is on disk, so the choice can be audited — with the origin spelled out only
+    // in the record, never in the file it worked from.
+    let shown = fs::read_to_string(run_dir.join("context/candidates").join(format!("{picked}.md"))).unwrap();
+    assert!(shown.contains("total,3"), "{shown}");
+    assert!(!shown.contains("round-1"), "the candidate file must not name its own origin");
+    assert!(selection.why.contains("FIDELITY"), "{}", selection.why);
+}
+
+#[tokio::test]
+async fn the_selector_cannot_rewrite_the_answer_it_is_comparing() {
+    // A selector with a write tool stops comparing and starts producing: the pool would gain an artifact
+    // nobody ran, and the series would credit it to a harness that never made it. One tool, and the
+    // session finds that out the hard way.
+    let root = tempfile::tempdir().unwrap();
+    let states =
+        vec![state_with_work(root.path(), "base", &[("totals.md", "total,9\n")]), state_with_work(root.path(), "round-1", &[("totals.md", "total,3\n")])];
+    let seed = 11u64;
+    let picked = crate::harness::improve::select::anonymous_id(seed, "base");
+    let provider = FakeProvider::new(vec![
+        FakeTurn::tool_call("write", json!({"path": "improved.md", "content": "total,4\n"})),
+        FakeTurn::text(format!("<why>Both are short; the source decides.</why>\n\nchoice: {picked}")),
+    ]);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run_dir = root.path().join("select2");
+    fs::create_dir_all(&run_dir).unwrap();
+
+    let selection = crate::harness::improve::select::select(&states, &run_dir, &base, &EditorConfig::default(), seed).await.unwrap();
+    assert!(!run_dir.join("improved.md").exists(), "the write was not carried out");
+    assert_eq!(selection.chosen(), Some("base"), "and it still made a choice afterwards");
+    let transcript = fs::read_to_string(run_dir.join("stages/select.jsonl")).unwrap();
+    assert!(
+        transcript.contains("write") && transcript.contains("improved.md"),
+        "the attempt is in the record: a refusal that leaves no trace cannot be audited"
+    );
+    // The session asked, and the tool was not there to be asked. That is what `allowed_tools` means for a
+    // session, and why the restriction lives in the registry rather than in a prompt that hopes.
+    let refused =
+        transcript.lines().any(|line| line.contains(r#""toolName":"write""#) && line.contains(r#""isError":true"#) && line.contains("Available tools: read"));
+    assert!(refused, "the transcript should show the write being refused:\n{transcript}");
+}
+
+#[tokio::test]
+async fn a_series_that_asks_for_a_choice_records_one_even_when_the_choice_is_nonsense() {
+    // Selection is optional and can fail; the rounds and the rule's answer must survive either way. A
+    // bogus id is the realistic failure — a session that described an ideal artifact none of the runs made.
+    let root = tempfile::tempdir().unwrap();
+    let mut turns = whole_step();
+    turns.extend(whole_step());
+    let config = SeriesConfig { rounds: 1, select: true, select_seed: Some(3), ..SeriesConfig::default() };
+    let (record, out, _root) = series(turns, root, config).await;
+
+    let selection = record.selected.clone().expect("one round plus the base is two states, so a selection was attempted");
+    assert_eq!(selection.pool.len(), 2, "the base run and the round's successor: {:?}", selection.pool);
+    // The scripted model cannot name an id it was never told, so this is the fallback path — and the
+    // series keeps the answer the rule computed rather than defaulting to some arbitrary candidate.
+    assert!(selection.fallback.is_some(), "a choice that named nothing is recorded as such: {selection:?}");
+    assert!(!record.best_harness.is_empty(), "and the series still has a best harness");
+    let written = fs::read_to_string(out.join("series.md")).unwrap();
+    assert!(written.contains("Selected (blind)"), "{written}");
+    let json = fs::read_to_string(out.join("series.json")).unwrap();
+    assert!(json.contains("\"selected\""), "the record carries it too");
 }
 
 #[tokio::test]

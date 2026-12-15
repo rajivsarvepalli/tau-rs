@@ -47,14 +47,16 @@ use crate::harness::run::{ExecutionRecord, Outcome, RunConfig, Workspace, execut
 use crate::harness::task::Task;
 use crate::session::SessionOptions;
 
+mod select;
 mod series;
 mod stage;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use select::{SELECT, Selection, State, select};
 pub use series::{RoundRecord, SeriesConfig, SeriesRecord, improve_series};
 use stage::write_notes;
-pub use stage::{EditorConfig, StageOutcome, run_stage};
+pub use stage::{EditorConfig, StageOutcome, run_stage, run_stage_with_tools};
 
 pub use stage::EDITOR_TOOLS;
 

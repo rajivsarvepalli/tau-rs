@@ -10,7 +10,7 @@
 //! The series keeps every step it ran. A round that ended worse than its base is not deleted: it is
 //! the evidence for the next reader's judgement about how far to trust the rest.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -31,11 +31,20 @@ pub struct SeriesConfig {
     /// it is out of ideas about this task, and every further round costs four runs of it to say the
     /// same thing again.
     pub stop_when_stuck: bool,
+    /// Choose the delivered answer with a session that cannot see which harness made it. Off by default:
+    /// it costs a session, and the carry-forward rule already has a deterministic answer for which round
+    /// to keep. Turn it on when the rounds' *deliverables* differ in ways that rule cannot see — right
+    /// numbers, wrong shape — since that is exactly what a blind comparison is for.
+    pub select: bool,
+    /// The seed for the selector's anonymisation. `None` uses the series' own start time, which is
+    /// reproducible for a finished series; setting it makes a selection repeatable across runs, which is
+    /// what you want when the same comparison is being argued about afterwards.
+    pub select_seed: Option<u64>,
 }
 
 impl Default for SeriesConfig {
     fn default() -> Self {
-        Self { rounds: 1, improve: ImproveConfig::default(), stop_when_stuck: true }
+        Self { rounds: 1, improve: ImproveConfig::default(), stop_when_stuck: true, select: false, select_seed: None }
     }
 }
 
@@ -83,6 +92,9 @@ pub struct SeriesRecord {
     pub best_always_on_bytes: u64,
     /// How many task runs the series spent.
     pub task_runs: usize,
+    /// The blind choice, when one was made. Absent is the normal case: selection is asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<crate::harness::improve::Selection>,
 }
 
 impl SeriesRecord {
@@ -122,6 +134,12 @@ impl SeriesRecord {
                 None => " — the series changed nothing".to_owned(),
             }
         ));
+        if let Some(selection) = &self.selected {
+            out.push_str(&format!("\nSelected (blind): {}\n", selection.format()));
+            if !selection.why.is_empty() {
+                out.push_str(&format!("\n> {}\n", selection.why.replace('\n', "\n> ")));
+            }
+        }
         for round in &self.rounds {
             out.push_str(&format!("\n## Round {} — {}\n\n", round.round, round.outcome));
             out.push_str(&format!("{}\n", round.carried_because));
@@ -245,7 +263,9 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
     }
 
     let final_harness = crate::harness::components::Harness::open(&current).map_err(|error| error.to_string())?;
-    let best_round = rounds.iter().rev().find(|round| round.carried).map(|round| round.round);
+    let rule_round = rounds.iter().rev().find(|round| round.carried).map(|round| round.round);
+    let mut best_override: Option<String> = None;
+    let mut best_round_override: Option<usize> = None;
     // Adopt the state the series ended in. The experience text is the last round's, if it wrote one: the
     // later a round ran, the more nearly it describes this harness.
     if config.improve.adopt
@@ -263,17 +283,81 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
             eprintln!("tau: the adopted harness was not filed in the library: {error}");
         }
     }
+    // The blind choice, if it was asked for. The pool is the executed states that exist: the reference
+    // run under the harness the series *started* with, and one successor per round that was carried. That
+    // mix is the point — the paper's selector is told in advance that some answers came from the
+    // unmodified harness and that picking one is a valid outcome, which is the only way a comparison
+    // avoids favouring the thing that looks newest.
+    let mut selected = None;
+    if config.select {
+        let mut states: Vec<crate::harness::improve::State> = Vec::new();
+        let mut harnesses: Vec<(String, PathBuf)> = vec![("base".to_owned(), harness.to_path_buf())];
+        for round in &rounds {
+            let Ok(step) = crate::harness::improve::StepRecord::read(Path::new(&round.step)) else { continue };
+            if round.round == 1
+                && let Some(reference) = step.references.first()
+            {
+                states.push(crate::harness::improve::State { source: "base".to_owned(), record: reference.clone() });
+            }
+            if round.carried {
+                states.push(crate::harness::improve::State { source: format!("round-{}", round.round), record: step.successor.clone() });
+                harnesses.push((format!("round-{}", round.round), PathBuf::from(&round.successor_harness)));
+            }
+        }
+        if states.len() > 1 {
+            let select_dir = out_dir.join("select");
+            std::fs::create_dir_all(&select_dir).map_err(|error| format!("could not create {}: {error}", shown(&select_dir)))?;
+            // The seed is the series' own start, so re-reading a finished series sees the same ids.
+            let seed = config.select_seed.unwrap_or(started_at);
+            match crate::harness::improve::select::select(&states, &select_dir, base, &config.improve.editor, seed).await {
+                Ok(choice) => {
+                    // A choice moves the series' answer: `best_harness` is the harness whose artifact was
+                    // picked, not the last one the rule happened to carry.
+                    let mut choice = choice;
+                    if let Some(source) = choice.chosen() {
+                        if let Some((_, path)) = harnesses.iter().find(|(name, _)| name == source) {
+                            best_override = Some(shown(path));
+                            best_round_override = source.strip_prefix("round-").and_then(|word| word.parse().ok());
+                        }
+                        if let Some(state) = states.iter().find(|state| state.source == source) {
+                            choice = choice.with_deliverables(state.record.deliverables.iter().map(|item| item.path.clone()).collect());
+                        }
+                    }
+                    selected = Some(choice);
+                }
+                // A selection that could not run is reported in the record and does not undo the series:
+                // the rounds, their records and the rule's answer are all still there.
+                Err(error) => {
+                    selected = Some(crate::harness::improve::Selection {
+                        fallback: Some(error.clone()),
+                        chosen_source: String::new(),
+                        chosen_id: String::new(),
+                        why: String::new(),
+                        pool: Vec::new(),
+                        deliverables: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    let best_harness = best_override.unwrap_or_else(|| shown(&current));
+    let best_round = best_round_override.or(rule_round);
+    let best_always_on = crate::harness::components::Harness::open(&best_harness)
+        .map(|opened| opened.cost().always_on_bytes)
+        .unwrap_or_else(|_| final_harness.cost().always_on_bytes);
     let record = SeriesRecord {
         task: task.label(),
         started_from: shown(harness),
         out_dir: shown(out_dir),
         started_at,
         finished_at: crate::harness::run::now(),
-        best_harness: shown(&current),
+        best_harness,
         best_round,
-        best_always_on_bytes: final_harness.cost().always_on_bytes,
+        best_always_on_bytes: best_always_on,
         task_runs,
         rounds,
+        selected,
     };
     record.write(out_dir).map_err(|error| error.to_string())?;
     Ok(record)
