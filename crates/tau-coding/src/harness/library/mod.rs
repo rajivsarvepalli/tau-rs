@@ -8,10 +8,20 @@
 //!
 //! ```text
 //! library/
-//!   INDEX.md            every active entry, one line each; what a step is shown
-//!   entries/<slug>.md   front matter, then what was learned and when to reach for it
-//!   retired/<slug>.md   entries that stopped holding, kept rather than deleted
+//!   INDEX.md                       every active entry, one line each; what a step is shown
+//!   entries/<slug>/EXPERIENCE.md   front matter, then what was learned and when to reach for it
+//!   entries/<slug>/harness/        the harness that was adopted, in full
+//!   retired/                       entries that stopped holding, kept rather than deleted
 //! ```
+//!
+//! **An entry ships the harness itself, not a description of it.** The paper is blunt about this, and for
+//! a reason: *"an entry is the full adopted tree of a task plus an EXPERIENCE.md … executable components
+//! are retained rather than summarised as prose"* (D.2). A paragraph saying "a checklist of the columns
+//! before writing" cannot be copied, diffed, or mounted; the tree can, and reuse of whole components from
+//! earlier tasks is where most of the library's measured value comes from (Appendix E.2 counts how many
+//! adopted files were copied or adapted from the library, at up to 78%). So the tree is the entry and the
+//! prose is its annotation. A lesson with no tree — an invariant, a trap — is still an ordinary file,
+//! because there is nothing executable to keep.
 //!
 //! The counters are the part worth trusting, and the part that cannot be faked: `applied` and
 //! `delivered` are written by [`Library::reinforce`] from a step record, never by the session that
@@ -31,6 +41,11 @@ use crate::resources::parse_markdown_resource;
 pub const ENTRIES: &str = "entries";
 pub const RETIRED: &str = "retired";
 pub const INDEX: &str = "INDEX.md";
+/// The prose half of an entry that ships a harness. Named in capitals because the paper names it so,
+/// and because it sits beside `SKILL.md` and `AGENT.md` in trees a person reads.
+pub const EXPERIENCE: &str = "EXPERIENCE.md";
+/// Where an adopted tree lives inside its entry.
+pub const HARNESS: &str = "harness";
 
 /// What kind of claim an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -43,11 +58,15 @@ pub enum Kind {
     /// A trap: an edit that looked right and did not. Negative results are the reason this library
     /// exists as a separate store — a step that repeats a discarded mistake has learned nothing.
     Trap,
+    /// A harness that was adopted for a real task, kept whole beside the experience of why. This is the
+    /// only kind that ships files rather than only prose, and the only one a later step can copy a
+    /// component out of.
+    Adoption,
 }
 
 impl Kind {
-    pub fn all() -> [Kind; 3] {
-        [Kind::Invariant, Kind::Domain, Kind::Trap]
+    pub fn all() -> [Kind; 4] {
+        [Kind::Invariant, Kind::Domain, Kind::Trap, Kind::Adoption]
     }
 
     pub fn as_str(self) -> &'static str {
@@ -55,6 +74,7 @@ impl Kind {
             Self::Invariant => "invariant",
             Self::Domain => "domain",
             Self::Trap => "trap",
+            Self::Adoption => "adoption",
         }
     }
 
@@ -63,6 +83,7 @@ impl Kind {
             "invariant" | "agentic" => Some(Self::Invariant),
             "domain" => Some(Self::Domain),
             "trap" | "rejected" | "negative" => Some(Self::Trap),
+            "adoption" | "adopted" | "harness" => Some(Self::Adoption),
             _ => None,
         }
     }
@@ -199,32 +220,108 @@ impl Library {
         self.root.join(INDEX)
     }
 
+    /// The directory an entry owns, which is what holds its harness tree.
+    pub fn entry_dir(&self, slug: &str) -> PathBuf {
+        self.entries().join(slug)
+    }
+
+    /// The prose half of an entry in its directory form.
+    pub fn entry_file(&self, slug: &str) -> PathBuf {
+        self.entry_dir(slug).join(EXPERIENCE)
+    }
+
+    /// The flat form, which is what every library written before entries shipped trees looks like. It is
+    /// still read; new writes go to the directory form.
+    pub fn entry_legacy(&self, slug: &str) -> PathBuf {
+        self.entries().join(format!("{slug}.md"))
+    }
+
+    /// Where an entry's executable harness lives, whether or not it has one.
+    pub fn tree_dir(&self, slug: &str) -> PathBuf {
+        self.entry_dir(slug).join(HARNESS)
+    }
+
+    /// Whether this entry ships files a step could copy.
+    pub fn ships_a_tree(&self, slug: &str) -> bool {
+        crate::harness::components::Harness::open(self.tree_dir(slug)).map(|harness| !harness.components().is_empty()).unwrap_or(false)
+    }
+
     /// Every entry in `entries/`, by slug. A file that does not parse is returned as an error string
     /// alongside the ones that did: a library with a broken entry in it is a library whose next
     /// reader has to be told, not one that quietly gets shorter.
+    ///
+    /// Two shapes are read. A directory holding `EXPERIENCE.md` is the current form and may carry a
+    /// `harness/` beside it; a bare `<slug>.md` is what a library written before entries shipped trees
+    /// contains. If both exist for one slug the directory wins — `add` migrates, so a leftover flat file
+    /// is a stale copy, and listing it too would show one lesson twice with two sets of counters.
     pub fn list(&self) -> (Vec<Entry>, Vec<String>) {
-        let mut entries = Vec::new();
+        let mut by_slug: BTreeMap<String, Entry> = BTreeMap::new();
         let mut broken = Vec::new();
-        let Ok(read_dir) = std::fs::read_dir(self.entries()) else { return (entries, broken) };
-        let mut paths: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "md")).collect();
+        let Ok(read_dir) = std::fs::read_dir(self.entries()) else { return (Vec::new(), broken) };
+        let mut paths: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
         paths.sort();
+        // Directories first, so the precedence above is the map's insertion order rather than a rule
+        // someone has to remember when they edit this loop.
+        paths.sort_by_key(|path| if path.is_dir() { 0 } else { 1 });
         for path in paths {
-            let slug = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-            match std::fs::read_to_string(&path) {
+            let (slug, file) = if path.is_dir() {
+                match path.file_name() {
+                    Some(name) => (name.to_string_lossy().into_owned(), path.join(EXPERIENCE)),
+                    None => continue,
+                }
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                match path.file_stem() {
+                    Some(stem) => (stem.to_string_lossy().into_owned(), path.clone()),
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            if slug == EXPERIENCE || by_slug.contains_key(&slug) {
+                continue;
+            }
+            match std::fs::read_to_string(&file) {
                 Ok(text) => match Entry::parse(&slug, &text) {
-                    Ok(entry) => entries.push(entry),
-                    Err(error) => broken.push(format!("{}: {error}", shown(&path))),
+                    Ok(entry) => {
+                        by_slug.insert(slug, entry);
+                    }
+                    Err(error) => broken.push(format!("{}: {error}", shown(&file))),
                 },
-                Err(error) => broken.push(format!("{}: {error}", shown(&path))),
+                // A directory with no EXPERIENCE.md in it is not a broken library, it is an empty entry:
+                // a tree filed by hand, or an extraction interrupted between its two writes.
+                Err(_) if path.is_dir() => {
+                    if self.tree_dir(&slug).is_dir() {
+                        let entry = Entry {
+                            slug: slug.clone(),
+                            kind: Kind::Adoption,
+                            component: "harness".into(),
+                            when: String::new(),
+                            body: "(this entry shipped a harness and no experience)".into(),
+                            evidence: Vec::new(),
+                            applied: 0,
+                            delivered: 0,
+                            note: String::new(),
+                        };
+                        by_slug.insert(slug, entry);
+                    } else {
+                        broken.push(format!("{}: an entry directory with no {EXPERIENCE}", shown(&path)));
+                    }
+                }
+                Err(error) => broken.push(format!("{}: {error}", shown(&file))),
             }
         }
-        (entries, broken)
+        (by_slug.into_values().collect(), broken)
     }
 
     pub fn get(&self, slug: &str) -> Option<Entry> {
-        let path = self.entries().join(format!("{slug}.md"));
-        let text = std::fs::read_to_string(path).ok()?;
-        Entry::parse(slug, &text).ok()
+        for path in [self.entry_file(slug), self.entry_legacy(slug)] {
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(entry) = Entry::parse(slug, &text)
+            {
+                return Some(entry);
+            }
+        }
+        None
     }
 
     /// Write an entry, merging counters when its slug is already there. Two tasks learning the same
@@ -258,21 +355,40 @@ impl Library {
             }
             None => entry.clone(),
         };
-        let path = self.entries().join(format!("{}.md", merged.slug));
-        std::fs::write(&path, merged.render()).map_err(|error| format!("could not write {}: {error}", shown(&path)))?;
+        self.write_entry(&merged)?;
         self.write_index()?;
-        Ok(path)
+        Ok(self.entry_file(&merged.slug))
     }
 
     /// Move an entry to `retired/`, which is where a lesson that stopped holding goes to be read by
     /// the next person who wonders why this is not in the index.
+    ///
+    /// Returns the entry's directory in `retired/` — an entry is a directory now, prose and tree
+    /// together, and returning one half of it would make the caller guess at the other.
     pub fn retire(&self, slug: &str, reason: &str) -> Result<PathBuf, String> {
         let entry = self.get(slug).ok_or_else(|| format!("there is no entry `{slug}` in {}", shown(&self.entries())))?;
         std::fs::create_dir_all(self.retired()).map_err(|error| format!("could not create {}: {error}", shown(&self.retired())))?;
         let retired = Entry { note: reason.to_owned(), ..entry };
-        let path = self.retired().join(format!("{slug}.md"));
-        std::fs::write(&path, retired.render()).map_err(|error| format!("could not write {}: {error}", shown(&path)))?;
-        std::fs::remove_file(self.entries().join(format!("{slug}.md"))).map_err(|error| format!("could not remove the active copy: {error}"))?;
+        // The tree goes with it. An entry that stopped holding is exactly the thing a later reader wants
+        // to see whole, to work out whether it stopped holding because of the harness or the task.
+        let path = self.retired().join(slug);
+        std::fs::create_dir_all(&path).map_err(|error| format!("could not create {}: {error}", shown(&path)))?;
+        let experience = path.join(EXPERIENCE);
+        std::fs::write(&experience, retired.render()).map_err(|error| format!("could not write {}: {error}", shown(&experience)))?;
+        let source_tree = self.tree_dir(slug);
+        if source_tree.is_dir() {
+            let kept = crate::harness::components::Harness::open(source_tree.clone()).and_then(|harness| harness.copy_to(&path.join(HARNESS)));
+            if kept.is_err() {
+                // The entry is already filed in `retired/`; losing the tree is worth reporting and not
+                // worth failing the retirement over.
+                eprintln!("tau: retired {slug} without its harness tree, which could not be copied");
+            }
+        }
+        if self.entry_dir(slug).is_dir() {
+            std::fs::remove_dir_all(self.entry_dir(slug)).map_err(|error| format!("could not remove the active copy: {error}"))?;
+        } else {
+            let _ = std::fs::remove_file(self.entry_legacy(slug));
+        }
         self.write_index()?;
         Ok(path)
     }
@@ -286,7 +402,17 @@ impl Library {
         if entries.is_empty() {
             out.push_str("(nothing learned yet)\n");
         }
-        for line in index_lines(&entries) {
+        for line in index_lines(
+            &entries
+                .iter()
+                .map(|entry| {
+                    // Naming the path is the point: an index that says "an adopted harness is here" without
+                    // saying where is a claim a session cannot act on.
+                    let ships = self.ships_a_tree(&entry.slug);
+                    (entry.clone(), ships)
+                })
+                .collect::<Vec<(Entry, bool)>>(),
+        ) {
             out.push_str(&format!("- {line}\n"));
         }
         if !broken.is_empty() {
@@ -305,6 +431,113 @@ impl Library {
             std::fs::create_dir_all(&self.root).map_err(|error| format!("could not create {}: {error}", shown(&self.root)))?;
         }
         std::fs::write(self.index_path(), self.index_text()).map_err(|error| format!("could not write the index: {error}"))
+    }
+
+    /// Write one entry's prose in the directory form, and migrate away a legacy flat file for the same
+    /// slug. Every write of entry prose goes through here: two files for one slug means two counters, and
+    /// `reinforce` writing the flat one while `list` reads the directory one is how a library looks
+    /// healthy and counts nothing.
+    fn write_entry(&self, entry: &Entry) -> Result<(), String> {
+        let directory = self.entry_dir(&entry.slug);
+        std::fs::create_dir_all(&directory).map_err(|error| format!("could not create {}: {error}", shown(&directory)))?;
+        let path = self.entry_file(&entry.slug);
+        std::fs::write(&path, entry.render()).map_err(|error| format!("could not write {}: {error}", shown(&path)))?;
+        let legacy = self.entry_legacy(&entry.slug);
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(&legacy);
+        }
+        Ok(())
+    }
+
+    /// Copy an adopted harness into an entry, replacing whatever it held before. The tree is the
+    /// artifact the paper keeps, so this is the write that matters: everything else in the entry is a
+    /// claim about it.
+    ///
+    /// Returns the number of component files kept. A directory that is not a harness — no components at
+    /// all — is refused rather than filed, because an entry that advertises a tree and ships an empty
+    /// one teaches a later step to distrust the index.
+    pub fn attach_tree(&self, slug: &str, source: &Path) -> Result<usize, String> {
+        let harness = crate::harness::components::Harness::open(source).map_err(|error| format!("{slug}: {error}"))?;
+        let files = harness.components().len();
+        if files == 0 {
+            return Err(format!("{} has no components, so there is nothing to keep", shown(source)));
+        }
+        std::fs::create_dir_all(self.entry_dir(slug)).map_err(|error| format!("could not create {}: {error}", shown(&self.entry_dir(slug))))?;
+        let destination = self.tree_dir(slug);
+        if destination.exists() {
+            // Re-running a step over the same task replaces its adoption; keeping both would leave a
+            // reader unable to say which tree the counters describe.
+            std::fs::remove_dir_all(&destination).map_err(|error| format!("could not replace {}: {error}", shown(&destination)))?;
+        }
+        harness.copy_to(&destination).map_err(|error| format!("{slug}: {error}"))?;
+        Ok(files)
+    }
+
+    /// File the harness a task ended with, beside what the task's editors learned from it.
+    ///
+    /// Called by the step, not by a session. The tree exists whether or not a model wrote a sentence
+    /// about it, and the library's value in the paper's ablation comes from keeping it, so nothing about
+    /// this call depends on a model having cooperated.
+    /// The `when` line prefers the experience's own `cue:` — the reflector writes it as the *shape* of the
+    /// situation, deliberately not this task's facts ("Not this task's facts — the pattern", Prompt 6) —
+    /// because retrieval matches on it. Falling back to the task's request is worse at matching and says
+    /// so in the entry: a tree filed against one task's wording will fire on that task and little else.
+    pub fn adopt(&self, slug: &str, source: &Path, experience: &str, when: &str) -> Result<String, String> {
+        let files = self.attach_tree(slug, source)?;
+        let body = if experience.trim().is_empty() {
+            format!("The harness this task ended with, kept whole: {files} component files under `{HARNESS}/`. No experience was written for it.")
+        } else {
+            experience.trim().to_owned()
+        };
+        let entry = Entry {
+            slug: slug.to_owned(),
+            kind: Kind::Adoption,
+            component: "harness".to_owned(),
+            when: cue(experience).or_else(|| cue(when)).unwrap_or_else(|| "a task of this shape".to_owned()),
+            body,
+            evidence: Vec::new(),
+            applied: 0,
+            delivered: 0,
+            note: String::new(),
+        };
+        // `add` merges counters with any entry already filed under this slug, so re-adopting the same
+        // task keeps what earlier steps had accumulated.
+        self.add(&entry)?;
+        // `add` writes the prose; the tree has to be attached after it, because `add` may have migrated
+        // a flat file for this slug and the directory must exist first.
+        self.attach_tree(slug, source)?;
+        Ok(slug.to_owned())
+    }
+
+    /// Copy the trees of the entries a step is being shown into that step's directory, so an editor can
+    /// read a whole component and copy it, rather than being told in prose that one exists.
+    ///
+    /// The paper is explicit that sessions receive their evidence as files in a working directory and not
+    /// inlined into a prompt, and the reuse it measures is reuse of files. Returns the slugs staged.
+    pub fn stage_trees(&self, entries: &[Entry], into: &Path) -> Result<Vec<String>, String> {
+        let mut staged = Vec::new();
+        for entry in entries {
+            let source = self.tree_dir(&entry.slug);
+            if !source.is_dir() {
+                continue;
+            }
+            let destination = into.join(&entry.slug).join(HARNESS);
+            let harness = match crate::harness::components::Harness::open(source) {
+                Ok(harness) => harness,
+                Err(_) => continue, // A tree that will not open is the library's problem, reported by `list`.
+            };
+            if destination.exists() {
+                std::fs::remove_dir_all(&destination).map_err(|error| format!("could not replace {}: {error}", shown(&destination)))?;
+            }
+            if let Err(error) = harness.copy_to(&destination) {
+                // A library whose trees cannot be copied still has its prose to offer, and a step should
+                // not die over a directory it could not read.
+                eprintln!("tau: could not stage the library entry {}: {error}", entry.slug);
+                continue;
+            }
+            staged.push(entry.slug.clone());
+        }
+        Ok(staged)
     }
 
     /// What a step is shown: the entries whose `when` line speaks to this task, ranked above the
@@ -336,6 +569,14 @@ impl Library {
     /// new library and should look like it in the run directory.
     pub fn digest(&self, words: &[String], limit: usize) -> String {
         let entries = self.consult(words, limit);
+        self.digest_for(&entries, None)
+    }
+
+    /// The digest for entries already chosen, saying where their harnesses were staged. [`Self::digest`]
+    /// cannot know that — the files are placed by the step, into its own directory — and an editor told
+    /// "an earlier task adopted a harness" with no path to it would have to guess, so the paths are said
+    /// at the one place the editor reads.
+    pub fn digest_for(&self, entries: &[Entry], staged_at: Option<&Path>) -> String {
         if entries.is_empty() {
             return "The library is empty, or nothing in it speaks to this task. Everything the step \
                     learns here is the first of its kind.\n"
@@ -353,12 +594,22 @@ impl Library {
                 applied => format!("{}/{} held", entry.delivered, applied),
             };
             out.push_str(&format!(
-                "### `{}` — {} ({record})\n\n*Reach for it when:* {}\n\n{}\n\n",
+                "### `{}` — {} ({record})\n\n*Reach for it when:* {}\n\n{}\n",
                 entry.slug,
                 entry.kind.as_str(),
                 entry.when,
                 entry.body.trim()
             ));
+            // A tree is not prose: it can be read file by file and copied whole, and reusing a component
+            // that already survived a task is cheaper than proposing one from scratch.
+            if self.ships_a_tree(&entry.slug) {
+                let where_ = match staged_at {
+                    Some(root) => format!("{}/{}", shown(&root.join(&entry.slug)), HARNESS),
+                    None => shown(&self.tree_dir(&entry.slug)),
+                };
+                out.push_str(&format!("\n*Its harness is at* `{where_}` — read it, and copy a component from it if it fits.\n"));
+            }
+            out.push('\n');
         }
         out
     }
@@ -382,7 +633,9 @@ impl Library {
         for slug in cited {
             let Some(entry) = self.get(slug) else { continue };
             let bumped = Entry { applied: entry.applied + 1, delivered: if delivered { entry.delivered + 1 } else { entry.delivered }, ..entry.clone() };
-            std::fs::write(self.entries().join(format!("{slug}.md")), bumped.render()).map_err(|error| format!("could not update {slug}: {error}"))?;
+            // Written whole rather than through `add`, which merges prose and keeps the counters it found
+            // — and this *is* the counter update, computed from what was just read.
+            self.write_entry(&bumped).map_err(|error| format!("could not update {slug}: {error}"))?;
             updated.push(format!("{slug}: {} applied, {} delivered", bumped.applied, bumped.delivered));
         }
         self.write_index()?;
@@ -409,12 +662,37 @@ pub fn cited_in(notes: &[String]) -> Vec<String> {
 }
 
 /// The index lines, best first: held-and-used entries, then the rest, each group alphabetical.
-fn index_lines(entries: &[Entry]) -> Vec<String> {
+/// The `cue:` of a block of experience, as a `when` line. Written so a reflector can supply the field
+/// on either side of a colon, in prose or in front matter, and a step still gets a generalisable key.
+fn cue(text: &str) -> Option<String> {
+    const KEYS: [&str; 3] = ["cue", "reach for it when", "when"];
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('#').trim();
+        // Split on the colon of the *original* line and compare the key case-folded. Slicing by the
+        // byte length of a lowercased prefix would go wrong on the few characters whose lowercase is
+        // not the same length, and a cue is exactly the kind of line that arrives with odd casing.
+        let Some((key, value)) = line.split_once(':') else { continue };
+        if !KEYS.iter().any(|wanted| key.trim().eq_ignore_ascii_case(wanted)) {
+            continue;
+        }
+        let value = value.trim().trim_matches(|c: char| c == '`' || c == '"').trim();
+        if !value.is_empty() {
+            return Some(one_line(value));
+        }
+    }
+    None
+}
+
+fn index_lines(entries: &[(Entry, bool)]) -> Vec<String> {
     let mut by: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    let mut sorted: Vec<&Entry> = entries.iter().collect();
-    sorted.sort_by(|left, right| right.delivered.cmp(&left.delivered).then_with(|| left.slug.cmp(&right.slug)));
-    for entry in sorted {
-        by.entry(entry.kind.as_str()).or_default().push(entry.summary());
+    let mut sorted: Vec<&(Entry, bool)> = entries.iter().collect();
+    sorted.sort_by(|left, right| right.0.delivered.cmp(&left.0.delivered).then_with(|| left.0.slug.cmp(&right.0.slug)));
+    for (entry, ships) in sorted {
+        let line = match ships {
+            true => format!("{} — ships `{HARNESS}/`", entry.summary()),
+            false => entry.summary(),
+        };
+        by.entry(entry.kind.as_str()).or_default().push(line);
     }
     let mut out = Vec::new();
     for kind in Kind::all() {

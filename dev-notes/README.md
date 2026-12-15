@@ -5008,3 +5008,67 @@ test, which is what found the second bug.
 
 Try it: `cargo test -p tau-coding --lib a_line_about_a_killed` — 1.5 seconds, deterministic, for what used
 to need a loaded runner.
+
+### 120. The library kept the harness, not just the note about it
+
+Re-reading Harness^2 against the implementation, one sentence in Appendix D.2 said the thing plainly and
+we had built around it: *"an entry is the full adopted tree of a task plus an EXPERIENCE.md … executable
+components are retained rather than summarised as prose."* Our library had the prose and not the tree. The
+paper's ablation makes this its single largest component — removing the library costs 3.1 and 1.8 points,
+more than removing scoped editors or composition — and Appendix E.2 measures reuse *of files*: up to 78%
+of adopted component files in one area were copied or adapted from an earlier entry. You cannot get that
+number, or that behaviour, out of a paragraph saying a checklist once helped.
+
+So `entries/<slug>/` is a directory now: `EXPERIENCE.md` plus `harness/`, the successor as it stands. The
+step files it, not the session — a harness the loop chose is a fact about the run, and keeping it must not
+depend on a model bothering to describe it. And the next step is handed the files: consulted entries' trees
+are copied into the run at `context/library/<slug>/harness/`, the digest names that path, and the brief
+says *copy the component* rather than rewrite its idea from memory. Staged trees are recorded in the step
+record (`staged_library`) because "what the step was told going in" includes the files it was handed.
+
+**A `?` that had been hiding a silent failure.** `reinforce` wrote its counter bump to
+`entries/<slug>.md` while the new `list()` read `entries/<slug>/EXPERIENCE.md` and preferred it. The
+function returned `"reopen-the-file: 4 applied, 4 delivered"` — a *success string* computed from the number
+it meant to write — while the entry on disk still said 3. Every caller would have believed it. That is the
+shape of the bug a dual-format reader invites, and the fix is not a second `if` but one writer: every entry
+write goes through `write_entry`, which writes the directory form and removes the legacy file, so a slug has
+one home and one set of counters. `a_library_written_before_entries_shipped_trees_is_still_read` pins both
+halves — old libraries are read (a store that drops them on upgrade forgets what was learned) and migrated
+on first write, so the two counters can never diverge again.
+
+**The order of the tail mattered more than the code in it.** The adoption was written first, before the
+extraction session ran, so `00-adopted.md` — the reflector's annotation of this task's tree — did not exist
+yet and every adoption was filed unlabelled. Nothing failed; the entry just had a sentence of our own
+making where the experience should have been. Now: reflect, adopt with what it wrote, then file the prose
+lessons, and `ingest` skips the annotation draft rather than filing it a second time under a second slug.
+
+**`when` is the cue, so the cue should be the generalisable line.** The first version filed the *task's
+request* as the adoption's `when`, which retrieves by accident: it fires on that task's wording and little
+else. Prompt 6 is explicit that the cue is "the SHAPE OF SITUATION … Not this task's facts — the pattern".
+`adopt` now takes the `cue:` from the experience when the reflector wrote one and falls back to the request
+only otherwise. Small, and the difference between a library that helps the next task and one that only
+remembers the last.
+
+**Retirement moves the unit.** An entry is a directory, so `retire` returns the directory and takes the tree
+with it — a lesson that stopped holding is exactly what a later reader wants to see whole, to work out
+whether it was the harness or the task. Losing the tree is reported and does not fail the retirement; the
+entry is already filed, and half a move beats a rolled-back one.
+
+Nine tests: six in `library/tests.rs` (tree kept and indexed, trees staged where the digest points,
+re-adoption replaces the tree and keeps the counters, an empty tree refused, the legacy shape read and
+migrated, `retired/` holding the unit) and three in `improve/tests.rs` / `tau-cli/tests/harness.rs` for the
+step filing its successor and a second step receiving it as files, end to end through the real binary. The
+step-level test was checked against the feature: with `adopt` and `stage_trees` disconnected it fails at the
+adoption assertion, and it also catches the brief wording, since a session told a tree exists but not that
+it may copy one will not.
+
+Also: `--no-adopt`, because a rehearsal series or a private task should not leave its tree behind; the
+index marks the entries that ship files; `tau harness library DIR SLUG` lists what an adoption contains; and
+the guide and CLI reference say both.
+
+Checked: `cargo test --workspace` (1234 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `tau harness improve task harness --library lib` twice — once, then `ls lib/entries/*/harness`, then
+again with a different task and read `steps/step-*/context/library.md`. The second run's digest names files
+it was given. Before this, it named none.

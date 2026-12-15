@@ -20,6 +20,10 @@ use crate::session::SessionOptions;
 /// The brief the extraction session reads.
 pub const EXTRACT: &str = include_str!("prompts/extract.md");
 
+/// The one draft the reflector writes about the task as a whole. Its prose annotates the harness the
+/// step files beside it; it is not filed as a lesson of its own.
+pub const ADOPTION_DRAFT: &str = "00-adopted";
+
 /// Where a session's draft entries go, and where [`ingest`] reads them from.
 pub fn draft_dir(run_dir: &Path) -> PathBuf {
     run_dir.join("context/entries")
@@ -59,6 +63,12 @@ pub fn ingest(library: &Library, run_dir: &Path, provenance: &str) -> Result<(Ve
     for path in paths {
         let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
         if stem.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        if stem == ADOPTION_DRAFT {
+            // The task's own entry: filed by the step, which has the successor harness in hand and can
+            // copy the tree. Filing it here as well would put two entries under two slugs for one task,
+            // and the second would have no tree to go with it.
             continue;
         }
         let text = match std::fs::read_to_string(&path) {

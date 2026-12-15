@@ -166,11 +166,15 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
     let mut current = harness.to_path_buf();
     let mut rounds: Vec<RoundRecord> = Vec::new();
     let mut task_runs = 0usize;
+    // A round does not adopt. The library keeps the harness the task *ended* with, and a round that
+    // was not carried forward is not that; adoption happens once, after the loop, over `current`.
+    let mut round_config = config.improve.clone();
+    round_config.adopt = false;
 
     for round in 1..=config.rounds.max(1) {
         let step_dir = out_dir.join(format!("step-{round}"));
         let current_harness = crate::harness::components::Harness::open(&current).map_err(|error| error.to_string())?;
-        let result = contrastive_step(task, &current, &step_dir, base, &config.improve).await;
+        let result = contrastive_step(task, &current, &step_dir, base, &round_config).await;
         let record = match result {
             Ok(record) => record,
             Err(error) => {
@@ -242,6 +246,23 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
 
     let final_harness = crate::harness::components::Harness::open(&current).map_err(|error| error.to_string())?;
     let best_round = rounds.iter().rev().find(|round| round.carried).map(|round| round.round);
+    // Adopt the state the series ended in. The experience text is the last round's, if it wrote one: the
+    // later a round ran, the more nearly it describes this harness.
+    if config.improve.adopt
+        && let Some(library) = config.improve.library.as_deref().map(crate::harness::library::Library::open)
+    {
+        let experience = rounds
+            .last()
+            .and_then(|round| {
+                std::fs::read_to_string(Path::new(&round.step).join(format!("context/entries/{}.md", crate::harness::library::extract::ADOPTION_DRAFT))).ok()
+            })
+            .unwrap_or_default();
+        if let Err(error) = library.adopt(&crate::harness::library::slugify(&task.label()), &current, &experience, task.prompt()) {
+            // Not fatal: the series record is the more important artifact, and it is about to be
+            // written. A library that could not take this tree is reported and the run goes on.
+            eprintln!("tau: the adopted harness was not filed in the library: {error}");
+        }
+    }
     let record = SeriesRecord {
         task: task.label(),
         started_from: shown(harness),

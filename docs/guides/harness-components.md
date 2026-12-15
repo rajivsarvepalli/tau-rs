@@ -380,9 +380,10 @@ A library is a directory of what previous steps learned:
 
 ```text
 library/
-  INDEX.md            one line per entry, most reliable first; what a step reads
-  entries/<slug>.md   front matter, then the lesson and when to reach for it
-  retired/<slug>.md   entries that stopped holding, kept rather than deleted
+  INDEX.md                       one line per entry, most reliable first; what a step reads
+  entries/<slug>/EXPERIENCE.md   front matter, then the lesson and when to reach for it
+  entries/<slug>/harness/        the adopted harness itself, in full
+  retired/<slug>/                entries that stopped holding, kept rather than deleted
 ```
 
 ```bash
@@ -396,6 +397,22 @@ this task are written into the run at `context/library.md`, and the editor brief
 hint from another task, not a rule for this one; use it only if something in *this* step's evidence
 points the same way. `--learn` holds one more session afterwards, over the finished step rather than
 the task, asking what this step taught about improving harnesses in general.
+
+**An entry that adopted a harness ships it, not a description of it.** When a step names a library, its
+successor is filed there as the task's adopted tree, under `entries/<task>/harness/`, with the reflector's
+annotation beside it in `EXPERIENCE.md`. That is deliberate. The paper keeps the tree for a reason worth
+quoting: *"an entry is the full adopted tree of a task plus an EXPERIENCE.md … executable components are
+retained rather than summarised as prose"*. A paragraph saying an earlier task used a checklist cannot be
+opened, diffed or copied; the tree can, and an editor told where it lives will copy a whole component that
+already survived a task rather than invent one. In the paper's own measurements that is where much of the
+library's value is: it is the largest single contributor in its ablation (3.1 and 1.8 points without it,
+more than either scoping or composition), and its reuse study counts adopted files copied or adapted from
+earlier entries, up to 78% in one area. Pass `--no-adopt` to keep a step's tree out of the library, which
+is the right answer only when the task is private or the series is a rehearsal.
+
+Adoption is filed by the step and not by a session, and it is filed even without `--learn`: a harness the
+loop chose is a fact about the run, and keeping it should not depend on a model bothering to describe it.
+`tau harness library DIR SLUG` prints the entry and then names the files it ships.
 
 **The counters are the part worth trusting, and the model never writes them.** `applied` and
 `delivered` move only from a step record: an editor cites what it used as `applied -> <slug>`, and if

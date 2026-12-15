@@ -242,6 +242,15 @@ pub struct StepRecord {
     /// normal case; anything else means a session said it stood on something that is not there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_citations: Vec<String>,
+    /// Which library entries had a harness staged into this run, under `context/library/<slug>/harness`.
+    /// Recorded because "what the step was told going in" includes the files it was handed, not only the
+    /// digest that named them: a later reader wanting to know whether an adoption was reused can see
+    /// that it was made available, and which one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staged_library: Vec<String>,
+    /// Where this task's adopted harness was filed in the library, when the step filed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_into: Option<String>,
     pub successor: ExecutionRecord,
 }
 
@@ -364,6 +373,11 @@ pub struct ImproveConfig {
     pub extract: bool,
     /// How many library entries a step is shown. Each one is context the editor pays for.
     pub library_entries: usize,
+    /// Keep the successor in the library as the task's adopted harness. On by default, because the
+    /// paper's library is a library of *harnesses* and an unfiled one cannot be reused. A series turns
+    /// it off and adopts once at the end, so that the tree in the library is the state the task ended
+    /// in rather than whatever round three happened to produce.
+    pub adopt: bool,
 }
 
 impl Default for ImproveConfig {
@@ -372,6 +386,7 @@ impl Default for ImproveConfig {
             run: RunConfig::default(),
             editor: EditorConfig::default(),
             proposals_per_dimension: 1,
+            adopt: true,
             editor_options: None,
             library: None,
             extract: false,
@@ -464,11 +479,19 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     // problem, in a file the editors are pointed at. Written into the run so the step record's
     // evidence includes what the step was told going in.
     let library = config.library.as_deref().map(crate::harness::library::Library::open);
+    let library_for_adopt = library.clone();
     let consulted = library.is_some();
+    let mut staged_trees: Vec<String> = Vec::new();
     if let Some(library) = &library {
         let words = crate::harness::library::query_words(task.prompt());
-        let digest = library.digest(&words, config.library_entries.max(1));
+        let chosen = library.consult(&words, config.library_entries.max(1));
+        // An earlier task's adopted harness is copied into this run, not described to it. A session can
+        // read a component and copy the file; a paragraph about a component it cannot see is a lead it
+        // cannot follow, and the reuse the paper measures is reuse of files.
+        let staged = library.stage_trees(&chosen, &run.root().join("context/library"))?;
+        let digest = library.digest_for(&chosen, Some(&run.root().join("context/library")));
         std::fs::write(run.root().join("context/library.md"), digest).map_err(|error| format!("could not write the library digest: {error}"))?;
+        staged_trees = staged;
     }
     let opened = Harness::open(harness).map_err(|error| error.to_string())?;
     let started_at = crate::harness::run::now();
@@ -497,7 +520,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         }
         let step_dir = run.root().to_path_buf();
         let stages = futures_util::future::join_all(jobs.iter().map(|(label, dir)| {
-            let prompt = brief(dimension, &dir.join("harness"), consulted);
+            let prompt = brief(dimension, &dir.join("harness"), consulted, !staged_trees.is_empty());
             let stage = format!("propose-{label}");
             let dir = dir.clone();
             let step_dir = step_dir.clone();
@@ -578,7 +601,8 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     // successor's own record.
     run.reset_harness().map_err(|error| error.to_string())?;
     let evidence = evidence_index(&run, &reference, &candidates);
-    let prompt = format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, &run.working_harness(), consulted));
+    let prompt =
+        format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, &run.working_harness(), consulted, !staged_trees.is_empty()));
     let composer = run_stage(&run.root, &run.root, "compose", &prompt, editor, &config.editor).await?;
     write_notes(&run.stages().join("compose.notes.md"), &composer).map_err(|error| error.to_string())?;
 
@@ -609,6 +633,8 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         entries_written: Vec::new(),
         entry_problems: Vec::new(),
         unknown_citations: Vec::new(),
+        staged_library: staged_trees,
+        adopted_into: None,
         successor,
     };
     record.write(&run.root).map_err(|error| error.to_string())?;
@@ -625,39 +651,73 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         let delivered = record.successor.produced() && record.successor.outcome.finished();
         library.reinforce(&cited, delivered).map_err(|error| format!("the library was not updated: {error}"))?;
     }
+    let provenance = format!(
+        "{}@{}",
+        task.label(),
+        Path::new(&record.run_dir).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "step".to_owned())
+    );
+
+    // The reflector runs first, before anything is filed, so the adoption can be annotated by what it
+    // says about this task's harness instead of arriving unlabelled.
     if config.extract {
         crate::harness::library::extract::extract(&run.root, editor, &config.editor).await.map_err(|error| format!("extraction: {error}"))?;
-        let provenance = format!(
-            "{}@{}",
-            task.label(),
-            Path::new(&record.run_dir).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "step".to_owned())
-        );
+    }
+
+    // Then the tree. The paper's library is a library of *harnesses*: "the pipeline retains the adopted
+    // harness H★t and supported lessons", and an entry is "the full adopted tree of a task plus an
+    // EXPERIENCE.md" (D.2). So the successor is filed here, by the step, whether or not a session wrote
+    // a word about it — the ablation that measures the library's value measures reuse of these files.
+    // A series runs the steps and adopts once at the end, so that the tree in the library is the state
+    // the task ended in rather than whatever round three produced.
+    if config.adopt {
+        let experience = std::fs::read_to_string(
+            crate::harness::library::extract::draft_dir(&run.root).join(format!("{}.md", crate::harness::library::extract::ADOPTION_DRAFT)),
+        )
+        .unwrap_or_default();
+        match library_for_adopt
+            .as_ref()
+            .map(|library| library.adopt(&crate::harness::library::slugify(&task.label()), &record.successor_harness(), &experience, task.prompt()))
+        {
+            Some(Ok(slug)) => record.adopted_into = Some(slug),
+            // A successor that is not a harness — an empty directory, a composer that deleted
+            // everything — is not filed, and the step record says why rather than swallowing it.
+            Some(Err(error)) => record.entry_problems.push(format!("adopt: {error}")),
+            None => {}
+        }
+    }
+
+    // Then the prose: the lessons, which are everything the reflector wrote except its own annotation of
+    // the tree the step has just filed.
+    if config.extract {
         let (added, problems) = crate::harness::library::extract::ingest(
             library.as_ref().ok_or_else(|| "extract needs a library: pass ImproveConfig::library".to_owned())?,
             &run.root,
             &provenance,
         )?;
         record.entries_written = added;
-        record.entry_problems = problems;
-        record.write(&run.root).map_err(|error| error.to_string())?;
+        record.entry_problems.extend(problems);
     }
+    record.write(&run.root).map_err(|error| error.to_string())?;
     Ok(record)
 }
 
 /// What a proposer is told: the shared preamble, its axis, and the directory it owns.
-fn brief(dimension: Dimension, owned: &Path, library: bool) -> String {
-    brief_with_owned(&format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt()), owned, library)
+fn brief(dimension: Dimension, owned: &Path, library: bool, trees: bool) -> String {
+    brief_with_owned(&format!("{PREAMBLE}\n\n---\n\n{}\n", dimension.prompt()), owned, library, trees)
 }
 
 /// The line that turns a generic brief into a specific one. Every session of a step reads the same
 /// two documents; this is what tells it which copy of the harness is its own to change.
-fn brief_with_owned(prompt: &str, owned: &Path, library: bool) -> String {
+fn brief_with_owned(prompt: &str, owned: &Path, library: bool, trees: bool) -> String {
     let mut out = format!(
         "{prompt}\n---\n\nThe harness you are editing is `{}`. Everything outside that directory is evidence: read it, do not change it.\n",
         shown(owned)
     );
     if library {
         out.push_str(LIBRARY_LINE);
+    }
+    if trees {
+        out.push_str(LIBRARY_TREES_LINE);
     }
     out
 }
@@ -669,6 +729,19 @@ const LIBRARY_LINE: &str = concat!(
     "each entry has held. Read it. An entry is a hint from another task, not a rule for this one: use it ",
     "only if something in *this* step's evidence points the same way, and cite it as `applied -> <slug>` ",
     "in your notes when you do.\n"
+);
+
+/// Said only when there really are files to read, which is the difference between a hint and an
+/// instruction the session wastes its turns trying to follow. Reusing a whole component that already
+/// survived a task is cheaper and better-evidenced than proposing one from nothing, and the paper's
+/// own reuse numbers (Appendix E.2: up to 78% of adopted files in some domains came from the library)
+/// are measured against trees, not prose — but a session will only copy a file it can see.
+const LIBRARY_TREES_LINE: &str = concat!(
+    "\nSome entries in `context/library.md` ship the harness they were learned in, under ",
+    "`context/library/<slug>/harness/`. Those are files like the ones you are editing: read them, and ",
+    "where one fits this task, **copy the component** rather than rewriting its idea from memory. Say ",
+    "in your notes which entry you copied from, as `applied -> <slug>`, and adapt what you copied to ",
+    "this task rather than pasting a task's facts into another one's harness.\n"
 );
 
 /// A proposal waiting to be run: where its harness is, the workspace it runs in, and which line of
