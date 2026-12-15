@@ -3,7 +3,7 @@ use std::fs;
 use tau_agent::{AgentTool, AgentToolResult};
 
 use super::*;
-use crate::harness::components::tests::full;
+use crate::harness::components::tests::{full, write_upstream_tree};
 use crate::harness::is_harness_like;
 
 fn tool(name: &str) -> AgentTool {
@@ -29,6 +29,37 @@ fn mounting_turns_files_into_the_things_a_session_reads() {
     assert_eq!(mount.scripts().len(), 1);
     assert!(mount.describe().contains("B always on"));
     assert!(mount.diagnostics.is_empty(), "{:?}", mount.diagnostics);
+}
+
+#[test]
+fn a_tree_named_the_upstream_way_mounts_the_same_sections() {
+    // Accepting Table 5's spellings is worth nothing unless the components reach the model. A tree written
+    // `systemprompt.md` / `LongTermMEMORY.md` / `tool_descriptions/tool_guidance.md` has to contribute the
+    // same custom prompt and the same standing sections as Tau's own names, and cost the same to do it —
+    // otherwise the alias is a listing trick, not a mount.
+    let upstream_root = tempfile::tempdir().unwrap();
+    write_upstream_tree(upstream_root.path());
+    let upstream = Mount::load(upstream_root.path()).unwrap();
+
+    let canonical_root = tempfile::tempdir().unwrap();
+    full(canonical_root.path());
+    let canonical = Mount::load(canonical_root.path()).unwrap();
+
+    let body = |text: &Option<(String, String)>| text.as_ref().map(|(content, _)| content.clone());
+    assert_eq!(body(&upstream.system_prompt), body(&canonical.system_prompt), "the same role and procedure reaches the model");
+    assert!(upstream.system_prompt.is_some(), "systemprompt.md was not read as a system prompt");
+    let errors: Vec<String> = upstream.diagnostics.iter().filter(|note| note.severity == Severity::Error).map(|note| note.format()).collect();
+    assert!(errors.is_empty(), "an upstream tree is not invalid: {errors:?}");
+    assert_eq!(
+        upstream.sections.len(),
+        canonical.sections.len(),
+        "guardrails, memory, tool guidance and the script index: {:?}",
+        upstream.sections.iter().map(|section| section.title.clone()).collect::<Vec<_>>()
+    );
+    assert!(upstream.sections.iter().any(|section| section.body.contains("deploy target is `edge-2`")), "the memory file mounted");
+    assert!(upstream.sections.iter().any(|section| section.body.contains("Prefer `read` over `cat`")), "the nested tool text mounted");
+    assert_eq!(upstream.harness.subagents().len(), 1, "sub_agents/ is read as subagents");
+    assert_eq!(upstream.harness.cost().always_on_bytes, canonical.harness.cost().always_on_bytes, "the same harness costs the same however it is spelt");
 }
 
 #[test]
