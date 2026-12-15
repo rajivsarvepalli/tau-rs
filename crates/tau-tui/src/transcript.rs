@@ -69,6 +69,12 @@ pub enum Item {
         title: String,
         state: ToolState,
         output: String,
+        /// The structured payload the tool attached, for a renderer that draws shapes rather than
+        /// lines. `Value::Null` when the tool attached nothing.
+        details: serde_json::Value,
+        /// True when the tool ended the run with this result. It is the answer, so it is drawn as one
+        /// rather than folded into a six-line tool row nobody asked to see.
+        submitted: bool,
         /// Whether this call sits under a [`ToolGroup`](Self::ToolGroup) headline, which indents it.
         /// A call on its own needs no parent: a headline over one row is noise.
         grouped: bool,
@@ -199,7 +205,10 @@ pub type CustomRenderer<'a> = &'a dyn Fn(&CustomMessage) -> Option<String>;
 /// struct is harder than reading these.
 type MessageFn = dyn Fn(&CustomMessage) -> Option<String> + Send + Sync;
 type CallFn = dyn Fn(&str, &tau_ai::JsonObject, &str, &std::path::Path) -> Option<String> + Send + Sync;
-type ResultFn = dyn Fn(&str, &str, bool, bool) -> Option<String> + Send + Sync;
+/// What a tool returned, and what to do with it. `details` is the structured payload the tool
+/// attached (`Value::Null` for most tools), and `submitted` says the tool ended the run with this
+/// result — the answer rather than a step towards it.
+type ResultFn = dyn Fn(&str, &str, &serde_json::Value, bool, bool, bool) -> Option<String> + Send + Sync;
 
 pub struct Renderers {
     message: Box<MessageFn>,
@@ -219,7 +228,7 @@ impl Default for Renderers {
     /// Nothing has an opinion about anything: what a test draws with, and what the interface uses
     /// before a session is open.
     fn default() -> Self {
-        Self { message: Box::new(|_| None), tool_call: Box::new(|_, _, _, _| None), tool_result: Box::new(|_, _, _, _| None) }
+        Self { message: Box::new(|_| None), tool_call: Box::new(|_, _, _, _| None), tool_result: Box::new(|_, _, _, _, _, _| None) }
     }
 }
 
@@ -232,8 +241,8 @@ impl Renderers {
         (self.tool_call)(name, arguments, title, cwd)
     }
 
-    pub fn tool_result(&self, name: &str, text: &str, is_error: bool, expanded: bool) -> Option<String> {
-        (self.tool_result)(name, text, is_error, expanded)
+    pub fn tool_result(&self, name: &str, text: &str, details: &serde_json::Value, submitted: bool, is_error: bool, expanded: bool) -> Option<String> {
+        (self.tool_result)(name, text, details, submitted, is_error, expanded)
     }
 }
 
@@ -254,7 +263,7 @@ impl Renderers {
                 let opinions = opinions.clone();
                 move |name, arguments, title, cwd| opinions.call(name, arguments, title, cwd)
             }),
-            tool_result: Box::new(move |name, text, is_error, expand| opinions.result(name, text, is_error, expand)),
+            tool_result: Box::new(move |name, text, details, submitted, is_error, expand| opinions.result(name, text, details, submitted, is_error, expand)),
         }
     }
 }
@@ -329,8 +338,9 @@ impl Item {
                 let plural = if *count == 1 { "" } else { "s" };
                 vec![Line::from(Span::styled(format!("┌ {count} tool call{plural} · {summary}"), Style::new().fg(theme.muted).add_modifier(Modifier::ITALIC)))]
             }
-            Self::Tool { name, title, state, output, grouped, .. } => {
-                let drawn = ctx.renderers.tool_result(name, output, *state == ToolState::Failed, ctx.expanded);
+            Self::Tool { name, title, state, output, details, submitted, grouped, .. } => {
+                let failed = *state == ToolState::Failed;
+                let drawn = ctx.renderers.tool_result(name, output, details, *submitted, failed, ctx.expanded);
                 let output = drawn.as_deref().unwrap_or(output);
                 let (mark, color) = match state {
                     ToolState::Pending => ("○ ", theme.muted),
@@ -341,7 +351,17 @@ impl Item {
                 // Under a headline the row gives up its own left margin to the group's `└`.
                 let mark = if *grouped { format!("└ {mark}") } else { mark.to_owned() };
                 let mut lines = prefixed(title, &mark, Style::new().fg(color), Style::new().fg(theme.tool), ctx.width);
-                let style = if *state == ToolState::Failed { Style::new().fg(theme.error) } else { muted };
+                if *submitted && !failed {
+                    // The run ended on this result, so it is the answer to what was asked. A tool row
+                    // folds at six lines on the theory that a tool's output is a step towards an
+                    // answer and rarely worth reading; that theory is wrong here, and folding it would
+                    // hide the only thing the person asked for. Drawn the way an assistant's reply is,
+                    // at full length, with the call line above it kept so it is still visible that a
+                    // tool produced this rather than the model typing it.
+                    lines.extend(render_markdown(output, ctx.width, theme));
+                    return lines;
+                }
+                let style = if failed { Style::new().fg(theme.error) } else { muted };
                 lines.extend(output_lines(output, style, ctx, "Ctrl+O shows all"));
                 lines
             }
@@ -516,6 +536,8 @@ impl Transcript {
                     title: self.call_title(&call.name, &call.arguments, custom),
                     state: ToolState::Pending,
                     output: String::new(),
+                    details: serde_json::Value::Null,
+                    submitted: false,
                     grouped: false,
                 }),
                 _ => {}
@@ -556,7 +578,9 @@ impl Transcript {
         // The rows are built without knowing they would be grouped, so the flag goes on here.
         for item in run.drain(..) {
             match item {
-                Item::Tool { id, name, title, state, output, .. } => items.push(Item::Tool { id, name, title, state, output, grouped: true }),
+                Item::Tool { id, name, title, state, output, details, submitted, .. } => {
+                    items.push(Item::Tool { id, name, title, state, output, details, submitted, grouped: true })
+                }
                 other => items.push(other),
             }
         }
@@ -576,16 +600,27 @@ impl Transcript {
         self.items.iter_mut().enumerate().rev().find(|(_, item)| matches!(item, Item::Tool { id: found, .. } if found == id))
     }
 
-    fn finish_tool(&mut self, id: &str, name: &str, text: String, failed: bool) {
+    fn finish_tool(&mut self, id: &str, name: &str, text: String, details: serde_json::Value, submitted: bool, failed: bool) {
         let state = if failed { ToolState::Failed } else { ToolState::Done };
         match self.tool_mut(id) {
-            Some((index, Item::Tool { state: current, output, .. })) => {
+            Some((index, Item::Tool { state: current, output, details: slot, submitted: flag, .. })) => {
                 *current = state;
                 *output = text;
+                *slot = details;
+                *flag = submitted && !failed;
                 self.touch(index);
             }
             // A result whose call is not on screen still has to be seen.
-            _ => self.push(Item::Tool { id: id.to_owned(), name: name.to_owned(), title: name.to_owned(), state, output: text, grouped: false }),
+            _ => self.push(Item::Tool {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                title: name.to_owned(),
+                state,
+                output: text,
+                details,
+                submitted: submitted && !failed,
+                grouped: false,
+            }),
         }
     }
 
@@ -593,7 +628,7 @@ impl Transcript {
         // The execution events already showed a live result; history only has this message.
         let already = matches!(self.tool_mut(&result.tool_call_id), Some((_, Item::Tool { state: ToolState::Done | ToolState::Failed, .. })));
         if !already {
-            self.finish_tool(&result.tool_call_id, &result.tool_name, result.text(), result.is_error);
+            self.finish_tool(&result.tool_call_id, &result.tool_name, result.text(), result.details.clone(), false, result.is_error);
         }
     }
 
@@ -656,7 +691,7 @@ impl Transcript {
                     }
                 }
                 AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, result, is_error } => {
-                    self.finish_tool(tool_call_id, tool_name, result.text_content(), *is_error);
+                    self.finish_tool(tool_call_id, tool_name, result.text_content(), result.details.clone(), result.terminate, *is_error);
                 }
                 // The message says it all: which attempt, after what, and in how long.
                 AgentEvent::ProviderRetry { message, .. } => self.note(NoticeLevel::Warning, message.clone()),
@@ -913,6 +948,80 @@ mod tests {
         ));
         let text = transcript.text(&ctx(&theme, 60));
         assert!(text.iter().any(|line| line.starts_with("└ ✓")), "the finished call keeps its own mark: {text:?}");
+    }
+
+    #[test]
+    fn an_answer_a_tool_submits_is_not_folded_like_a_tool_row() {
+        // Eight lines of answer: an ordinary tool result would show six and say "Ctrl+O shows all".
+        let answer = (1..=8).map(|line| format!("Answer line {line}.")).collect::<Vec<_>>().join("\n");
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/work"));
+        transcript.apply(&end(AgentMessage::user("summarise this")), &Renderers::default());
+        transcript.apply(
+            &SessionEvent::Agent(AgentEvent::ToolExecutionStart { tool_call_id: "s1".into(), tool_name: "structured_output".into(), args: Default::default() }),
+            &Renderers::default(),
+        );
+        transcript.apply(
+            &SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
+                tool_call_id: "s1".into(),
+                tool_name: "structured_output".into(),
+                result: AgentToolResult::text(answer.clone()).with_details(serde_json::json!({"headline": "Answer"})).terminating(),
+                is_error: false,
+            }),
+            &Renderers::default(),
+        );
+
+        let shown = transcript.text(&ctx(&theme, 60));
+        assert!(shown.iter().any(|line| line.contains("Answer line 8.")), "the whole answer has to be on screen: {shown:?}");
+        assert!(!shown.iter().any(|line| line.contains("Ctrl+O shows all")), "a submitted answer is not a foldable tool row: {shown:?}");
+        assert!(matches!(transcript.items().iter().find(|item| matches!(item, Item::Tool { id, .. } if id == "s1")), Some(Item::Tool { submitted: true, .. })));
+
+        // The same result without the flag is still an ordinary tool row, still folded: this is about
+        // what the tool said it was, not about long output in general.
+        let mut ordinary = Transcript::new(Path::new("/work"));
+        ordinary.apply(&end(AgentMessage::user("go")), &Renderers::default());
+        ordinary.finish_tool("c9", "bash", answer, serde_json::Value::Null, false, false);
+        let lines = ordinary.text(&ctx(&theme, 60));
+        assert!(lines.iter().any(|line| line.contains("Ctrl+O shows all")), "the fold still works where it belongs: {lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("Answer line 8.")), "six lines, not eight: {lines:?}");
+    }
+
+    #[test]
+    fn a_renderer_sees_the_payload_and_knows_an_answer_when_it_draws_one() {
+        // What `details` and `submitted` are for: the thing that draws a result is given the
+        // structured payload and told whether this result *is* the answer, instead of only its
+        // flattened text. Built here rather than through a session so tau-tui does not need the
+        // `testing` feature for one assertion.
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorder = seen.clone();
+        let renderers = Renderers {
+            message: Box::new(|_| None),
+            tool_call: Box::new(|_, _, _, _| None),
+            tool_result: Box::new(move |name, _text, details, submitted, _is_error, _expanded| {
+                let items = details.get("actionItems").and_then(serde_json::Value::as_array).map(Vec::len).unwrap_or_default();
+                recorder.lock().unwrap().push(format!("{name}/{submitted}/{items}"));
+                Some(format!("{} ▸ {items} next steps", details.get("headline").and_then(serde_json::Value::as_str).unwrap_or("?")))
+            }),
+        };
+        let theme = Theme::ansi();
+        let mut transcript = Transcript::new(Path::new("/work"));
+        transcript.apply(
+            &SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
+                tool_call_id: "s1".into(),
+                tool_name: "structured_output".into(),
+                result: AgentToolResult::text("Headline here\n\nThe summary.")
+                    .with_details(serde_json::json!({"headline": "Headline here", "actionItems": ["a", "b"]}))
+                    .terminating(),
+                is_error: false,
+            }),
+            &renderers,
+        );
+        // A hand-built context uses the no-op renderers, so this one asks the real ones.
+        let view = RenderContext { width: 60, theme: &theme, show_thinking: false, expanded: false, renderers: &renderers };
+        let shown = transcript.text(&view);
+        assert_eq!(*seen.lock().unwrap(), ["structured_output/true/2"], "the renderer was told what this result is");
+        assert!(shown.iter().any(|line| line.contains("Headline here ▸ 2 next steps")), "the renderer's own shape was not drawn: {shown:?}");
+        assert!(!shown.iter().any(|line| line.contains("The summary.")), "and it replaced the flattened text: {shown:?}");
     }
 
     #[test]

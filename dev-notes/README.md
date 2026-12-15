@@ -4852,3 +4852,61 @@ Try it: `tau install extensions/examples/shapes`, then ask for a greeting and wa
 the prompt of every session you never use. That is the cost the guide is teaching, and now it costs one
 crate to demonstrate rather than three.
 
+### 116. An answer that arrives as a tool result
+
+`structured_output` had a bug worth writing down, because every layer of the system was individually
+reasonable and the result was that the answer vanished.
+
+**What a person saw:** print mode wrote nothing — not to stdout, not to stderr — and exited **0**. The
+terminal interface showed the answer folded into a six-line tool row with "Ctrl+O shows all". JSON mode
+was fine. The paper's own loop, `tau harness improve`, was unaffected; this was about how a run ends.
+
+**The cause was a contract nobody finished.** `AgentToolResult::terminating()` means *"this result is
+the answer, stop the run"*. `agent_loop.rs:362` honours it. Nothing downstream ever looked at the flag.
+Print mode's answer was `last_text`, set only from assistant messages (`render.rs:125`) — and a
+terminating tool call produces no closing assistant message, so `finish()` had nothing to write and said
+nothing successfully. The TUI had the same shape: `Item::Tool` folds at `COLLAPSED_OUTPUT_LINES = 6` on
+the theory that a tool's output is a step towards an answer and rarely worth reading. For a submitted
+answer the theory is simply wrong, and it is the *only* thing the person asked for.
+
+**Three fixes.**
+
+- **A — recognise the submission.** `track()` captures the text of a terminating, non-error result;
+  `finish()` writes it when there is no assistant text. It had to go in `track()` and not `transcript()`:
+  text mode never calls the latter, which is exactly why the first version of this fix passed its own
+  unit test and not the real binary.
+- **B — draw it as the answer.** A submitted result keeps its `✓ structured_output` call line, then
+  renders at full width as markdown instead of as a folded tool row. The call line stays because it is
+  true that a tool produced this and not the model typing it.
+- **C — let a renderer see the payload.** `ToolResultView` gained `details` (the structured data,
+  `Value::Null` for most tools) and `submitted`. `details` existed on the result and in `--mode json` and
+  in the session file, and no frontend could reach it: the transcript's `ResultFn` was
+  `Fn(&str, &str, bool, bool)` — name, text, is_error, expanded. So `with_details` was documented as
+  "for frontends" and no frontend was ever given it.
+
+**Two mistakes the fix surfaced, both mine, both caught by checking behaviour instead of tests.**
+
+First, `transcript()` had an early return so the answer would not print twice. There is no twice to
+avoid — text mode doesn't run `transcript()` — and the early return deleted the only copy of the answer
+in `--mode transcript`. The comment I wrote to justify it was confident and wrong; the test asserted the
+wrong thing and passed.
+
+Second, adding two fields to `ToolResultView` broke three extension call sites that construct it as a
+literal. That is the real cost of C and it is the right shape for the fix anyway: a struct an extension
+author constructs is a promise, and adding to it is a breaking change that should be made once, in the
+open, with the guide's contract section rewritten in the same commit.
+
+**Why `text` still carries the flattened rendering.** `details` is the shape; `text` is what the model
+reads. The renderer now gets both, so a `ToolRenderer` can draw a headline and a bullet list from the
+data while the conversation keeps the text it was already given. That split is the whole reason
+`details` exists, and until now nothing could use it.
+
+Checked: `cargo test --workspace` (1226 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`, and on a real binary built from this tree with the extension
+installed: `tau -p` prints the answer on stdout, `-o FILE` writes it to the file, `--mode transcript`
+shows it under the call, `--mode json` is unchanged, and an ordinary assistant answer still prints
+exactly as before.
+
+Try it: `TAU_FAKE_PROVIDER='[{"toolCalls":[{"name":"structured_output","arguments":{…}}]}]' tau -p "go"`.
+Before this it was silent with exit 0.
+

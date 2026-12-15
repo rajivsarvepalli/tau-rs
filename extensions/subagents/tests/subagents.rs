@@ -263,14 +263,21 @@ async fn the_transcript_shows_which_question_was_asked_and_what_came_back() {
     assert!(line.contains("90s limit"), "the bound belongs on the line: {line}");
 
     let answer = "Subagent on scripted/scripted-model answered in 1 responses, 0 tool calls, 0 in / 0 out (cost unknown).\n\nIt is in gateway.py:12, and the tests are next to it.";
-    let result = ToolResultView { name: "subagent", text: answer, is_error: false, expanded: false };
+    let result = ToolResultView { name: "subagent", text: answer, details: &serde_json::Value::Null, submitted: false, is_error: false, expanded: false };
     let rendered = renderer.render_result(&result).expect("an answer renders");
     assert!(rendered.starts_with("Subagent on scripted/scripted-model answered"), "{rendered}");
     assert!(rendered.contains("gateway.py:12"), "the collapsed view still shows the finding: {rendered}");
     // Opening the fold gives the whole thing back, which is what a fold promises.
-    let opened = ToolResultView { name: "subagent", text: answer, is_error: false, expanded: true };
+    let opened = ToolResultView { name: "subagent", text: answer, details: &serde_json::Value::Null, submitted: false, is_error: false, expanded: true };
     assert!(renderer.render_result(&opened).is_none(), "expanded means the raw text");
-    let refused = ToolResultView { name: "subagent", text: "`task` is the question the child is given, and it is empty.", is_error: true, expanded: false };
+    let refused = ToolResultView {
+        name: "subagent",
+        text: "`task` is the question the child is given, and it is empty.",
+        details: &serde_json::Value::Null,
+        submitted: false,
+        is_error: true,
+        expanded: false,
+    };
     assert!(renderer.render_result(&refused).is_none(), "a refusal is not summarised");
 }
 

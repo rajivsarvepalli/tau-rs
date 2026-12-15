@@ -82,6 +82,10 @@ pub struct PrintRenderer<'a> {
     color: bool,
     cwd: Option<&'a Path>,
     last_text: String,
+    /// The answer a tool submitted: a result marked `terminating()`, which ends the run instead of
+    /// asking the model for a final message. Without this a submitted answer has no assistant message
+    /// to ride out on, and print mode writes nothing at all.
+    submitted: Option<String>,
     failed: bool,
     errors: Vec<String>,
     /// Text has been streamed to `out` and its line is not finished.
@@ -97,7 +101,7 @@ impl std::fmt::Debug for PrintRenderer<'_> {
 impl<'a> PrintRenderer<'a> {
     /// `color` styles what goes to `err`; `cwd` shortens paths in tool calls.
     pub fn new(mode: OutputMode, out: &'a mut dyn Write, err: &'a mut dyn Write, color: bool, cwd: Option<&'a Path>) -> Self {
-        Self { mode, out, err, color, cwd, last_text: String::new(), failed: false, errors: Vec::new(), line_open: false }
+        Self { mode, out, err, color, cwd, last_text: String::new(), submitted: None, failed: false, errors: Vec::new(), line_open: false }
     }
 
     fn note(&mut self, style: &str, text: &str) {
@@ -113,7 +117,11 @@ impl<'a> PrintRenderer<'a> {
         }
     }
 
-    /// Track whether the run, as it stands, has failed. A successful retry clears a failure.
+    /// Track whether the run, as it stands, has failed, and hold the answer a tool submitted.
+    ///
+    /// This is in `track` rather than in the transcript because every mode runs it and only one of
+    /// them draws a transcript: an answer submitted by a tool has to reach standard output in text
+    /// mode just as much as it has to reach stderr in transcript mode.
     fn track(&mut self, event: &SessionEvent) {
         match event {
             SessionEvent::AutoRetryEnd { success: true, .. } => {
@@ -128,6 +136,9 @@ impl<'a> PrintRenderer<'a> {
                         self.errors.extend(assistant.error_message.clone());
                     }
                 }
+            }
+            SessionEvent::Agent(AgentEvent::ToolExecutionEnd { result, is_error: false, .. }) if result.terminate => {
+                self.submitted = Some(result.text_content());
             }
             _ => {}
         }
@@ -148,6 +159,9 @@ impl<'a> PrintRenderer<'a> {
                 let (mark, style) = if *is_error { ("✗", RED) } else { ("✓", GREEN) };
                 self.note(style, &format!("{mark} {tool_name}"));
                 let text = result.text_content();
+                // A submitted answer is echoed here like any other result. `transcript()` does not
+                // run in text mode, so this is not the answer twice: in transcript mode it is the
+                // only place the answer appears, because nothing streamed to stdout to close with.
                 let lines: Vec<&str> = text.lines().collect();
                 for line in lines.iter().take(TRANSCRIPT_RESULT_LINES) {
                     self.note(DIM, &format!("  {line}"));
@@ -211,6 +225,8 @@ impl<'a> PrintRenderer<'a> {
                 for error in &self.errors {
                     let _ = writeln!(self.err, "Error: {error}");
                 }
+            } else if let Some(answer) = &self.submitted {
+                let _ = writeln!(self.out, "{}", answer.trim_end_matches('\n'));
             } else if !self.last_text.is_empty() {
                 let _ = writeln!(self.out, "{}", self.last_text.trim_end_matches('\n'));
             }
@@ -261,6 +277,42 @@ mod tests {
         // Stopping on purpose is not a failure.
         let aborted = message_end(AssistantMessage::failure("m", StopReason::Aborted, "Operation aborted"));
         assert!(run(OutputMode::Text, &[aborted]).2);
+    }
+
+    #[test]
+    fn an_answer_submitted_by_a_tool_reaches_standard_output() {
+        // The case the extension author writes and the script then loses: the model's final act is a
+        // tool call marked terminating, so there is no closing assistant message, and print mode had
+        // nothing to print. Silence with exit 0 is the worst shape this could take.
+        let submitted = SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
+            tool_call_id: "1".into(),
+            tool_name: "structured_output".into(),
+            result: AgentToolResult::text("Headline here\n\nThe summary.\n- one\n- two")
+                .with_details(serde_json::json!({"headline": "Headline here"}))
+                .terminating(),
+            is_error: false,
+        });
+        let (out, err, ok) = run(OutputMode::Text, std::slice::from_ref(&submitted));
+        assert_eq!(out, "Headline here\n\nThe summary.\n- one\n- two\n", "the answer must be on stdout: {out:?}");
+        assert_eq!(err, "", "text mode keeps stdout clean; the call line belongs to transcript mode: {err:?}");
+        assert!(ok);
+        // Transcript mode is where a person watches the run, so it shows the answer under the call —
+        // it is the only place it appears, since nothing streamed to stdout to close with.
+        let (out, err, _) = run(OutputMode::Transcript, std::slice::from_ref(&submitted));
+        assert_eq!(out, "", "transcript streams assistant text, and there was none: {out:?}");
+        assert!(err.starts_with("✓ structured_output\n  Headline here"), "the answer is shown under the call: {err:?}");
+        // JSON mode is unchanged: the event is the payload, verbatim.
+        let (out, _, _) = run(OutputMode::Json, &[submitted]);
+        assert!(out.contains("\"type\":\"tool_execution_end\"") && out.contains("Headline here"), "{out}");
+        // A result that failed is not an answer, however it was flagged: the run has nothing to
+        // print, and prints nothing, rather than handing back the error text as the submission.
+        let failed = SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
+            tool_call_id: "2".into(),
+            tool_name: "structured_output".into(),
+            result: AgentToolResult::text("could not finish").terminating(),
+            is_error: true,
+        });
+        assert_eq!(run(OutputMode::Text, &[failed]), (String::new(), String::new(), true));
     }
 
     #[test]
