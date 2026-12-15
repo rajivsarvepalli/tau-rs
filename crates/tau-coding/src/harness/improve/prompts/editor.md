@@ -11,7 +11,8 @@ file in it.
 context/task.md              the request, verbatim
 context/source/              the material the work is done from
 context/base_harness/        the harness this step started from. Read-only: diff against it.
-context/harness/             the harness you are editing. Your edits here ARE the proposal.
+context/proposals/<label>/   the copies each proposing session edits — one per proposal
+context/harness/             the copy the composer edits, which becomes the successor
 context/reference/           the reference run: execution.json, work/ (what it produced)
 context/candidates/<label>/  another session's proposal, and the run it earned
 stages/<name>.jsonl          the trajectory of a run, when you need to see one being made
@@ -130,7 +131,9 @@ produce. Judge only by what the instructions ask for and what the trajectories s
 
 ## How to make the change
 
-`context/harness/` is yours to edit. Use `read`, `edit` and `write` on the files there, and `bash` to
+The message that brought you here names one directory: **that** is the harness you own, and it is the
+only one you may edit. Your siblings in this step are editing their own copies of the same base, and
+what they write is not evidence about what you should write. Use `read`, `edit` and `write` on the files there, and `bash` to
 diff, list and check.
 
 - Files you do not touch are inherited unchanged. Do not rewrite a file to keep it the same.

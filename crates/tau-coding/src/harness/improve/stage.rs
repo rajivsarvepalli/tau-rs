@@ -62,17 +62,28 @@ impl StageOutcome {
     }
 }
 
-/// Run one editor session in `run_dir`, and return what it said.
+/// Run one editor session whose working directory is `working_dir`, and return what it said.
 ///
-/// Its transcript is written to `stages/<label>.jsonl` beside the evidence it read, so a decision in
-/// the step record can be traced to the session that made it.
-pub async fn run_stage(run_dir: &Path, label: &str, prompt: &str, base: &SessionOptions, config: &EditorConfig) -> Result<StageOutcome, String> {
-    let stages = run_dir.join("stages");
+/// The two directories are separate on purpose: sessions that run side by side each own a directory,
+/// while their transcripts all land in `step_dir/stages/` so one reader can find every session of a
+/// step in one place.
+///
+/// A transcript is written whether the session finished, errored or ran out of turns: a session that
+/// failed to propose is a finding, not a missing file.
+pub async fn run_stage(
+    step_dir: &Path,
+    working_dir: &Path,
+    label: &str,
+    prompt: &str,
+    base: &SessionOptions,
+    config: &EditorConfig,
+) -> Result<StageOutcome, String> {
+    let stages = step_dir.join("stages");
     std::fs::create_dir_all(&stages).map_err(|error| format!("could not create {}: {error}", stages.display()))?;
     let transcript = stages.join(format!("{label}.jsonl"));
 
     let mut options = base.clone();
-    options.cwd = run_dir.to_path_buf();
+    options.cwd = working_dir.to_path_buf();
     options.target = SessionTarget::New;
     options.storage = Some(Arc::new(JsonlSessionStorage::new(transcript.clone(), None)));
     options.harness = None;

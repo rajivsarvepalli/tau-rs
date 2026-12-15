@@ -1151,8 +1151,36 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
             let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[], &[], &available);
             install::list(paths, &cwd, extensions, &off, json)
         }
-        Command::Harness { action, directory, other, out, label, model, max_turns, timeout, editor_model, editor_turns, editor_timeout, json } => {
-            let options = crate::harness_command::Options { out, label, model, max_turns, timeout, editor_model, editor_turns, editor_timeout };
+        Command::Harness {
+            action,
+            directory,
+            other,
+            out,
+            label,
+            model,
+            max_turns,
+            timeout,
+            editor_model,
+            editor_turns,
+            editor_timeout,
+            rounds,
+            parallel,
+            keep_going,
+            json,
+        } => {
+            let options = crate::harness_command::Options {
+                out,
+                label,
+                model,
+                max_turns,
+                timeout,
+                editor_model,
+                editor_turns,
+                editor_timeout,
+                rounds,
+                parallel,
+                keep_going,
+            };
             crate::harness_command::run(paths, extensions, action.as_deref(), directory, other, options, json).await
         }
         Command::Completions { shell } => completions(shell),

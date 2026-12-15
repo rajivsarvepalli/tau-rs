@@ -397,17 +397,26 @@ fn stage(path: &str, body: &str, notes: &str) -> String {
 /// The fourteen turns of one whole step, in the order the step runs them: the reference run, a
 /// proposal and a probe per dimension, the composition, and the successor's run. One scripted model
 /// answers all five sessions, which is what makes the order part of the test.
+const WHOLE_STEP_TWO_AXES: &str = r##"[
+ {"toolCalls":[{"name":"write","arguments":{"path":"totals.md","content":"total,3\n"}}]},{"text":"Wrote totals.md."},
+ {"toolCalls":[{"name":"write","arguments":{"path":"harness/guardrails.md","content":"Write the answer to the file the task names, then reopen it.\n"}}]},{"text":"<notes>\nkept -> guardrails.md: reopen the file -> the reference run answered without checking the file it wrote\n</notes>"},
+ {"toolCalls":[{"name":"write","arguments":{"path":"totals.md","content":"total,3\n"}}]},{"text":"Wrote totals.md."},
+ {"toolCalls":[{"name":"write","arguments":{"path":"harness/memory.md","content":"- The ledger's second column is the amount.\n"}}]},{"text":"<notes>\nkept -> memory.md: which column is money -> the run summed the wrong column\n</notes>"},
+ {"toolCalls":[{"name":"write","arguments":{"path":"totals.md","content":"total,3\n"}}]},{"text":"Wrote totals.md."},
+ {"toolCalls":[{"name":"write","arguments":{"path":"context/harness/tool-guidance.md","content":"# Tool guidance\n\nRead the material before writing.\n"}}]},{"text":"<notes>\nkept -> guardrails.md reopen -> both proposals' runs wrote the file and checked it\nrevised -> memory.md -> merged with the tool guidance\ndropped -> a second skill -> nothing in the trajectories asked for one\n</notes>"},
+ {"toolCalls":[{"name":"write","arguments":{"path":"totals.md","content":"total,3\n"}}]},{"text":"Wrote totals.md."}]"##;
+
 fn whole_step(successor: &str) -> String {
     let parts = [
         RUN.to_owned(),
         stage(
-            "context/harness/guardrails.md",
+            "harness/guardrails.md",
             "Write the answer to the file the task names, then reopen it.\\n",
             "kept -> guardrails.md: reopen the file -> the reference run answered without checking the file it wrote",
         ),
         RUN.to_owned(),
         stage(
-            "context/harness/memory.md",
+            "harness/memory.md",
             "- The ledger's second column is the amount.\\n",
             "kept -> memory.md: which column is money -> the run summed the wrong column",
         ),
@@ -451,6 +460,7 @@ fn an_improvement_step_leaves_the_whole_step_on_disk() {
         "context/base_harness/guardrails.md",
         "context/harness/tool-guidance.md",
         "context/reference/execution.json",
+        "context/proposals/invariant-1/harness/guardrails.md",
         "context/candidates/invariant-1/harness/guardrails.md",
         "context/candidates/invariant-1/diff.md",
         "context/candidates/invariant-1/execution.json",
@@ -510,6 +520,95 @@ fn adopting_a_successor_replaces_the_harness_and_keeps_the_old_one() {
     // A second adopt of the same step has nothing left to move, and says so.
     let again = scratch.tau(&["harness", "adopt", run.to_str().unwrap()]);
     assert_eq!(again.status, 1, "the step's base is gone: {}", again.stderr);
+}
+
+/// The turns of a second round: the composer writes a skill this time, so the round has something
+/// the first round's successor does not already hold.
+fn second_round() -> String {
+    let parts = [
+        RUN.to_owned(),
+        stage("harness/guardrails.md", "Reopen it.\\n", "kept -> guardrails.md: reopen -> the run answered unchecked"),
+        RUN.to_owned(),
+        stage("harness/tool-guidance.md", "Read first.\\n", "kept -> tool-guidance.md: read -> the run guessed the columns"),
+        RUN.to_owned(),
+        stage(
+            "context/harness/skills/reconcile/SKILL.md",
+            "---\\ndescription: Reconcile the ledger\\n---\\n1. Read the ledger.\\n",
+            "kept -> a skill -> the runs did the reconciliation by hand\\ndropped -> the memory line -> already in the base",
+        ),
+        RUN.to_owned(),
+    ];
+    format!(",{}]", parts.join(","))
+}
+
+#[test]
+fn two_rounds_carry_the_successor_forward_and_say_so() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let script = format!("{}{}", whole_step(RUN).trim_end_matches(']'), second_round());
+    let ran = scratch.tau_scripted(&script, &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps", "--rounds", "2"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("Round 1: changed"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("Round 2: changed"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("task runs: 8"), "the series counts what it spent:\n{}", ran.stdout);
+
+    let steps = scratch.work().join("steps");
+    let series = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one series directory");
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(series.join("series.json")).unwrap()).unwrap();
+    assert_eq!(record["rounds"].as_array().unwrap().len(), 2);
+    assert_eq!(record["best_round"], serde_json::json!(2));
+    // Round two improved what round one produced, not the harness that was handed in.
+    assert!(
+        std::fs::read_to_string(series.join("step-2/context/base_harness/tool-guidance.md")).unwrap().contains("Read the material"),
+        "round 1's successor was not carried forward"
+    );
+    assert!(series.join("series.md").is_file());
+    // `adopt` on the series directory takes the best of the rounds.
+    let adopted = scratch.tau(&["harness", "adopt", series.to_str().unwrap()]);
+    assert_eq!(adopted.status, 0, "{}{}", adopted.stdout, adopted.stderr);
+    assert!(std::fs::read_to_string(harness.join("skills/reconcile/SKILL.md")).unwrap().contains("Read the ledger"));
+}
+
+#[test]
+fn proposals_per_axis_get_directories_of_their_own() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    // The script has one turn per session; with two per axis the extras answer with nothing, which
+    // is a real outcome — a proposal that changed no file is recorded as having done that.
+    let ran = scratch
+        .tau_scripted(WHOLE_STEP_TWO_AXES, &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps", "--parallel", "2"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    let steps = scratch.work().join("steps");
+    let run = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one step directory");
+    for label in ["invariant-1", "invariant-2", "domain-1", "domain-2"] {
+        assert!(run.join(format!("context/proposals/{label}/harness/system-prompt.md")).is_file(), "{label} has no copy of the base");
+        assert!(run.join(format!("stages/propose-{label}.jsonl")).is_file(), "{label} left no trajectory");
+    }
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(run.join("step.json")).unwrap()).unwrap();
+    assert_eq!(record["candidates"].as_array().unwrap().len(), 4, "all four proposals are in the record");
+}
+
+#[test]
+fn adopting_into_a_directory_leaves_the_live_harness_alone() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let ran = scratch.tau_scripted(WHOLE_STEP_TWO_AXES, &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    let steps = scratch.work().join("steps");
+    let run = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one step directory");
+    let dest = scratch.work().join("adopted");
+
+    let adopted = scratch.tau(&["harness", "adopt", run.to_str().unwrap(), "--out", dest.to_str().unwrap()]);
+    assert_eq!(adopted.status, 0, "{}{}", adopted.stdout, adopted.stderr);
+    assert!(dest.join("tool-guidance.md").is_file(), "the successor was not written to {dest:?}");
+    assert!(dest.join("guardrails.md").is_file(), "a copy is a whole harness, not a diff");
+    // The harness that was improved is untouched, and nothing was moved aside to keep it.
+    assert_eq!(std::fs::read_to_string(harness.join("guardrails.md")).unwrap(), "Write the answer to the file the task names.\n");
+    let siblings: Vec<String> = harness.parent().unwrap().read_dir().unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!siblings.iter().any(|name| name.contains(".before-")), "nothing should have been moved aside: {siblings:?}");
 }
 
 /// Copy a directory by hand: the harness machinery can copy a harness, but a test that used it to

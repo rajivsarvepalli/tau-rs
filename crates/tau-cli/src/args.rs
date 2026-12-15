@@ -420,6 +420,19 @@ pub enum Command {
         /// Wall-clock limit on one editor session, in whole seconds. Defaults to 900.
         #[arg(long, value_name = "SECONDS")]
         editor_timeout: Option<u64>,
+        /// For `improve`: how many steps to run, each one starting from the successor of the step
+        /// before it. Defaults to 1. A series stops early when a step changes nothing.
+        #[arg(long, value_name = "ROUNDS")]
+        rounds: Option<usize>,
+        /// For `improve`: how many sessions per axis propose a harness in each step. Defaults to 1.
+        /// These run side by side, so a step with `--parallel 3` proposes six and probes as many as
+        /// changed something.
+        #[arg(long, value_name = "PROPOSALS")]
+        parallel: Option<usize>,
+        /// For `improve`: keep going after a step that changed nothing. Costs four more runs of the
+        /// task per round to find out the same thing again.
+        #[arg(long)]
+        keep_going: bool,
         #[arg(long)]
         json: bool,
     },

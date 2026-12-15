@@ -106,6 +106,12 @@ struct FakeState {
     requests: Vec<StreamRequest>,
     /// Tool calls made so far, so every call gets its own id as with a real provider.
     calls: usize,
+    /// The script to refill from when `turns` runs out, if this provider cycles. A script that runs
+    /// off the end answers with an empty turn, which is the right behaviour for a test that counts
+    /// requests and the wrong one for a test whose sessions run side by side: there, whose turn lands
+    /// first is not knowable, so every session has to be answerable.
+    script: Vec<FakeTurn>,
+    cycle: bool,
 }
 
 /// Replays scripted turns and records every request it receives.
@@ -120,7 +126,20 @@ fn lock(state: &Mutex<FakeState>) -> MutexGuard<'_, FakeState> {
 
 impl FakeProvider {
     pub fn new(turns: impl IntoIterator<Item = FakeTurn>) -> Self {
-        let state = FakeState { turns: turns.into_iter().collect(), requests: Vec::new(), calls: 0 };
+        let turns: Vec<FakeTurn> = turns.into_iter().collect();
+        let state = FakeState { turns: turns.clone().into(), requests: Vec::new(), calls: 0, script: turns, cycle: false };
+        Self { state: Arc::new(Mutex::new(state)) }
+    }
+
+    /// Replay the same script for ever instead of running out.
+    ///
+    /// For concurrent sessions only: with several running at once the order their requests arrive in
+    /// is not knowable, so a script that means "the first session gets this turn" cannot be honoured.
+    /// A cycling provider answers every session the same way, which is what a test of *how many*
+    /// sessions ran, and what each left on disk, needs.
+    pub fn cycling(turns: impl IntoIterator<Item = FakeTurn>) -> Self {
+        let turns: Vec<FakeTurn> = turns.into_iter().collect();
+        let state = FakeState { turns: turns.clone().into(), requests: Vec::new(), calls: 0, script: turns, cycle: true };
         Self { state: Arc::new(Mutex::new(state)) }
     }
 
@@ -167,6 +186,10 @@ impl ModelProvider for FakeProvider {
         let (turn, first_call) = {
             let mut state = lock(&self.state);
             state.requests.push(request);
+            if state.turns.is_empty() && state.cycle {
+                let script = state.script.clone();
+                state.turns.extend(script);
+            }
             let turn = state.turns.pop_front();
             let first_call = state.calls;
             state.calls += turn.as_ref().map_or(0, |turn| turn.tool_calls.len());
@@ -279,6 +302,21 @@ mod tests {
         let Some(AssistantMessageEvent::Error { reason, error }) = events.last() else { panic!() };
         assert_eq!(*reason, ErrorReason::Aborted);
         assert_eq!(error.stop_reason, StopReason::Aborted);
+    }
+
+    #[tokio::test]
+    async fn a_cycling_script_never_runs_out_and_an_ordinary_one_does() {
+        let cycling = FakeProvider::cycling([FakeTurn::text("again")]);
+        for _ in 0..3 {
+            let events = collect(&cycling, CancellationToken::new()).await;
+            assert!(events.iter().any(|event| matches!(event, AssistantMessageEvent::TextDelta { .. })), "a turn every time");
+        }
+        assert_eq!(cycling.requests().len(), 3);
+        // The plain provider runs out, which is what makes a forgotten turn show up as a failure.
+        let once = FakeProvider::new([FakeTurn::text("only")]);
+        collect(&once, CancellationToken::new()).await;
+        let events = collect(&once, CancellationToken::new()).await;
+        assert!(events.iter().any(|event| matches!(event, AssistantMessageEvent::Error { .. })), "the second caller is told there is nothing scripted");
     }
 
     #[test]
