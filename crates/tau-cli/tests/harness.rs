@@ -37,8 +37,21 @@ impl Scratch {
         self.tau_in(&self.work(), arguments)
     }
 
+    /// The same, with `TAU_FAKE_PROVIDER` pointed at a script of answers, so a run needs no model
+    /// and no network. The script is written into the scratch directory and named by path.
+    fn tau_scripted(&self, script: &str, arguments: &[&str]) -> Run {
+        let path = self.write("script.json", script);
+        let output = self.command(&self.work(), arguments).env("TAU_FAKE_PROVIDER", path).output().unwrap();
+        run_of(output)
+    }
+
     fn tau_in(&self, directory: &Path, arguments: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_tau"))
+        run_of(self.command(directory, arguments).output().unwrap())
+    }
+
+    fn command(&self, directory: &Path, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tau"));
+        command
             .args(arguments)
             .current_dir(directory)
             .env_clear()
@@ -47,14 +60,8 @@ impl Scratch {
             .env("TAU_HOME", self.root.path().join("home/.tau"))
             // Without this the run re-execs the installed `tau`, which does not know the
             // subcommand and answers `harness components` as a prompt.
-            .env("TAU_NO_HANDOVER", "1")
-            .output()
-            .unwrap();
-        Run {
-            status: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        }
+            .env("TAU_NO_HANDOVER", "1");
+        command
     }
 
     /// Write a file under the scratch directory, creating its parents.
@@ -71,6 +78,126 @@ impl Scratch {
         let run = self.tau(&[arguments.to_vec(), vec!["--json"]].concat());
         serde_json::from_str(&run.stdout).unwrap_or_else(|error| panic!("{error}\nstdout: {}\nstderr: {}", run.stdout, run.stderr))
     }
+}
+
+fn run_of(output: std::process::Output) -> Run {
+    Run {
+        status: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// A task, with a request and the material it refers to.
+fn write_task(scratch: &Scratch) -> PathBuf {
+    scratch.write("task/task.md", "Add the totals to totals.md, using ledger.csv.\n");
+    scratch.write("task/source/ledger.csv", "a,1\nb,2\n");
+    scratch.work().join("task")
+}
+
+/// A harness small enough to read at a glance, with one standing rule.
+fn write_small_harness(scratch: &Scratch) -> PathBuf {
+    scratch.write("mini/system-prompt.md", "You are an agent that finishes the file it was asked for.\n");
+    scratch.write("mini/guardrails.md", "Write the answer to the file the task names.\n");
+    scratch.work().join("mini")
+}
+
+/// Two model requests: write the deliverable, then say it is done.
+const WRITE_THEN_ANSWER: &str = r#"[{"toolCalls":[{"name":"write","arguments":{"path":"totals.md","content":"total,3\n"}}]},{"text":"Wrote totals.md."}]"#;
+
+#[test]
+fn a_run_leaves_a_record_beside_the_work_it_did() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let ran = scratch.tau_scripted(WRITE_THEN_ANSWER, &["harness", "run", task.to_str().unwrap(), harness.to_str().unwrap()]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    // The default label is the harness's own name, which is what two runs of one task under two
+    // harnesses are told apart by.
+    assert!(ran.stdout.contains("mini [mini] completed — task"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("`totals.md`"), "the deliverable is named: {}", ran.stdout);
+    assert!(ran.stdout.contains("transcript"), "{}", ran.stdout);
+
+    let runs = task.join("runs/mini");
+    assert!(runs.join("execution.json").is_file(), "the record is where the run said it was");
+    assert!(runs.join("session.jsonl").is_file(), "the trajectory is a session file");
+    assert_eq!(std::fs::read_to_string(runs.join("work/totals.md")).unwrap(), "total,3\n");
+    // The material came with the task, so it is not something the run produced.
+    assert!(runs.join("work/ledger.csv").is_file());
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(runs.join("execution.json")).unwrap()).unwrap();
+    assert_eq!(record["outcome"], "completed");
+    assert_eq!(record["steps"], 2);
+    assert_eq!(record["deliverables"].as_array().unwrap().len(), 1);
+    assert_eq!(record["deliverables"][0]["path"], "totals.md");
+    assert_eq!(record["task"], "task");
+    assert_eq!(record["harness"], "mini");
+    assert!(record["prompt"].as_str().unwrap().contains("Add the totals"), "{record}");
+    assert_eq!(record["conditions"]["model"], "fake-model");
+}
+
+#[test]
+fn a_run_can_be_named_and_its_label_is_its_directory() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let ran =
+        scratch.tau_scripted(WRITE_THEN_ANSWER, &["harness", "run", task.to_str().unwrap(), harness.to_str().unwrap(), "--label", "candidate-1", "--json"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    let record: serde_json::Value = serde_json::from_str(ran.stdout.trim()).unwrap();
+    assert_eq!(record["label"], "candidate-1");
+    assert!(task.join("runs/candidate-1/execution.json").is_file(), "the label is the workspace's name");
+    assert!(task.join("runs/candidate-1/work/totals.md").is_file());
+}
+
+#[test]
+fn a_run_that_needs_more_turns_than_it_has_ends_with_that_status() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    // Three tool calls against a budget of one: the loop stops before the answer.
+    let script = r#"[{"toolCalls":[{"name":"write","arguments":{"path":"one.md","content":"1"}}]},{"toolCalls":[{"name":"write","arguments":{"path":"two.md","content":"2"}}]},{"text":"done"}]"#;
+    let ran = scratch.tau_scripted(script, &["harness", "run", task.to_str().unwrap(), harness.to_str().unwrap(), "--max-turns", "1", "--json"]);
+    assert_eq!(ran.status, 1, "an unfinished run is not a success a script can ignore: {}{}", ran.stdout, ran.stderr);
+    let record: serde_json::Value = serde_json::from_str(ran.stdout.trim()).unwrap();
+    assert_eq!(record["outcome"], "max_turns", "{record}");
+    assert!(record["error"].as_str().unwrap().contains("max_turns"), "{record}");
+}
+
+#[test]
+fn a_run_out_of_time_says_so_and_keeps_what_it_got_to() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let ran = scratch.tau_scripted(r#"[{"hang":true}]"#, &["harness", "run", task.to_str().unwrap(), harness.to_str().unwrap(), "--timeout", "1", "--json"]);
+    assert_eq!(ran.status, 1, "{}{}", ran.stdout, ran.stderr);
+    let record: serde_json::Value = serde_json::from_str(ran.stdout.trim()).unwrap();
+    assert_eq!(record["outcome"], "timed_out", "{record}");
+    let workspace = task.join("runs/mini");
+    assert!(workspace.join("execution.json").is_file(), "a run that was stopped still leaves its record");
+    assert!(workspace.join("session.jsonl").is_file());
+}
+
+#[test]
+fn a_run_refuses_a_directory_that_is_not_a_task() {
+    let scratch = Scratch::new();
+    scratch.write("notatask/README.md", "# Nothing\n");
+    let harness = write_small_harness(&scratch);
+    let ran = scratch.tau_scripted(WRITE_THEN_ANSWER, &["harness", "run", "notatask", harness.to_str().unwrap()]);
+    assert_eq!(ran.status, 1, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stderr.contains("has no task.md"), "{}", ran.stderr);
+}
+
+#[test]
+fn the_task_keeps_its_harness_by_default() {
+    // `tau harness run task` with no second directory uses `task/harness`.
+    let scratch = Scratch::new();
+    scratch.write("task/task.md", "Add the totals to totals.md.\n");
+    scratch.write("task/source/ledger.csv", "a,1\n");
+    scratch.write("task/harness/guardrails.md", "One line per total.\n");
+    let ran = scratch.tau_scripted(WRITE_THEN_ANSWER, &["harness", "run", "task"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("[harness] completed — task"), "the harness read was the task's own: {}", ran.stdout);
+    assert!(scratch.work().join("task/runs/harness/execution.json").is_file());
 }
 
 /// A harness with one of every kind of component, the way the guide shows it.
@@ -235,7 +362,7 @@ fn a_mistaken_action_names_the_one_meant() {
     // A word that resembles none of them gets the list instead of a guess.
     let nonsense = scratch.tau(&["harness", "quarantine-the-files"]);
     assert_eq!(nonsense.status, 1, "{}{}", nonsense.stdout, nonsense.stderr);
-    assert!(nonsense.stderr.contains("It does: components, validate, diff, init"), "{}", nonsense.stderr);
+    assert!(nonsense.stderr.contains("It does: components, validate, diff, run, init"), "{}", nonsense.stderr);
 }
 
 #[test]

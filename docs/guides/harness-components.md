@@ -210,11 +210,69 @@ The same arithmetic is why a harness puts its procedures in `skills/` and `scrip
 the prompt: the always-on files are read on every request, whether or not they are relevant, and
 everything else is read when it is needed.
 
+## Running a task under one
+
+A harness you cannot run is a folder of prose. `tau harness run` gives one a task:
+
+```text
+task/
+  task.md          the request, verbatim
+  source/          the material the work is done from (optional)
+```
+
+```bash
+tau harness run task path/to/harness --label candidate-1
+```
+
+The task's `source/` is copied into a fresh workspace — `task/runs/candidate-1/work/` — and an
+ordinary session runs the request there with that harness mounted. Two things come out of it:
+
+```text
+task/runs/candidate-1/
+  work/            the material, plus whatever the run wrote
+  session.jsonl    the whole trajectory, a session file like any other
+  execution.json   the record: what happened, and what it cost
+```
+
+```text
+mini [mini] completed — task
+  steps 2 · tool calls 1 · tokens 4213/out 87 · price unknown
+  produced `totals.md`
+  said: Wrote totals.md.
+```
+
+The record says how the run **ended** — `completed`, `out of turns`, `out of time`, `failed` — read
+off the transcript rather than inferred from the answer, because a run that was cut off in the
+middle of the work is a different fact about a harness than one that stopped when it was done. The
+command exits 1 unless the run finished on its own, so a script that chains on `&&` is chaining on
+"this harness saw the job through".
+
+A deliverable is a file that was not in the material or that the run changed, so "produced nothing"
+means what it says: a fluent answer that wrote no file produced nothing, and that is the costliest
+failure on this kind of work. `conditions` in the record names the model, the turn budget, the time
+limit, the tools and the extensions the run went out under.
+
+### Comparing two runs
+
+```rust,ignore
+let differences = tau_coding::harness::matched(&base, &candidate);
+```
+
+Two records are a *behavioural contrast* only if the runs differed in nothing but their harness, and
+`matched` returns the list of what else differed — the model, the turn budget, the tool set, whether
+skills or project instructions loaded, the extensions in the build. It is a list rather than a
+boolean because "these are not comparable" without the reason is not something you can act on.
+
+That is what makes `tau harness run` twice, under two directories, a real experiment: same task,
+same material copied fresh for each, same model, same budget. What the two records then disagree
+about is what the two harnesses do differently, and `tau harness diff` says how much prompt text the
+difference costs.
+
 ## What is not here yet
 
-A harness can be copied (`copy_to`), edited (`write_component`), and diffed (`diff`) — which is
-what an improvement loop needs, and the loop is not written. There is no command that runs a task
-against two harnesses and keeps the winner, nothing that proposes an edit to `guardrails.md` from
-what a session did wrong, and no `/harness` command inside a session. What exists is the part that
-has to be right first: a harness is a directory, a directory can be read, and a difference between
-two of them can be measured.
+A harness can be copied, edited, diffed, run and recorded, and two runs can be proved comparable.
+What is not written is the part that *proposes* an edit: nothing here suggests a change to
+`guardrails.md` from what a session did wrong, runs a candidate against a task, composes the
+survivors into a successor, or keeps a winner. Nor is there a `/harness` command inside a session.
+The pipeline needs exactly what is here — a harness that can be read, a task that can be run, and a
+record that can be read back — and the step that closes the loop is the next one.

@@ -6,18 +6,41 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::json;
-use tau_coding::harness::{Harness, is_harness_like};
+use tau_coding::Extension;
+use tau_coding::harness::{ExecutionRecord, Harness, RunConfig, Task, Workspace, execute, is_harness_like};
+use tau_coding::paths::TauPaths;
 use tau_coding::resources::{ResourceDiagnostic, Severity};
+use tau_coding::session::SessionOptions;
 
-use crate::output::say;
+use crate::output::{say, say_aside};
 use crate::subcommands::print_table;
 
 /// What `tau harness` does, in the order the words are accepted.
-const ACTIONS: [&str; 4] = ["components", "validate", "diff", "init"];
+const ACTIONS: [&str; 5] = ["components", "validate", "diff", "run", "init"];
 
-pub(crate) fn run(action: Option<&str>, directory: Option<PathBuf>, other: Option<PathBuf>, json: bool) -> Result<ExitCode, String> {
+/// Every flag `run` takes, so the positional shuffling below does not have to name them again.
+#[derive(Debug, Default)]
+pub(crate) struct Options {
+    pub out: Option<PathBuf>,
+    pub label: Option<String>,
+    pub model: Option<String>,
+    pub max_turns: Option<u32>,
+    pub timeout: Option<u64>,
+}
+
+pub(crate) async fn run(
+    paths: &TauPaths,
+    extensions: &[Arc<dyn Extension>],
+    action: Option<&str>,
+    directory: Option<PathBuf>,
+    other: Option<PathBuf>,
+    options: Options,
+    json: bool,
+) -> Result<ExitCode, String> {
     // Three optional positionals, read left to right, so `tau harness A B` lands as action=A.
     // A first word that is a directory is read as the directory it names, and a second one says
     // what the comparison is: standing in front of two harnesses, nobody types `diff`.
@@ -42,18 +65,94 @@ pub(crate) fn run(action: Option<&str>, directory: Option<PathBuf>, other: Optio
     };
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let root = directory.unwrap_or_else(|| default_root(&cwd));
-    if action == "init" {
-        return init(root, json);
-    }
-    let harness = Harness::open(&root).map_err(|error| format!("{error}; `tau harness init` writes a skeleton"))?;
     match action {
-        "components" => components(&harness, json),
-        "validate" => validate(&harness, json),
+        "init" => init(root, json),
+        "run" => task_run(paths, extensions, &root, other, options, json).await,
         _ => {
-            let Some(other) = other else { return Err("tau harness diff needs two directories: `tau harness diff A B`".to_owned()) };
-            diff(&harness, &Harness::open(other).map_err(|error| error.to_string())?, json)
+            let harness = Harness::open(&root).map_err(|error| format!("{error}; `tau harness init` writes a skeleton"))?;
+            match action {
+                "validate" => validate(&harness, json),
+                "diff" => {
+                    let Some(other) = other else { return Err("tau harness diff needs two directories: `tau harness diff A B`".to_owned()) };
+                    diff(&harness, &Harness::open(other).map_err(|error| error.to_string())?, json)
+                }
+                _ => components(&harness, json),
+            }
         }
     }
+}
+
+/// Run one task under one harness and keep what happened.
+///
+/// This is the unit the improvement pipeline is built on, exposed on its own: a person can run a
+/// task under the harness they have, look at the record, and change the harness because of it. The
+/// record says which model and which budget the run went out under, because a comparison of two
+/// runs that differed in anything besides their harness measures nothing.
+async fn task_run(
+    paths: &TauPaths,
+    extensions: &[Arc<dyn Extension>],
+    task_dir: &Path,
+    harness_dir: Option<PathBuf>,
+    options: Options,
+    json: bool,
+) -> Result<ExitCode, String> {
+    let task = Task::open(task_dir).map_err(|error| format!("{error}; a task directory holds `task.md`, and optionally `source/`"))?;
+    // A task often keeps its own harness beside its own material; that is the one meant when the
+    // second directory is left out.
+    let harness = match harness_dir {
+        Some(directory) => directory,
+        None => {
+            let alongside = task_dir.join("harness");
+            if alongside.is_dir() { alongside } else { default_root(&std::env::current_dir().map_err(|error| error.to_string())?) }
+        }
+    };
+    let opened = Harness::open(&harness).map_err(|error| format!("{error}; `tau harness init` writes a skeleton"))?;
+    let out = options.out.clone().unwrap_or_else(|| task_dir.join("runs"));
+    let label = options.label.clone().unwrap_or_else(|| opened.label());
+    if !opened.components().is_empty() {
+        for note in opened.validate().iter().filter(|note| note.severity == Severity::Error) {
+            say_aside!("warning: {}", note.message);
+        }
+    }
+    let workspace = Workspace::create(&task, &out, &label).map_err(|error| error.to_string())?;
+    let base = base_options(paths, extensions, options.model.as_deref())?;
+    let config = RunConfig {
+        label: label.clone(),
+        timeout: options.timeout.map(Duration::from_secs),
+        max_turns: options.max_turns,
+        context_files_enabled: false,
+        skills_enabled: true,
+    };
+    let record = execute(&task, &harness, &workspace, &base, &config).await?;
+    report(&record, json);
+    // A run that did not finish is a result worth a status: `&&` in a script means "this harness
+    // ran the task and stopped on its own", which is not the same claim as "the command ran".
+    Ok(if record.outcome.finished() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// The options a probe runs with: the person's own configuration, model and extensions, with the
+/// scripted provider applied when one is asked for. `execute` points these at the workspace and
+/// mounts the harness; nothing else about a run is decided here.
+fn base_options(paths: &TauPaths, extensions: &[Arc<dyn Extension>], model: Option<&str>) -> Result<SessionOptions, String> {
+    let mut options = SessionOptions::load(paths.clone(), std::env::current_dir().map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    options.extensions = extensions.to_vec();
+    if let Some(model) = model {
+        options.model = Some(model.to_owned());
+    }
+    crate::apply_scripted_provider(&mut options)?;
+    Ok(options)
+}
+
+fn report(record: &ExecutionRecord, json: bool) {
+    if json {
+        say!("{}", serde_json::to_string(record).unwrap_or_else(|_| "{}".to_owned()));
+        return;
+    }
+    for line in record.format().lines() {
+        say!("{line}");
+    }
+    say!("  record   {}", record.workspace);
+    say!("  transcript {}", record.transcript);
 }
 
 /// Which directory a command with none named works on: `./harness` when this project keeps one,
