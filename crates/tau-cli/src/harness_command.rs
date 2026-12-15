@@ -353,6 +353,9 @@ async fn improve(
         // Keeping the successor is the point of the library, so it is on whenever there is one — and a
         // series adopts once, at the end, over the harness the task actually ended with.
         adopt: options.library.is_some() && !options.no_adopt,
+        // The series stamps a round number on this before each step; a lone step stays `None`,
+        // which is the single-step brief rather than round 1 of 1.
+        series: None,
     };
 
     if rounds == 1 {

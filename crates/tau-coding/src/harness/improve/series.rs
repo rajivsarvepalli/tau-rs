@@ -189,9 +189,14 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
     let mut round_config = config.improve.clone();
     round_config.adopt = false;
 
-    for round in 1..=config.rounds.max(1) {
+    // Each round is told where it sits and what came before, so its composer is asked the sequential
+    // question ("merge across rounds, reproduce an earlier checkpoint") rather than the single-step one.
+    let mut prior: Vec<crate::harness::improve::PriorRound> = Vec::new();
+    let total = config.rounds.max(1);
+    for round in 1..=total {
         let step_dir = out_dir.join(format!("step-{round}"));
         let current_harness = crate::harness::components::Harness::open(&current).map_err(|error| error.to_string())?;
+        round_config.series = Some(crate::harness::improve::SeriesPosition { round, total, prior: prior.clone() });
         let result = contrastive_step(task, &current, &step_dir, base, &round_config).await;
         let record = match result {
             Ok(record) => record,
@@ -250,6 +255,22 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
             decisions: record.decisions.len(),
             steps: record.successor.steps,
             cost_usd: record.successor.estimated_cost,
+        });
+        prior.push(crate::harness::improve::PriorRound {
+            round,
+            step_dir: step_dir.clone(),
+            // The checkpoint a later round can read or reproduce is the one that was carried; a round that
+            // was not carried still has its step directory listed, so the composer can go and look at what
+            // it produced — but it is not offered as a starting state.
+            harness: if carried { successor_path.clone() } else { current.clone() },
+            outcome: outcome.code().to_owned(),
+            carried,
+            summary: format!(
+                "changed {} file(s); {} delivered; always-on {:+} B",
+                record.successor_diff.len(),
+                if record.successor.produced() { "it" } else { "nothing" },
+                record.successor_always_on_delta
+            ),
         });
         if carried {
             current = successor_path;

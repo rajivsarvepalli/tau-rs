@@ -65,6 +65,8 @@ pub use stage::EDITOR_TOOLS;
 pub const PREAMBLE: &str = include_str!("prompts/editor.md");
 /// The composer's brief, on top of the preamble.
 pub const COMPOSE: &str = include_str!("prompts/compose.md");
+/// The differences a round composer is told, from Prompt 4.
+pub const SEQUENTIAL: &str = include_str!("prompts/sequential.md");
 
 /// What a proposal is about. Two, deliberately: one session asked to improve everything writes prose
 /// at the problem; two sessions each forced to pick one axis produce things that can be merged.
@@ -417,6 +419,9 @@ pub struct ImproveConfig {
     pub extract: bool,
     /// How many library entries a step is shown. Each one is context the editor pays for.
     pub library_entries: usize,
+    /// Where this step sits in a series, when it is one of several. `None` is a single step, which is not
+    /// the same question as round 3 of 4 and is asked in a different brief.
+    pub series: Option<SeriesPosition>,
     /// Keep the successor in the library as the task's adopted harness. On by default, because the
     /// paper's library is a library of *harnesses* and an unfiled one cannot be reused. A series turns
     /// it off and adopts once at the end, so that the tree in the library is the state the task ended
@@ -431,6 +436,7 @@ impl Default for ImproveConfig {
             editor: EditorConfig::default(),
             proposals_per_dimension: 1,
             adopt: true,
+            series: None,
             editor_options: None,
             library: None,
             extract: false,
@@ -546,6 +552,34 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         let digest = library.digest_for(&chosen, Some(&run.root().join("context/library")));
         std::fs::write(run.root().join("context/library.md"), digest).map_err(|error| format!("could not write the library digest: {error}"))?;
         staged_trees = staged;
+    }
+    // A round composer is handed the earlier checkpoints as files, not as a description: "REPRODUCE an
+    // earlier checkpoint verbatim" is only actionable if the checkpoint can be opened. The transcripts of
+    // earlier rounds are not copied — they are named by path, and a session that wants them reads them in
+    // place — because a series that copies every trajectory into every round grows quadratically.
+    if let Some(position) = &config.series
+        && position.sequential()
+        && !position.prior.is_empty()
+    {
+        let mut index = String::from("# Earlier rounds\n\nEach checkpoint is a harness you can copy a component from, or reproduce whole.\n\n");
+        for prior in &position.prior {
+            let destination = run.root().join(format!("context/history/round-{}", prior.round));
+            std::fs::create_dir_all(&destination).map_err(|error| format!("could not create {}: {error}", shown(&destination)))?;
+            let kept = destination.join("harness");
+            if !kept.exists() {
+                Harness::open(&prior.harness).and_then(|earlier| earlier.copy_to(&kept)).map_err(|error| format!("round {}: {error}", prior.round))?;
+            }
+            index.push_str(&format!(
+                "## Round {} — {} ({})\n\n- checkpoint: `{}`\n- its step: `{}`\n- {}\n\n",
+                prior.round,
+                prior.outcome,
+                if prior.carried { "carried forward" } else { "not carried" },
+                shown(&kept),
+                shown(&prior.step_dir),
+                prior.summary
+            ));
+        }
+        std::fs::write(run.root().join("context/history.md"), index).map_err(|error| format!("could not write the history: {error}"))?;
     }
     let opened = Harness::open(harness).map_err(|error| error.to_string())?;
     let started_at = crate::harness::run::now();
@@ -873,6 +907,83 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     Ok(record)
 }
 
+/// Where a step sits inside a sequential series, and what earlier rounds left behind.
+///
+/// `None` is the single-step case, and it is not a missing value: Prompt 3 and Prompt 4 are different
+/// briefs because a composer with no history is asked a different question. A round composer told only
+/// about its own candidates re-derives what round 1 already disproved, and cannot do the one thing the
+/// sequential form is for — notice that an earlier checkpoint was better and copy it back.
+#[derive(Debug, Clone)]
+pub struct SeriesPosition {
+    /// 1-based.
+    pub round: usize,
+    /// How many rounds were asked for.
+    pub total: usize,
+    /// Earlier rounds, oldest first.
+    pub prior: Vec<PriorRound>,
+}
+
+/// One earlier round, as far as a later composer needs it.
+#[derive(Debug, Clone)]
+pub struct PriorRound {
+    pub round: usize,
+    /// The round's whole step directory: records, notes, diffs, trajectories.
+    pub step_dir: PathBuf,
+    /// The checkpoint that round produced, which is copied into the later run so it can be read and — if
+    /// it was simply the best state — reproduced.
+    pub harness: PathBuf,
+    /// What the round ended as, and whether it was carried forward.
+    pub outcome: String,
+    pub carried: bool,
+    /// One line: the files it changed and what its successor delivered.
+    pub summary: String,
+}
+
+impl SeriesPosition {
+    /// Whether this step is anywhere in a sequence at all.
+    fn sequential(&self) -> bool {
+        self.total > 1
+    }
+
+    /// The composer's brief for a round, built from the shared compose prompt and this position. A single
+    /// step gets the compose prompt exactly as it is, because that is the document its expectations were
+    /// written for.
+    fn compose_brief(&self) -> String {
+        if !self.sequential() {
+            return COMPOSE.to_owned();
+        }
+        let first = if self.round == 1 { "This is the FIRST round, so the only evidence is the base rollouts and this round's candidates." } else { "" };
+        let final_ = if self.round == self.total {
+            "This is the FINAL round: compose THE FINAL harness, from the WHOLE history rather than just this round."
+        } else {
+            ""
+        };
+        let mut note = SEQUENTIAL
+            .replace("{ROUND}", &self.round.to_string())
+            .replace("{TOTAL}", &self.total.to_string())
+            .replace("{FIRST}", first)
+            .replace("{FINAL}", final_);
+        if !self.prior.is_empty() {
+            note.push_str("\n## What happened before\n\n");
+            for prior in &self.prior {
+                note.push_str(&format!(
+                    "- round {}: {} — {}\n",
+                    prior.round,
+                    prior.outcome,
+                    if prior.carried { "carried forward" } else { "not carried: it did not earn it" }
+                ));
+                note.push_str(&format!(
+                    "  {}
+",
+                    prior.summary
+                ));
+            }
+            note.push_str("\nEarlier candidates are evidence too: an edit rejected in round 1 may be the one a later rollout argues for.\n");
+        }
+        note
+    }
+}
+
 /// One composition: what a composer session wrote, and the run that harness made.
 ///
 /// Kept apart from the record's `successor` because at width k the step's answer is one of several, and the
@@ -933,8 +1044,10 @@ async fn compose_one(
     staged_trees: &[String],
     (probe_parent, probe_label): (&Path, &str),
 ) -> Result<ComposedRecord, String> {
-    let evidence = evidence_index(references, candidates, owned);
-    let prompt = format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, owned, consulted, !staged_trees.is_empty()));
+    let history = run.root().join("context/history.md");
+    let evidence = evidence_index(references, candidates, owned, history.is_file().then_some("context/history.md"));
+    let brief_compose = config.series.as_ref().map(|position| position.compose_brief()).unwrap_or_else(|| COMPOSE.to_owned());
+    let prompt = format!("{}\n\n---\n\n{brief_compose}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, owned, consulted, !staged_trees.is_empty()));
     let outcome = run_stage(&run.root, &run.root, label, &prompt, editor, &config.editor).await?;
     write_notes(&run.stages().join(format!("{label}.notes.md")), &outcome).map_err(|error| error.to_string())?;
     let (decisions, _) = partition_notes(&outcome.notes);
@@ -1124,7 +1237,7 @@ async fn run_in(task: &Task, harness: &Path, workspace: &Workspace, base: &Sessi
 
 /// How many files each side changed, and which of them produced anything — the two things a
 /// composer is worst at judging from prose alone.
-fn evidence_index(references: &[ExecutionRecord], candidates: &[CandidateRecord], editing: &Path) -> String {
+fn evidence_index(references: &[ExecutionRecord], candidates: &[CandidateRecord], editing: &Path, history: Option<&str>) -> String {
     let mut lines = vec!["## The evidence".to_owned()];
     // k base rollouts are draws from one distribution, and the composer is told to read them that way:
     // a failure that repeats across them is a property of the harness, and one in a single run is a
@@ -1163,6 +1276,12 @@ fn evidence_index(references: &[ExecutionRecord], candidates: &[CandidateRecord]
             directory,
             record.map(one_line).unwrap_or_else(|| "never run".to_owned())
         ));
+    }
+    if let Some(history) = history {
+        // A round is not the first round, and the composer has to be told there is a past to read:
+        // "REPRODUCE an earlier checkpoint" is only a real option if the checkpoints are pointed at.
+        lines.push(String::new());
+        lines.push(format!("**Earlier rounds.** `{history}` indexes them, and their checkpoints are under `context/history/round-<n>/harness/`. Read it before you decide this round has nothing to keep."));
     }
     if let Some(warning) = candidates.iter().find_map(CandidateRecord::warning) {
         lines.push(String::new());

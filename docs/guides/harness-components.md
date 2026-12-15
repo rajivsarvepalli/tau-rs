@@ -367,6 +367,22 @@ tau harness improve task harness --rounds 4 --parallel 2 --editor-model anthropi
 Which costs, per round: 2 base rollouts + 4 proposals + up to 4 probes + 2 compositions + 2 successor runs.
 `k` is the width of one step, not its depth — depth is `--rounds`.
 
+A round's composer is asked a **different question** from a single step's composer, and is told so. Round 2
+of 4 gets the round number, the earlier rounds summarised, and each earlier checkpoint copied whole into
+`context/history/round-<n>/harness/` — because three of its options do not exist for a lone step:
+
+- **merge across rounds**, including a candidate rejected earlier, if a later rollout now argues for it;
+- **reproduce an earlier checkpoint verbatim**, if that state was simply the best one and later rounds drifted
+  away from it — the loop noticing it overfit, which is only actionable if the past is readable;
+- read the previous checkpoint's own run as **on-policy** evidence: what the harness you are editing actually
+  does, not what its author expected.
+
+`KEEP_BASE` changes meaning mid-series, so it is redefined where the change happens: in a round it means
+"leave the **current** checkpoint alone", not "restore the harness the series started with" — by round 3 that
+may be several edits behind. The first round is told its evidence is all there is; the last is told to compose
+the final harness from the whole history. `--rounds 1` is not "round 1 of 1": a lone step is still asked the
+single-step question, with no round number and no history it has no use for.
+
 A round is carried forward only when its successor changed the harness, ran the task to the end,
 produced what its base's run produced, and validates. A round that ended `worse` leaves its successor
 on disk, unread by the next round and not deleted: it is evidence. A round that could not run at all —
