@@ -1166,6 +1166,9 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
             rounds,
             parallel,
             keep_going,
+            library,
+            library_entries,
+            learn,
             json,
         } => {
             let options = crate::harness_command::Options {
@@ -1180,6 +1183,9 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
                 rounds,
                 parallel,
                 keep_going,
+                library,
+                library_entries,
+                learn,
             };
             crate::harness_command::run(paths, extensions, action.as_deref(), directory, other, options, json).await
         }

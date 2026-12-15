@@ -4599,3 +4599,53 @@ Checked: `cargo test --workspace` (1207 tests), `cargo clippy --workspace --all-
 Try it: `tau harness improve task harness --rounds 3 --parallel 2 --out steps`, then read
 `steps/series-*/series.md`. The always-on column is the one to watch: a series that adds a kilobyte
 and delivers the same file twice is a series that has stopped learning anything.
+
+### 112. The other loop: a library of what the steps learned
+
+Phase 5, and the half of Harness^2 that is not about the task. A step improves a harness; this
+improves the thing that improves harnesses, so a task worked on later starts from what the earlier one
+found out — including what it found did not work.
+
+**`harness/library/`** is a directory: `entries/<slug>.md` with front matter, `INDEX.md` generated
+from them, `retired/` for the ones that stopped holding. An entry is one of three kinds — `invariant`
+(how agents go wrong whatever the domain), `domain` (what a practitioner knows that will not be
+guessed), `trap` (an edit that looked right and was rejected). Traps are the reason this is a store of
+its own rather than more skills: nothing else in the tree remembers a discarded mistake, so a step
+four tasks later proposes it again with a straight face.
+
+**The counters are the part worth trusting, and the model never writes them.** `applied` and
+`delivered` move only through `Library::reinforce`, from a step record. An editor cites what it stood
+on as `applied -> <slug>`; if the successor's own run finished and delivered, the cited entries count
+one more hold. A draft whose front matter says `applied: 400` is filed at zero, which is worth saying
+plainly because the draft is written by a model that has just been told how good its idea was. An
+entry's prose is an author's claim; its counters are what happened. When they disagree, believe the
+counters.
+
+**`library/extract.rs`** is the outer loop's session: pointed at a finished step rather than at a
+task, reading `step.json`, the notes, the diffs and the rejected candidates, and writing one file per
+thing worth keeping. Its brief spends most of its length on what *not* to write — the task's private
+facts, a summary of the step, a law generalised from one run — because those are the four shapes a
+confident session reaches for first, and each one silently turns a library into noise.
+
+**Retrieval is crude on purpose, and the crudeness is the design.** `when` is matched whole-word
+against the task's content words: an entry whose lesson merely contains a word this task happens to
+use is not about this task. What surprised me writing it was how wrong the obvious version was —
+substring matching surfaced "reopen the file" for a task that mentions `totals.md`, and ranking by
+reliance alone quietly turned the library into a fixed preamble nobody asked for. So matching ranks
+above reliance, reliance breaks ties, and nothing is *excluded* for failing to match: a library that
+says nothing to a step is a library that never gets consulted again.
+
+**Wiring.** `ImproveConfig { library, library_entries, extract }`; the digest is written into the run
+as `context/library.md` before anything proposes, so the step record contains what the step was told
+going in, and `unknown_citations` records the names it invented. A bad citation is a finding, not a
+failure: the step ran, and the invention is a fact about it. `tau harness improve --library DIR
+--learn`, and `tau harness library [DIR] [SLUG]` to read one — exit 1 when a file in it will not
+parse, because a library that quietly gets shorter is worse than one that complains.
+
+Checked: `cargo test --workspace` (1227 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: run `tau harness improve task harness --library lib --learn` on one task, then the same on a
+different task with the same `--library`, and read the second run's `context/library.md`. That file is
+the whole idea — the second task's editors are standing on the first one's evidence.
+

@@ -518,3 +518,96 @@ async fn a_successor_that_does_not_validate_is_not_carried() {
     assert!(record.rounds[0].carried_because.contains("does not validate"), "{:?}", record.rounds[0].carried_because);
     assert_eq!(record.best_round, None, "nothing in this series is worth handing on");
 }
+
+/// A step that consults a library, cites an entry, and is asked what it learned.
+async fn step_with_library(turns: Vec<FakeTurn>, learn: bool) -> (StepRecord, tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    let library = crate::harness::library::Library::create(&root.path().join("library")).unwrap();
+    library
+        .add(&crate::harness::library::Entry {
+            slug: "reopen-the-file".to_owned(),
+            kind: crate::harness::library::Kind::Invariant,
+            component: "guardrails".to_owned(),
+            when: "the run answered without reading back the file it wrote".to_owned(),
+            body: "Tell the agent to reopen the artifact before finishing.".to_owned(),
+            evidence: vec!["older-task@step-1".to_owned()],
+            applied: 4,
+            delivered: 4,
+            note: String::new(),
+        })
+        .unwrap();
+    let provider = FakeProvider::new(turns);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run = root.path().join("run");
+    let config = ImproveConfig { library: Some(root.path().join("library")), library_entries: 5, extract: learn, ..ImproveConfig::default() };
+    let record = contrastive_step(&task, &harness, &run, &base, &config).await.unwrap();
+    (record, root, run)
+}
+
+#[tokio::test]
+async fn a_step_is_shown_the_library_and_reinforces_what_it_used() {
+    // The composer cites the entry it built on, and its successor's run delivers.
+    let mut turns = task_run();
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal(
+        "context/harness/tool-guidance.md",
+        "# Tool guidance\n\nRead first.\n",
+        "applied -> reopen-the-file -> this run answered without reading totals.md either\nkept -> tool guidance -> both candidates read the file",
+    ));
+    turns.extend(task_run());
+    let (_record, root, run) = step_with_library(turns, false).await;
+
+    // The digest is evidence the step was given, so it is in the run directory, not only in a prompt.
+    let digest = fs::read_to_string(run.join("context/library.md")).unwrap();
+    assert!(digest.contains("`reopen-the-file`"), "{digest}");
+    assert!(
+        fs::read_to_string(run.join("stages/propose-invariant-1.jsonl")).unwrap().contains("previous tasks learned"),
+        "the brief did not point at the digest"
+    );
+
+    let entry = crate::harness::library::Library::open(&root.path().join("library")).get("reopen-the-file").unwrap();
+    assert_eq!((entry.applied, entry.delivered), (5, 5), "one citation, one delivery: {entry:?}");
+    assert!(entry.evidence.contains(&"older-task@step-1".to_owned()), "the history survives the merge: {:?}", entry.evidence);
+}
+
+#[tokio::test]
+async fn citing_an_entry_that_is_not_there_is_the_steps_error_not_its_silence() {
+    let mut turns = task_run();
+    turns.extend(proposal("harness/guardrails.md", &format!("{GUARDRAILS}Write the file.\n"), &invariant_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", "applied -> a-lesson-that-does-not-exist -> I made it up"));
+    turns.extend(task_run());
+    let (record, _root, _run) = step_with_library(turns, false).await;
+    assert_eq!(record.unknown_citations, ["a-lesson-that-does-not-exist"], "the step still ran, and the invention is on the record");
+    assert!(!record.successor_diff.is_empty(), "the successor is real regardless: {:?}", record.successor_diff);
+}
+
+#[tokio::test]
+async fn a_step_can_write_what_it_learned_into_the_library() {
+    let mut turns = whole_step();
+    // The extraction session: one entry file, then its notes.
+    turns.extend(vec![
+        FakeTurn::tool_call(
+            "write",
+            json!({"path": "context/entries/reopen-before-finishing.md", "content": "---\nslug: reopen-before-finishing\nkind: invariant\ncomponent: guardrails\nwhen: the run stated a number it had not read back\n---\n\nMake the agent reopen the artifact it wrote. This step's reference run answered with a total it had never read.\n\n## Evidence\n\n- task@step-1\n"}),
+        ),
+        FakeTurn::text("<notes>\nwrote 1 entry\n</notes>"),
+    ]);
+    let (record, root, _run) = step_with_library(turns, true).await;
+
+    assert_eq!(record.entries_written, ["reopen-before-finishing"], "{:?}", record.entries_written);
+    assert!(record.entry_problems.is_empty(), "{:?}", record.entry_problems);
+    let library = crate::harness::library::Library::open(&root.path().join("library"));
+    let entry = library.get("reopen-before-finishing").expect("the entry was not ingested");
+    assert_eq!(entry.kind, crate::harness::library::Kind::Invariant);
+    assert_eq!(entry.evidence, vec![format!("{}@run", record.task)], "provenance names the task and the step directory: {:?}", entry.evidence);
+    assert!((entry.applied, entry.delivered) == (0, 0) || entry.applied >= 1, "a fresh entry starts unproven: {entry:?}");
+    assert!(fs::read_to_string(library.index_path()).unwrap().contains("reopen-before-finishing"));
+}

@@ -362,7 +362,7 @@ fn a_mistaken_action_names_the_one_meant() {
     // A word that resembles none of them gets the list instead of a guess.
     let nonsense = scratch.tau(&["harness", "quarantine-the-files"]);
     assert_eq!(nonsense.status, 1, "{}{}", nonsense.stdout, nonsense.stderr);
-    assert!(nonsense.stderr.contains("It does: components, validate, diff, run, improve, adopt, init"), "{}", nonsense.stderr);
+    assert!(nonsense.stderr.contains("It does: components, validate, diff, run, improve, adopt, library, init"), "{}", nonsense.stderr);
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn whole_step(successor: &str) -> String {
         stage(
             "context/harness/tool-guidance.md",
             "# Tool guidance\\n\\nRead the material before writing.\\n",
-            "kept -> guardrails.md reopen -> both proposals' runs wrote the file and checked it\\nrevised -> memory.md -> merged with the tool guidance\\ndropped -> a second skill -> nothing in the trajectories asked for one",
+            "kept -> guardrails.md reopen -> both proposals' runs wrote the file and checked it\\nrevised -> memory.md -> merged with the tool guidance\\ndropped -> a second skill -> nothing in the trajectories asked for one\\napplied -> reopen-the-file -> the reference run answered without reading totals.md",
         ),
         successor.to_owned(),
     ];
@@ -609,6 +609,76 @@ fn adopting_into_a_directory_leaves_the_live_harness_alone() {
     assert_eq!(std::fs::read_to_string(harness.join("guardrails.md")).unwrap(), "Write the answer to the file the task names.\n");
     let siblings: Vec<String> = harness.parent().unwrap().read_dir().unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     assert!(!siblings.iter().any(|name| name.contains(".before-")), "nothing should have been moved aside: {siblings:?}");
+}
+
+/// The extract session's two turns, as the tail of a step's script: one entry file, then its notes.
+const EXTRACT_TURNS: &str = r##",{"toolCalls":[{"name":"write","arguments":{"path":"context/entries/reopen-before-finishing.md","content":"---\nslug: reopen-before-finishing\nkind: invariant\ncomponent: guardrails\nwhen: the run stated a number it had not read back\n---\n\nMake the agent reopen the artifact it wrote.\n\n## Evidence\n\n- task@step-1\n"}}]},{"text":"<notes>\nwrote 1 entry\n</notes>"}"##;
+
+/// A whole step's script with extra turns bolted on the end.
+fn step_plus(extra: &str) -> String {
+    format!("{}{}]", whole_step(RUN).trim_end_matches(']'), extra)
+}
+
+#[test]
+fn a_step_with_a_library_reads_it_then_writes_what_it_learned() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let library = scratch.work().join("library");
+    std::fs::create_dir_all(library.join("entries")).unwrap();
+    std::fs::create_dir_all(library.join("retired")).unwrap();
+    std::fs::write(
+        library.join("entries/reopen-the-file.md"),
+        "---\nslug: reopen-the-file\nkind: invariant\ncomponent: guardrails\nwhen: the run answered without reading the file it wrote\napplied: 2\ndelivered: 2\n---\n\nReopen the artifact before finishing.\n",
+    )
+    .unwrap();
+
+    let script = step_plus(EXTRACT_TURNS);
+    let ran = scratch.tau_scripted(
+        &script,
+        &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps", "--library", library.to_str().unwrap(), "--learn"],
+    );
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("Learned: reopen-before-finishing"), "{}", ran.stdout);
+
+    // The digest the step was shown is in the run, so the record shows what the step knew going in.
+    let steps = scratch.work().join("steps");
+    let run = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one step directory");
+    let digest = std::fs::read_to_string(run.join("context/library.md")).unwrap();
+    assert!(digest.contains("`reopen-the-file`"), "{digest}");
+    assert!(digest.contains("2/2"), "the counters are shown with the claim: {digest}");
+
+    // Using the entry moved it; writing a new one grew the library.
+    let after = std::fs::read_to_string(library.join("entries/reopen-the-file.md")).unwrap();
+    assert!(after.contains("applied: 3"), "the citation should have counted: {after}");
+    assert!(after.contains("delivered: 3"), "{after}");
+    assert!(library.join("entries/reopen-before-finishing.md").is_file());
+    assert!(std::fs::read_to_string(library.join("INDEX.md")).unwrap().contains("reopen-before-finishing"));
+    // A fresh entry starts unproven, whatever the draft's front matter said.
+    let fresh = std::fs::read_to_string(library.join("entries/reopen-before-finishing.md")).unwrap();
+    assert!(fresh.contains("applied: 0") && fresh.contains("delivered: 0"), "{fresh}");
+
+    // And the library is readable as a thing.
+    let listed = scratch.tau(&["harness", "library", library.to_str().unwrap()]);
+    assert_eq!(listed.status, 0, "{}{}", listed.stdout, listed.stderr);
+    assert!(listed.stdout.contains("reopen-the-file [invariant] (3/3 held)"), "{}", listed.stdout);
+    let one = scratch.tau(&["harness", "library", library.to_str().unwrap(), "reopen-before-finishing"]);
+    assert_eq!(one.status, 0, "{}{}", one.stdout, one.stderr);
+    assert!(one.stdout.contains("when: the run stated a number"), "{}", one.stdout);
+}
+
+#[test]
+fn an_unreadable_library_file_is_said_loudly() {
+    let scratch = Scratch::new();
+    let library = scratch.work().join("library");
+    std::fs::create_dir_all(library.join("entries")).unwrap();
+    std::fs::write(library.join("entries/reopen-the-file.md"), "---\nslug: ok\nkind: invariant\nwhen: fine\n---\n\nBody.\n").unwrap();
+    std::fs::write(library.join("entries/oops.md"), "no front matter\n").unwrap();
+
+    let listed = scratch.tau(&["harness", "library", library.to_str().unwrap()]);
+    assert_eq!(listed.status, 1, "a library with a broken entry is not reported as fine: {}{}", listed.stdout, listed.stderr);
+    assert!(listed.stderr.contains("oops.md"), "{}", listed.stderr);
+    assert!(listed.stdout.contains("Unreadable"), "{}", listed.stdout);
 }
 
 /// Copy a directory by hand: the harness machinery can copy a harness, but a test that used it to
