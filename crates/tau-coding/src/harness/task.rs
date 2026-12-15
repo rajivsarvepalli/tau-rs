@@ -47,6 +47,11 @@ impl Task {
         if !root.is_dir() {
             return Err(TaskError(format!("there is no task at {}", shown(&root))));
         }
+        // D.2: no session is handed a directory containing a grader verdict, a rubric or a score. Checked
+        // when the task is opened rather than when a workspace is staged, so it fails before a model is
+        // asked anything and before a byte of the answer key has been copied six times into six run
+        // directories.
+        crate::harness::guard::refuse_grading_material("the task", &root).map_err(TaskError)?;
         let file = root.join(TASK_FILE);
         let raw = std::fs::read_to_string(&file).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => TaskError(format!("{} has no {TASK_FILE}, which is where a task's request lives", shown(&root))),
@@ -149,6 +154,26 @@ mod tests {
             fs::write(&path, body).unwrap();
         }
         Task::open(root).unwrap()
+    }
+
+    #[test]
+    fn a_task_holding_its_own_answer_key_is_not_opened() {
+        // The guard at the door every run walks through. Refusing here, rather than when a workspace is
+        // staged, means the key is never copied into six run directories and no session is ever asked a
+        // question it has been handed the answer to.
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(SOURCE_DIRECTORY)).unwrap();
+        fs::write(root.path().join(TASK_FILE), "Add the totals to report.csv.\n").unwrap();
+        fs::write(root.path().join(SOURCE_DIRECTORY).join("answer_key.csv"), "total,3\n").unwrap();
+
+        let error = Task::open(root.path()).unwrap_err().to_string();
+        assert!(error.contains("answer_key.csv"), "it names the file: {error}");
+        assert!(error.contains(crate::harness::guard::ALLOW_ENV), "and the way out: {error}");
+
+        // The same task without the key opens normally. The guard is about that file, not about the task,
+        // and a refusal that outlives its cause would look like a bug in the tool.
+        fs::remove_file(root.path().join(SOURCE_DIRECTORY).join("answer_key.csv")).unwrap();
+        assert!(Task::open(root.path()).is_ok());
     }
 
     #[test]

@@ -5249,3 +5249,56 @@ second, by checking no `repair-<label>` transcript beyond the first exists.
 Try it: script a session that writes `plugin/broken.md` with no `extension:` line, run `tau harness improve`,
 then read `stages/repair-invariant-1.jsonl` — it is holding the validator's sentence, and the harness that
 comes out either names an extension or has no plugin at all.
+
+### 124. No session is handed a directory containing its own answer
+
+One sentence in D.2, and nothing in the tree implemented it: *"A guard refuses to hand over any working
+directory that contains a grader verdict, rubric, or score."* So `harness/guard.rs` is that guard, applied
+where a task is opened and where a harness is staged.
+
+Two reasons it matters, and the second is the one that survives contact with a benchmark. The loop's only
+evidence is the contrast between runs; an answer key does not sharpen that contrast, it replaces it, and the
+harness that comes out is a transcription. And a held-out grading artefact reachable by a task-local process
+on the way to writing a harness makes the final number mean something other than what it says.
+
+**Matching is by name, and the list is short on purpose.** A guard that fires on `scores.csv` in a finance
+task, or `solution.md` in a task whose deliverable *is* a solution, teaches the operator one lesson: set the
+escape hatch. After that it guards nothing, which is worse than never having written it. So the markers are
+the names that do not occur in somebody's input data — `answer_key`, `answer-key`, `gold_answer`,
+`reference_solution`, `expected_output`, `rubric`, `grader`, `verdict` — and there is a test named
+`the_ordinary_words_of_real_input_data_do_not_trip_it` holding the line, with `scores.csv`,
+`grading-period.md` and `my-solution-draft.md` as its fixtures.
+
+**Refuse at the door, not at the desk.** The check is in `Task::open` and in `RunDir::create`, before a
+workspace is staged and before a model is asked anything. Checking at staging time would mean the key had
+already been copied into six run directories, and checking at *prompt* time would mean six sessions had read
+it. The CLI test asserts `runs/` does not exist after the refusal.
+
+**The escape hatch reads `0` as no.** `TAU_ALLOW_GRADING_MATERIAL=0` means no. People write `0` to turn
+things off; a variable that treated `0` as truthy would switch the guard off by accident in exactly the
+situation where someone was being careful about something else.
+
+**A test that would have been flaky by construction.** The first version asserted the override by calling
+`std::env::set_var` around the check. That is a process-global mutation in a binary that runs its tests in
+parallel — so `a_clean_task_is_allowed` would randomly see the variable another test had just set and fail
+under load, on the same class of test this repository has already been burned by twice. The decision is now a
+pure function, `reads_override(Option<&OsStr>)`, with `allowed_by_env()` a two-line wrapper: the rule is
+tested against values instead of against the environment, and no test touches process state. Worth writing
+down because the *bug was in the test*, not the code, and it passed locally every time.
+
+**Bounds, because a guard is not a way to stat a filesystem.** Depth 3, 2,000 entries, and `.git`,
+`node_modules` and `target` skipped by name before descending. Pointing `tau harness run` at a repository
+root should be a fast refusal about `task.md`, not a minute of walking vendored dependencies looking for
+someone else's `rubric.md`.
+
+Six tests in `guard.rs` (the files are named not just refused, a clean directory passes, real input words do
+not trip it, the bounds hold, `0` is not yes, the escape hatch works), one in `task.rs` for the refusal at
+open and the recovery when the file goes away, one in `improve/tests.rs` for a *harness* carrying a mark
+scheme, and one through the real binary: exit 1, the file named, the variable named, nothing staged — then
+the same task runs fine once the key is removed, so the refusal points at one cause.
+
+Checked: `cargo test --workspace` (1256 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `mkdir -p t/source && echo "Add the totals." > t/task.md && echo total,3 > t/source/answer_key.csv
+&& tau harness run t` — it refuses, names the file, and tells you the variable.

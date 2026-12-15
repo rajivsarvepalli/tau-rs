@@ -170,6 +170,7 @@ here: they add tools and slash commands, not arguments.
 | `PATH` | Searched for `bash` by the `bash` tool. Where there is no `bash`, the system shell answers: `cmd.exe` on Windows, `/bin/sh` elsewhere. |
 | `TAU_SOURCE` | The Tau source tree `tau install` builds against, when it is not where your `tau` was built. |
 | `TAU_NO_HANDOVER` | When set, `tau` does not start the build that `tau install` made. Set it while working on Tau itself: a build in `target/` and the installed one can carry the same version and different commands, and a command the installed build has never heard of is not an error there — it is a prompt, and it is sent to the model. |
+| `TAU_ALLOW_GRADING_MATERIAL` | Set to `1` to let a task or harness directory contain a file that reads like the answer to its own grading — `answer_key.json`, `rubric.md`, a `verdict` — and open it anyway. Unset means no session is handed such a directory: the improvement loop compares runs against each other, and a mark scheme in the same folder turns that into copying. `0` means no. |
 | `TAU_FAKE_PROVIDER` | The path of a JSON script of model answers. Tau then runs without a real model; see [testing](../internals/testing.md). |
 | `TAU_PYTHON_SOURCE` | A checkout of the Python version, for regenerating the reference fixture the difference tests run against; see [testing](../internals/testing.md). |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... | API keys. `tau providers` shows the variable each provider reads. |
