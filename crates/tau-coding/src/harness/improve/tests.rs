@@ -225,7 +225,7 @@ async fn a_candidate_whose_run_produced_nothing_is_flagged_before_it_can_be_merg
 }
 
 #[tokio::test]
-async fn a_successor_that_does_not_validate_is_kept_and_said() {
+async fn a_successor_that_still_does_not_validate_falls_back_to_the_base_and_says_so() {
     // The composer adds a skill that opts out of the index without naming a trigger: nothing will
     // ever open it, which is exactly what validation is for.
     let orphan = "---\ndescription: Reconcile the ledger\ndisable-model-invocation: true\n---\n1. Read the ledger.\n";
@@ -238,11 +238,21 @@ async fn a_successor_that_does_not_validate_is_kept_and_said() {
     turns.extend(task_run());
     let step = step(turns).await;
 
+    // The composer's tree did not mount, the repair session was handed the validator's words and could
+    // not fix it either (the script has nothing more to give it), so the step inherits the tree the
+    // composition started from. That is D.2's rule, and it replaced an earlier "keep it and report it" —
+    // shipping a harness that cannot mount means the *next* round builds on a hole.
     assert_eq!(step.record.successor_problems.len(), 1, "{:?}", step.record.successor_problems);
     assert!(step.record.successor_problems[0].contains("nothing will ever open it"), "{:?}", step.record.successor_problems);
-    // Kept, not quietly reverted: the record shows what the pipeline actually produced.
-    assert!(step.exists("context/harness/skills/reconcile/SKILL.md"));
-    assert!(step.record.markdown().contains("**does not validate**"));
+    assert!(step.record.composed[0].fell_back, "the fallback is on the record");
+    assert!(!step.exists("context/harness/skills/reconcile/SKILL.md"), "the unusable successor was not kept as the step's answer");
+    assert!(
+        step.read("stages/compose.notes.md").contains("did not validate after a repair attempt"),
+        "the notes say so: {}",
+        step.read("stages/compose.notes.md")
+    );
+    assert!(step.read("stages/repair-compose.jsonl").contains("nothing will ever open it"), "the repair session was told");
+    assert_eq!(StepOutcome::of(&step.record), StepOutcome::Unchanged, "with the tree reverted, the step changed nothing");
 }
 
 #[tokio::test]
@@ -513,9 +523,15 @@ async fn a_successor_that_does_not_validate_is_not_carried() {
     turns.extend(stuck_step());
     let (record, _out, _root) = series(turns, root, series_config(2)).await;
 
-    assert_eq!(record.rounds[0].outcome, "changed", "it did change the harness and its run did deliver");
+    // The unusable successor was reverted to the base by the repair guard, so the round genuinely did
+    // change nothing — a truer outcome than "changed, but not carried", and it is what the next round
+    // starts from. The reason still names the validation failure, because "nothing changed" on its own
+    // would hide that a session tried and was refused.
+    assert_eq!(record.rounds[0].outcome, "unchanged", "the harness it produced could not mount, so it kept the base");
     assert!(!record.rounds[0].carried, "{:?}", record.rounds[0].carried_because);
-    assert!(record.rounds[0].carried_because.contains("does not validate"), "{:?}", record.rounds[0].carried_because);
+    let step = tau_coding::harness::StepRecord::read(std::path::Path::new(&record.rounds[0].step)).unwrap();
+    assert!(step.composed[0].fell_back, "the fallback is recorded on the step");
+    assert!(step.composed[0].problems.iter().any(|problem| problem.contains("nothing will ever open it")), "{:?}", step.composed[0].problems);
     assert_eq!(record.best_round, None, "nothing in this series is worth handing on");
 }
 
@@ -852,25 +868,94 @@ async fn a_step_can_write_what_it_learned_into_the_library() {
 }
 
 #[tokio::test]
-async fn a_candidate_that_would_not_mount_is_said_before_the_composer_sees_it() {
-    // The invariant session adds a skill that opts out of the index without naming a trigger, so
-    // nothing will ever open it. The step runs `validate` on the candidate itself rather than
-    // trusting the session to have shelled out to a CLI that may not be in the sandbox.
+async fn a_candidate_that_does_not_mount_is_retried_once_with_the_validators_words() {
+    // D.2: "A session that returns an invalid tree is retried once with the validator's message; if it
+    // fails again the stage inherits the tree it started from, and the fallback is recorded." The step
+    // runs the gate itself rather than trusting a session to shell out to a CLI that may not be in the
+    // sandbox, and now it acts on what the gate said instead of only reporting it.
+    let root = tempfile::tempdir().unwrap();
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
     let orphan = "---\ndescription: Reconcile the ledger\ndisable-model-invocation: true\n---\n1. Read the ledger.\n";
-    let mut turns = task_run();
-    turns.extend(proposal("harness/skills/orphan/SKILL.md", orphan, "kept -> a skill -> the run reconciled by hand"));
-    turns.extend(task_run());
-    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
-    turns.extend(task_run());
-    turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
-    turns.extend(task_run());
-    let step = step(turns).await;
+    // The second session names the skill in the always-on text, which is what the rule wants: a skill that
+    // opts out of the index has to be pointed at from somewhere the agent already reads.
+    let provider = FakeProvider::new({
+        let mut turns = task_run();
+        turns.extend(proposal("harness/skills/orphan/SKILL.md", orphan, "kept -> a skill -> the run reconciled by hand"));
+        turns.extend(proposal(
+            "context/proposals/invariant-1/harness/guardrails.md",
+            &format!("{GUARDRAILS}Use the orphan skill to reconcile the ledger.\n"),
+            "kept -> guardrails.md naming the orphan skill -> the validator said nothing will open it",
+        ));
+        turns.extend(task_run()); // the probe of the repaired candidate
+        turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+        turns.extend(task_run());
+        turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
+        turns.extend(task_run());
+        turns
+    });
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run = root.path().join("run");
+    let record = contrastive_step(&task, &harness, &run, &base, &ImproveConfig::default()).await.unwrap();
 
-    let broken = step.record.candidates.iter().find(|candidate| candidate.dimension == Dimension::Invariant).unwrap();
-    assert_eq!(broken.problems.len(), 1, "{:?}", broken.problems);
-    assert!(broken.problems[0].contains("nothing will ever open it"), "{:?}", broken.problems);
-    assert!(broken.warning().unwrap().contains("does not validate"), "{:?}", broken.warning());
-    // It is written where the composer will read it: beside the diff, and in the prompt.
-    assert!(step.read("context/candidates/invariant-1/diff.md").contains("does not validate"), "the diff does not say what is wrong with it");
-    assert!(step.read("stages/compose.jsonl").contains("does not validate"), "the composer was never told");
+    let fixed = record.candidates.iter().find(|candidate| candidate.dimension == Dimension::Invariant).unwrap();
+    assert!(fixed.problems.is_empty(), "the repair was supposed to take: {:?}", fixed.problems);
+    assert!(!fixed.fell_back, "{:?}", fixed.fell_back);
+    assert!(!fixed.declined, "a repaired proposal is still a proposal");
+    let repair = fixed.repair.clone().expect("a second session ran");
+    assert!(repair.answer.contains("orphan"), "{:?}", repair.answer);
+    // The validator's own words reached the session, not a paraphrase: told "your harness is invalid" a
+    // session guesses at which of eight components it broke.
+    let transcript = fs::read_to_string(run.join("stages/repair-invariant-1.jsonl")).unwrap();
+    assert!(transcript.contains("nothing will ever open it"), "the message was not passed on:\n{transcript}");
+    assert!(transcript.contains("Fix it"), "the retry is told what to do, not only that it failed");
+    assert!(run.join("context/proposals/invariant-1/harness/skills/orphan/SKILL.md").is_file(), "the repaired tree was kept");
+    // Exactly one retry, and no more: a second failure means the session cannot see what the validator
+    // sees, and a third session would be paying for the same blindness.
+    let repairs = fs::read_dir(run.join("stages"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("repair-invariant-1"))
+        .collect::<Vec<_>>();
+    assert_eq!(repairs.len(), 2, "one transcript and one notes file, nothing more: {repairs:?}");
+}
+
+#[tokio::test]
+async fn a_candidate_still_broken_after_one_repair_inherits_the_base() {
+    // The other half of the rule, and the one that must be loud: the tree it started from is kept, and the
+    // record says so. Probing an unmountable harness measures the failure to mount it, not the idea.
+    let root = tempfile::tempdir().unwrap();
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    let orphan = "---\ndescription: Reconcile the ledger\ndisable-model-invocation: true\n---\n1. Read the ledger.\n";
+    let provider = FakeProvider::new({
+        let mut turns = task_run();
+        turns.extend(proposal("harness/skills/orphan/SKILL.md", orphan, "kept -> a skill -> the run reconciled by hand"));
+        // The "repair" repeats the same mistake, which is what a second session with the same blind spot does.
+        turns.extend(proposal("harness/skills/orphan/SKILL.md", orphan, "kept -> the skill again -> it is a good skill"));
+        turns.extend(task_run());
+        turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+        turns.extend(task_run());
+        turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
+        turns.extend(task_run());
+        turns
+    });
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run = root.path().join("run");
+    let record = contrastive_step(&task, &harness, &run, &base, &ImproveConfig::default()).await.unwrap();
+
+    let broken = record.candidates.iter().find(|candidate| candidate.dimension == Dimension::Invariant).unwrap();
+    assert!(broken.fell_back, "the fallback is recorded, not silent");
+    assert!(broken.declined, "a reverted proposal is not a proposal that was run");
+    assert!(broken.execution.is_none(), "and it was never probed: {:?}", broken.execution);
+    assert!(broken.problems.iter().any(|problem| problem.contains("nothing will ever open it")), "{:?}", broken.problems);
+    assert!(
+        broken.notes.iter().any(|note| note.contains("did not validate after a repair attempt")),
+        "the candidate's own notes say what happened: {:?}",
+        broken.notes
+    );
+    assert!(!run.join("context/candidates/invariant-1").exists(), "no workspace was made for a tree that cannot mount");
+    assert_eq!(fs::read_to_string(run.join("context/proposals/invariant-1/harness/guardrails.md")).unwrap(), GUARDRAILS, "it inherited the base");
+    assert!(!run.join("context/proposals/invariant-1/harness/skills").exists(), "the broken skill is gone from what the composer reads");
 }

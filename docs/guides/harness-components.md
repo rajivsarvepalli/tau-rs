@@ -385,6 +385,33 @@ steps/series-1700000000/
 is the paper's default shape made available: a stronger model proposes and composes, the model that
 will actually run the work stays where it was.
 
+### A tree that will not mount is repaired once, then refused
+
+Every session in a step finishes by writing files, and a written tree can be broken in ways that are not
+typos: a skill that opts out of the model's index without naming a trigger is a skill nothing will ever
+open, a `plugin/x.md` with no `extension:` line mounts nothing, an always-on file can name a script that is
+not there. The step runs `tau harness validate` on each tree itself — a sandboxed session may have no `tau`
+on its `PATH`, so trusting the session to have checked is trusting the wrong thing.
+
+What happens next is a rule, from the paper's implementation notes: *"A session that returns an invalid tree
+is retried once with the validator's message; if it fails again the stage inherits the tree it started from,
+and the fallback is recorded."*
+
+- **The message is the validator's own text**, not a paraphrase. Told "your harness is invalid" a session
+  guesses at which of eight components it broke; told `plugin/x.md names no extension, so mounting it does
+  nothing`, it has the file and the missing key.
+- **Once, not until it passes.** A second failure means the session cannot see what the validator sees, and
+  a third session pays for the same blindness. The repair is its own session (`stages/repair-<label>.jsonl`,
+  `stages/repair-<label>.notes.md`) so its account is readable beside the first one's.
+- **The fallback is recorded, not silent.** A proposal that reverted appears in the record as declined, with
+  the reason in its notes, and it is *never probed*: running a task under a harness that cannot mount
+  measures the failure to mount it, not the idea, and a probe is the expensive half of the step. A
+  composition that reverted leaves the step's successor equal to the base, so the round reports `unchanged`
+  and the next round builds on something that works rather than on a hole.
+
+The earlier behaviour was to keep an invalid tree and report it. That was wrong in a way worth naming: an
+unusable successor becomes the base of the next round, so one bad tree quietly poisons every round after it.
+
 ### Choosing which answer to deliver
 
 A rule can tell you a round finished and delivered. It cannot tell you the answer is *shaped wrong* — the
