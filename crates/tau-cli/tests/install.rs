@@ -53,11 +53,11 @@ fn an_installed_extension_is_in_the_tau_that_runs_from_then_on() {
     let base = root.path().canonicalize().unwrap();
     std::fs::create_dir_all(base.join("project")).unwrap();
     let home = base.join("user/.tau");
-    let extension = workspace().join("extensions/examples/hello-tool");
+    let extension = workspace().join("extensions/examples/shapes");
 
     let installed = tau(&base, None, &["install", extension.to_str().unwrap()]);
     assert!(installed.status.success(), "{}", said(&installed));
-    assert!(said(&installed).contains("Installed tau-ext-hello-tool."), "{}", said(&installed));
+    assert!(said(&installed).contains("Installed tau-ext-shapes."), "{}", said(&installed));
     assert!(home.join("bin/tau").is_file());
     // The build started from the versions Tau itself was built with.
     let locked = std::fs::read_to_string(home.join("extensions/host/Cargo.lock")).unwrap();
@@ -71,7 +71,7 @@ fn an_installed_extension_is_in_the_tau_that_runs_from_then_on() {
     }
 
     let listed = tau(&base, None, &["extensions"]);
-    assert!(said(&listed).contains("In this tau: hello-tool") && said(&listed).contains("  tau-ext-hello-tool  "), "{}", said(&listed));
+    assert!(said(&listed).contains("In this tau: shapes") && said(&listed).contains("  tau-ext-shapes  "), "{}", said(&listed));
 
     // The model calls the extension's tool, and the tool answers. The `tau` that is started
     // is the stock one: it hands over to the build that was just made.
@@ -84,7 +84,7 @@ fn an_installed_extension_is_in_the_tau_that_runs_from_then_on() {
     let without = tau(&base, Some(&script), &["--no-extensions", "--mode", "json", "-p", "greet Ada"]);
     assert!(!String::from_utf8_lossy(&without.stdout).contains("Hello, Ada!"), "{}", said(&without));
 
-    let removed = tau(&base, None, &["uninstall", "tau-ext-hello-tool"]);
+    let removed = tau(&base, None, &["uninstall", "tau-ext-shapes"]);
     assert!(removed.status.success(), "{}", said(&removed));
     assert!(!home.join("bin/tau").exists(), "nothing is left to add, so the stock tau is the whole story again");
     assert!(said(&tau(&base, None, &["extensions"])).contains("Installed: none."));

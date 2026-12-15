@@ -318,12 +318,12 @@ async fn an_extension_can_open_a_session_of_its_own_with_the_parents_trust_and_f
 
 #[tokio::test]
 async fn the_guides_quote_code_that_compiles_and_runs() {
-    // The extension guide shows the hello-tool example whole: its code and its test.
+    // The extension guide shows the worked example whole: its code and its test.
     let extensions = read("docs/guides/extensions.md");
-    let hello = read("extensions/examples/hello-tool/src/lib.rs");
-    let code = &hello[hello.find("use tau_coding::extensions::prelude::*;").unwrap()..];
+    let shapes = read("extensions/examples/shapes/src/lib.rs");
+    let code = &shapes[shapes.find("use tau_coding::extensions::prelude::*;").unwrap()..];
     for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        assert!(extensions.lines().any(|found| found.trim() == line), "the extension guide is missing this line of hello-tool: {line}");
+        assert!(extensions.lines().any(|found| found.trim() == line), "the extension guide is missing this line of the shapes example: {line}");
     }
 
     // Its fragments are the ones compiled above, and they do what the guide says.
@@ -421,7 +421,7 @@ fn the_pages_the_agent_is_pointed_to_exist() {
     for page in DOCUMENTATION_PAGES {
         assert!(docs.docs.join(page).is_file(), "the system prompt points the agent to {page}, which does not exist");
     }
-    assert!(docs.examples.join("examples/hello-tool/src/lib.rs").is_file(), "the example extensions are where the prompt says");
+    assert!(docs.examples.join("examples/shapes/src/lib.rs").is_file(), "the example extensions are where the prompt says");
     assert_eq!(DocsPaths::in_source_tree(&root().join("crates")), None, "a directory without a README and docs is not one");
 }
 

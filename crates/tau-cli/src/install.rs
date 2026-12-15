@@ -755,7 +755,7 @@ mod tests {
         let read = |source: &str| git_source(source).unwrap().map(|git| (git.url, git.reference));
         let pinned = |url: &str, reference: &str| Some((url.to_owned(), Some(reference.to_owned())));
         let latest = |url: &str| Some((url.to_owned(), None));
-        assert_eq!(read("extensions/examples/hello-tool"), None);
+        assert_eq!(read("extensions/examples/shapes"), None);
         assert_eq!(read("./a@b"), None, "a directory may have an @ in its name");
         assert_eq!(read("https://example.com/owner/repo.git"), latest("https://example.com/owner/repo.git"));
         assert_eq!(read("https://example.com/owner/repo@v1.2"), pinned("https://example.com/owner/repo", "v1.2"));
@@ -893,7 +893,7 @@ mod tests {
         let paths = TauPaths::new(directory.path().join(".tau"), directory.path().join(".agents"));
         assert!(read_registry(&paths).extensions.is_empty());
         let registry = Registry {
-            extensions: vec![Installed { name: "hello-tool".into(), source: "./hello".into(), path: PathBuf::from("/x/hello") }],
+            extensions: vec![Installed { name: "shapes".into(), source: "./shapes".into(), path: PathBuf::from("/x/shapes") }],
             built_for: Some("0.5.0".into()),
             ..Default::default()
         };
@@ -1035,16 +1035,16 @@ mod tests {
     fn the_host_crate_names_tau_and_every_extension() {
         let directory = tempfile::tempdir().unwrap();
         let host = directory.path().join("host");
-        let installed = Installed { name: "hello-tool".into(), source: "x".into(), path: PathBuf::from("/ext/hello tool") };
-        let inspected = ExtensionCrate { name: "hello-tool".into(), patches: vec![("crates-io".into(), vec!["tau-coding".into()])] };
+        let installed = Installed { name: "shapes".into(), source: "x".into(), path: PathBuf::from("/ext/my shapes") };
+        let inspected = ExtensionCrate { name: "shapes".into(), patches: vec![("crates-io".into(), vec!["tau-coding".into()])] };
         write_host(&host, Path::new("/src/tau"), &[(installed, inspected)]).unwrap();
         let manifest = std::fs::read_to_string(host.join("Cargo.toml")).unwrap();
         assert!(manifest.contains("tau-cli = { path = \"/src/tau/crates/tau-cli\" }"));
-        assert!(manifest.contains("hello-tool = { path = \"/ext/hello tool\" }"));
+        assert!(manifest.contains("shapes = { path = \"/ext/my shapes\" }"));
         assert!(manifest.contains("[patch.crates-io]\ntau-coding = { path = \"/src/tau/crates/tau-coding\" }"));
         assert!(manifest.contains("\n[workspace]\n"));
         let main = std::fs::read_to_string(host.join("src/main.rs")).unwrap();
-        assert!(main.contains("extensions.push(hello_tool::extension());"));
+        assert!(main.contains("extensions.push(shapes::extension());"));
         assert!(main.contains("tau_cli::main_with(extensions)"));
         assert!(!host.join("Cargo.lock").exists(), "a source tree without a lock file gives none");
 

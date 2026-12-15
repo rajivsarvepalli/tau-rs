@@ -25,9 +25,7 @@ members = [
   "extensions/structured-output",
   "extensions/subagents",
   "extensions/tasks",
-  "extensions/examples/hello-tool",
-  "extensions/examples/prompt-section",
-  "extensions/examples/sidebar-status",
+  "extensions/examples/shapes",
 ]
 
 [workspace.package]

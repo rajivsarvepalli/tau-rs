@@ -253,12 +253,13 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how. Six of the twenty-two examples here are the Python
-  version's own six, rewritten. The rest are things this version's examples do that it has no
-  equivalent for: `search`, `checkpoints`, `background`, `plan-mode`, `tasks`, `budget`,
-  `changes`, `git-context`, `seen-before-write`, `keep-secrets`, `format-on-write`, `hands-off` and
-  `handoff`. `/undo`, which puts a file back the way it was before the model changed it, is not in the
-  Python version in any form.
+  [the guide](guides/extensions.md) shows how. The Python version's own six examples are all here, in
+  four crates: three of them were single-shape demos and are now one file,
+  [`extensions/examples/shapes`](guides/extensions.md), and the other three are `ask-user-question`,
+  `structured-output` and `permission-gate`. The remaining sixteen of the twenty examples are things this
+  version's examples do that it has no equivalent for: `search`, `checkpoints`, `background`,
+  `plan-mode`, `tasks`, `budget`, `changes`, `git-context`, `seen-before-write`, `keep-secrets`,
+  `format-on-write`, `hands-off`, `handoff`, `memory`, `subagents` and `browser`.
 
 
 - Replacing the main view. An extension can draw one line above the input (`register_widget`),
