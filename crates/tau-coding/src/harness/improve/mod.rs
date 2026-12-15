@@ -253,6 +253,14 @@ pub struct StepRecord {
     /// Where this task's adopted harness was filed in the library, when the step filed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_into: Option<String>,
+    /// Every composition the step ran, in the order it asked for them. At width 1 there is one and it is
+    /// the successor; at width k there are k, and `successor` is the one the rule chose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub composed: Vec<ComposedRecord>,
+    /// Why that one. A reader comparing two steps needs to know whether the choice was made on evidence
+    /// or because nothing else finished.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chosen_because: String,
     pub successor: ExecutionRecord,
 }
 
@@ -324,6 +332,32 @@ impl StepRecord {
                 }
             }
             out.push(String::new());
+        }
+        if self.composed.len() > 1 {
+            // Parallel recursion produced several successors. The reader has to be able to see all of them
+            // and why one was chosen, or the record looks like the other compositions never happened.
+            out.push(format!("## Compositions ({})", self.composed.len()));
+            out.push(String::new());
+            for one in &self.composed {
+                let mark = if one.outcome.label == self.composer.label { " ← chosen" } else { "" };
+                out.push(format!(
+                    "- `{}` — {} file(s), {:+} B always-on, {} — {}{}",
+                    one.label,
+                    one.diff.len(),
+                    one.always_on_delta,
+                    one.execution.outcome.as_str(),
+                    if one.execution.produced() { "delivered" } else { "produced nothing" },
+                    mark
+                ));
+                for problem in &one.problems {
+                    out.push(format!("    - **does not validate**: {problem}"));
+                }
+            }
+            out.push(String::new());
+            if !self.chosen_because.is_empty() {
+                out.push(self.chosen_because.clone());
+                out.push(String::new());
+            }
         }
         out.push("## The successor".to_owned());
         out.push(String::new());
@@ -458,6 +492,13 @@ impl RunDir {
         self.context().join("proposals").join(label)
     }
 
+    /// Where one composition lives: its own copy of the base to edit, and its successor's run beside
+    /// it. Parallel recursion runs several of these at once, so each needs a home — and a record that
+    /// says `context/composers/compose-2/` should point at exactly one successor.
+    pub fn composer_dir(&self, label: &str) -> PathBuf {
+        self.context().join("composers").join(label)
+    }
+
     /// Put the working copy back to the base, for the next session to start from.
     pub fn reset_harness(&self) -> Result<(), HarnessError> {
         let working = self.working_harness();
@@ -498,9 +539,26 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     let opened = Harness::open(harness).map_err(|error| error.to_string())?;
     let started_at = crate::harness::run::now();
 
-    // Propose starts by obtaining a reference execution: how the harness behaves, which is not the
-    // same as whether its answer is correct.
-    let reference = probe(task, &run.base_harness(), &run.context(), "reference", base, &config.run).await?;
+    // Propose starts by obtaining reference executions: how the harness behaves, which is not the same
+    // as whether its answer is correct. One at a time is the smallest contrastive step; parallel
+    // recursion asks for k, because the composer's strongest signal is a failure that *repeats* across
+    // the base set, and one run cannot show repetition (§2.2.2).
+    let width = config.proposals_per_dimension.max(1);
+    let mut references: Vec<ExecutionRecord> = Vec::with_capacity(width);
+    if width == 1 {
+        references.push(probe(task, &run.base_harness(), &run.context(), "reference", base, &config.run).await?);
+    } else {
+        // The paths and labels are owned before the futures are built: a future that borrows a temporary
+        // created inside its own closure has nowhere to put it, and `join_all` needs the futures to outlive
+        // the closure that made them.
+        let base_path = run.base_harness();
+        let context_path = run.context();
+        let labels: Vec<String> = (1..=width).map(|index| format!("reference-{index}")).collect();
+        let draws = futures_util::future::join_all(labels.iter().map(|label| probe(task, &base_path, &context_path, label, base, &config.run))).await;
+        for (index, draw) in draws.into_iter().enumerate() {
+            references.push(draw.map_err(|error| format!("reference-{index}: {error}"))?);
+        }
+    }
 
     // Propose, then probe, one axis at a time. The sessions on an axis run side by side — that is
     // the sampling the paper leans on, several tries at the same question rather than one — while the
@@ -599,22 +657,96 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         candidates.extend(slots);
     }
 
-    // Compose reads everything and emits one harness, which is then executed to produce the
-    // successor's own record.
+    // Compose. At width 1 this is one session editing the run's working copy, which is the shape every
+    // reader of a step directory expects. At width k it is k sessions in parallel, **each handed the
+    // whole pool** — every base rollout and every candidate with its run — and each writing a successor of
+    // its own into `context/composers/compose-j/harness`. That is Eq. 2: H'_j = Compose_j(q, H, B, P), and
+    // the paper is pointed about why there are k of them: *"you will not see the others. Do not aim for
+    // the consensus answer — commit to the harness you can defend."* One composer collapses that variety
+    // back to a single guess.
     run.reset_harness().map_err(|error| error.to_string())?;
-    let evidence = evidence_index(&run, &reference, &candidates);
-    let prompt =
-        format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, &run.working_harness(), consulted, !staged_trees.is_empty()));
-    let composer = run_stage(&run.root, &run.root, "compose", &prompt, editor, &config.editor).await?;
-    write_notes(&run.stages().join("compose.notes.md"), &composer).map_err(|error| error.to_string())?;
+    let mut composed: Vec<ComposedRecord> = Vec::with_capacity(width);
+    if width == 1 {
+        let working = run.working_harness();
+        let root = run.root.clone();
+        let one = compose_one(task, &run, "compose", &working, &references, &candidates, editor, base, config, consulted, &staged_trees, (&root, "successor"))
+            .await?;
+        composed.push(one);
+    } else {
+        // Each composer starts from the base, not from each other's work: they are independent readings of
+        // the same evidence, and a shared directory would quietly make the second an edit of the first.
+        // The directories are made up front, so a failure to create one is reported before any session
+        // spends its turns rather than halfway through the pool.
+        let mut owned = Vec::with_capacity(width);
+        for index in 1..=width {
+            let label = format!("compose-{index}");
+            let directory = run.composer_dir(&label);
+            std::fs::create_dir_all(&directory).map_err(|error| format!("could not create {}: {error}", shown(&directory)))?;
+            owned.push((label, directory.join("harness")));
+        }
+        // Borrowed once, outside the futures: `async move` takes what it names, and the step's own
+        // directories and evidence must not be moved into the first composition of several.
+        let run_ref = &run;
+        let references_ref = &references;
+        let candidates_ref = &candidates;
+        let staged_ref = &staged_trees;
+        let jobs = futures_util::future::join_all(owned.iter().map(move |(label, path)| {
+            let (label, path) = (label.clone(), path.clone());
+            async move {
+                if !path.exists() {
+                    // `copy_to` refuses an existing directory on purpose; a re-run over a step directory
+                    // keeps whatever is already there rather than silently overwriting a composition.
+                    Harness::open(run_ref.base_harness()).and_then(|starting| starting.copy_to(&path)).map_err(|error| format!("{label}: {error}"))?;
+                }
+                let parent = run_ref.composer_dir(&label);
+                compose_one(task, run_ref, &label, &path, references_ref, candidates_ref, editor, base, config, consulted, staged_ref, (&parent, "run")).await
+            }
+        }))
+        .await;
+        for (index, job) in jobs.into_iter().enumerate() {
+            composed.push(job.map_err(|error| format!("compose-{}: {error}", index + 1))?);
+        }
+    }
 
+    // One of them is the step's successor, because everything downstream — the series, `adopt`, the
+    // library, the record's `context/harness` — reads one answer. The rule is the same one the carry
+    // forward uses, applied across the compositions: finished, delivered, validates, and cheapest to keep
+    // in context. With `--select` a blind comparison of the artifacts decides instead, at the series.
+    let chosen_index = composed
+        .iter()
+        .enumerate()
+        .filter(|(_, one)| one.problems.is_empty() && one.execution.outcome.finished() && one.execution.produced())
+        .min_by_key(|(_, one)| (one.execution.always_on_bytes, one.label.clone()))
+        .map(|(index, _)| index)
+        .or_else(|| composed.iter().position(|one| one.execution.outcome.finished()))
+        .unwrap_or(0);
+    let chosen = composed[chosen_index].clone();
+    let chosen_because = match chosen.problems.is_empty() && chosen.execution.outcome.finished() && chosen.execution.produced() {
+        true => format!(
+            "{} of {width} compositions finished, delivered and validated; `{}` was the cheapest to keep in context",
+            composed.iter().filter(|one| one.usable()).count(),
+            chosen.label
+        ),
+        false => format!("no composition both finished and delivered; `{}` is kept as the step's successor and the round will not be carried", chosen.label),
+    };
+    // The chosen successor is *the* successor: copied to the canonical place every consumer reads.
+    if chosen.harness != run.working_harness() {
+        let working = run.working_harness();
+        if working.exists() {
+            std::fs::remove_dir_all(&working).map_err(|error| format!("could not clear {}: {error}", shown(&working)))?;
+        }
+        Harness::open(&chosen.harness)
+            .and_then(|harness| harness.copy_to(&working))
+            .map_err(|error| format!("could not keep the chosen successor: {error}"))?;
+    }
+
+    let composer = chosen.outcome.clone();
     let (decisions, other_notes) = partition_notes(&composer.notes);
     let successor_harness = Harness::open(run.working_harness()).map_err(|error| error.to_string())?;
     let base_harness = Harness::open(run.base_harness()).map_err(|error| error.to_string())?;
     let diff = base_harness.diff(&successor_harness);
-    let successor_problems =
-        successor_harness.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
-    let successor = probe(task, &run.working_harness(), &run.root, "successor", base, &config.run).await?;
+    let successor_problems = chosen.problems.clone();
+    let successor = chosen.execution.clone();
 
     let mut record = StepRecord {
         task: task.label(),
@@ -623,7 +755,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         run_dir: shown(&run.root),
         started_at,
         finished_at: crate::harness::run::now(),
-        references: vec![reference],
+        references,
         candidates,
         composer,
         decisions,
@@ -637,6 +769,8 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         unknown_citations: Vec::new(),
         staged_library: staged_trees,
         adopted_into: None,
+        composed,
+        chosen_because,
         successor,
     };
     record.write(&run.root).map_err(|error| error.to_string())?;
@@ -701,6 +835,83 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     }
     record.write(&run.root).map_err(|error| error.to_string())?;
     Ok(record)
+}
+
+/// One composition: what a composer session wrote, and the run that harness made.
+///
+/// Kept apart from the record's `successor` because at width k the step's answer is one of several, and the
+/// others are evidence: the successor that came second by a hair is exactly what a reader wants to compare
+/// the chosen one against.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComposedRecord {
+    /// `compose`, `compose-2`, … The transcript and notes carry this name.
+    pub label: String,
+    /// The directory holding the harness this composition wrote.
+    pub harness: String,
+    /// The session itself, so its steps, cost and error stay readable.
+    pub outcome: StageOutcome,
+    /// What it said it did, in the shape the notes are asked for.
+    pub decisions: Vec<Decision>,
+    /// Files changed against the base, and what that costs in always-on context.
+    pub diff: Vec<String>,
+    pub always_on_delta: i64,
+    /// `validate` errors on what it wrote.
+    pub problems: Vec<String>,
+    /// The task run under this successor. Run even when `problems` is not empty, exactly as a candidate is
+    /// probed with its problems attached: a harness with a dangling script name still mounts and still runs,
+    /// and "it would not have worked" is a worse record than "here is what it did".
+    pub execution: ExecutionRecord,
+}
+
+impl ComposedRecord {
+    /// Finished, delivered, and mounts clean. What the step is allowed to carry forward.
+    pub fn usable(&self) -> bool {
+        self.problems.is_empty() && self.execution.outcome.finished() && self.execution.produced()
+    }
+}
+
+/// One composer session and the run its harness made.
+///
+/// The session is handed the whole pool — every base rollout and every candidate — and pointed at a copy
+/// of the base that is its own to change. Its transcript lands in the step's `stages/` beside every other
+/// session's, so one directory still tells the whole story of the step.
+#[allow(clippy::too_many_arguments)]
+async fn compose_one(
+    task: &Task,
+    run: &RunDir,
+    label: &str,
+    owned: &Path,
+    references: &[ExecutionRecord],
+    candidates: &[CandidateRecord],
+    editor: &SessionOptions,
+    base: &SessionOptions,
+    config: &ImproveConfig,
+    consulted: bool,
+    staged_trees: &[String],
+    (probe_parent, probe_label): (&Path, &str),
+) -> Result<ComposedRecord, String> {
+    let evidence = evidence_index(references, candidates, owned);
+    let prompt = format!("{}\n\n---\n\n{COMPOSE}\n\n---\n\n{evidence}", brief_with_owned(PREAMBLE, owned, consulted, !staged_trees.is_empty()));
+    let outcome = run_stage(&run.root, &run.root, label, &prompt, editor, &config.editor).await?;
+    write_notes(&run.stages().join(format!("{label}.notes.md")), &outcome).map_err(|error| error.to_string())?;
+    let (decisions, _) = partition_notes(&outcome.notes);
+
+    let written = Harness::open(owned).map_err(|error| format!("{label}: {error}"))?;
+    let base_harness = Harness::open(run.base_harness()).map_err(|error| error.to_string())?;
+    let diff = base_harness.diff(&written);
+    let problems: Vec<String> =
+        written.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
+    let execution = probe(task, owned, probe_parent, probe_label, base, &config.run).await?;
+    Ok(ComposedRecord {
+        label: label.to_owned(),
+        harness: shown(owned),
+        outcome,
+        decisions,
+        diff: diff.lines(),
+        always_on_delta: diff.always_on_delta,
+        problems,
+        execution,
+    })
 }
 
 /// What a proposer is told: the shared preamble, its axis, and the directory it owns.
@@ -769,8 +980,24 @@ async fn run_in(task: &Task, harness: &Path, workspace: &Workspace, base: &Sessi
 
 /// How many files each side changed, and which of them produced anything — the two things a
 /// composer is worst at judging from prose alone.
-fn evidence_index(run: &RunDir, reference: &ExecutionRecord, candidates: &[CandidateRecord]) -> String {
-    let mut lines = vec!["## The evidence".to_owned(), String::new(), format!("Reference run: `context/reference/` — {}", one_line(reference))];
+fn evidence_index(references: &[ExecutionRecord], candidates: &[CandidateRecord], editing: &Path) -> String {
+    let mut lines = vec!["## The evidence".to_owned()];
+    // k base rollouts are draws from one distribution, and the composer is told to read them that way:
+    // a failure that repeats across them is a property of the harness, and one in a single run is a
+    // sample. Naming each one is what makes "repeats" checkable rather than a rhetorical move.
+    let how = match references.len() {
+        0 => "Reference runs: none — this step could not run its own harness.".to_owned(),
+        1 => format!("Reference run: `context/reference/` — {}", one_line(&references[0])),
+        count => {
+            let mut list = vec![format!("Reference runs ({} of them, one distribution — read them as a set, not as {count} separate stories):", count)];
+            for reference in references {
+                list.push(format!("  - `{}` — {}", run_label(&reference.label), one_line(reference)));
+            }
+            list.join("\n")
+        }
+    };
+    lines.push(String::new());
+    lines.push(how);
     for candidate in candidates {
         let directory = format!("context/candidates/{}", candidate.label);
         if candidate.declined {
@@ -798,7 +1025,7 @@ fn evidence_index(run: &RunDir, reference: &ExecutionRecord, candidates: &[Candi
         lines.push(format!("**Unsafe to merge without saying why:** {warning}"));
     }
     lines.push(String::new());
-    lines.push(format!("The harness you edit is `{}`.", shown(&run.working_harness())));
+    lines.push(format!("The harness you edit is `{}`.", shown(editing)));
     lines.push(
         "Read the trajectories before you decide: the session files are `session.jsonl` in each of those directories, and yours is being written to `stages/`."
             .to_owned(),
@@ -815,6 +1042,11 @@ fn evidence_index(run: &RunDir, reference: &ExecutionRecord, candidates: &[Candi
         }
     }
     lines.join("\n")
+}
+
+/// The workspace a reference run lives in, as the composer should open it.
+fn run_label(label: &str) -> String {
+    format!("context/{label}")
 }
 
 fn one_line(record: &ExecutionRecord) -> String {

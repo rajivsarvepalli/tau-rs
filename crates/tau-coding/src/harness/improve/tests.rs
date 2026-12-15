@@ -591,6 +591,93 @@ fn state_with_work(root: &std::path::Path, source: &str, files: &[(&str, &str)])
 }
 
 #[tokio::test]
+async fn a_wide_step_samples_the_base_several_times_and_composes_several_successors() {
+    // \u00a72.2.2, Eq. 2. Parallel recursion is not "more candidates" alone: it collects k reference
+    // executions, then runs k *independent* composition sessions, each handed the whole pool and each
+    // producing a successor of its own. One composer over k candidates is a single guess with extra
+    // steps, and it throws away the variety the budget was spent buying — the paper says as much: you
+    // will not see the other aggregators, so commit to the harness you can defend.
+    let root = tempfile::tempdir().unwrap();
+    let task = write_task(root.path());
+    let harness = write_harness(root.path());
+    let provider = FakeProvider::cycling([
+        FakeTurn::tool_call("write", json!({"path": "harness/memory.md", "content": "- Reconcile the columns before summing.\n"})),
+        FakeTurn::text(
+            "<notes>\napplied -> reopen-the-file -> the reference answered unchecked\nkept -> memory.md: reconcile first -> the run guessed the columns\n</notes>",
+        ),
+        FakeTurn::tool_call("write", json!({"path": "totals.md", "content": "total,3\n"})),
+        FakeTurn::text("Wrote totals.md."),
+    ]);
+    let base = scripted_options(root.path(), &provider).unwrap();
+    let run = root.path().join("run");
+    let config = ImproveConfig { proposals_per_dimension: 2, library: Some(root.path().join("library")), ..ImproveConfig::default() };
+    fs::create_dir_all(root.path().join("library/entries")).unwrap();
+    let record = contrastive_step(&task, &harness, &run, &base, &config).await.unwrap();
+
+    // k base rollouts, each in its own workspace.
+    assert_eq!(record.references.len(), 2, "the composer's strongest signal is a failure that repeats");
+    for index in 1..=2 {
+        assert!(run.join(format!("context/reference-{index}/execution.json")).is_file(), "reference-{index} left no record");
+    }
+    // 2k candidates, k of each axis, as before.
+    let labels: Vec<&str> = record.candidates.iter().map(|candidate| candidate.label.as_str()).collect();
+    assert_eq!(labels, ["invariant-1", "invariant-2", "domain-1", "domain-2"]);
+    // k compositions, each with its own copy of the base, its own session and its own run.
+    assert_eq!(record.composed.len(), 2, "one composition per aggregator");
+    for index in 1..=2 {
+        let dir = format!("context/composers/compose-{index}");
+        assert!(run.join(format!("{dir}/harness/guardrails.md")).is_file(), "{dir} was not given a copy of the base to edit");
+        assert!(run.join(format!("{dir}/run/execution.json")).is_file(), "{dir} was never run");
+        assert!(run.join(format!("stages/compose-{index}.jsonl")).is_file(), "{dir} left no trajectory");
+    }
+    // Each composer saw the whole pool: both base rollouts and every candidate.
+    for index in 1..=2 {
+        let transcript = fs::read_to_string(run.join(format!("stages/compose-{index}.jsonl"))).unwrap();
+        assert!(transcript.contains("read them as a set"), "the composer was not told the base set is one distribution: {index}");
+        assert!(transcript.contains("context/reference-1") && transcript.contains("context/reference-2"), "composer {index} did not see both base rollouts");
+        for label in ["invariant-1", "invariant-2", "domain-1", "domain-2"] {
+            assert!(transcript.contains(label), "composer {index} was not shown the candidate {label}");
+        }
+    }
+    // One of them is the step's answer, and the record says why.
+    assert!(!record.chosen_because.is_empty(), "a choice among k has to be explained");
+    let chosen = record.composed.iter().find(|one| one.label == record.composer.label).expect("the chosen composition is the one the record names");
+    assert_eq!(
+        fs::read_dir(run.join("context/harness")).unwrap().count(),
+        fs::read_dir(Path::new(&chosen.harness)).unwrap().count(),
+        "the chosen composition is the working copy every downstream consumer reads"
+    );
+    assert!(Path::new(&chosen.execution.workspace).is_dir(), "the chosen successor's run is where the record says");
+    let markdown = fs::read_to_string(run.join("step.md")).unwrap();
+    assert!(markdown.contains("## Compositions (2)"), "{markdown}");
+    assert!(markdown.contains("← chosen"), "the trace marks the winner: {markdown}");
+}
+
+#[tokio::test]
+async fn a_narrow_step_is_unchanged_by_the_widening() {
+    // (uses the shared `step` fixture, which runs at width 1)
+    // The width-1 shape is what every reader of a step directory expects: one reference at
+    // `context/reference`, one composer editing `context/harness`, one run at `successor`. Widening must
+    // not quietly move those, or the series, `adopt` and the library all read the wrong place.
+    // Bound as one value: `let Step { run, .. }` would drop the TempDir the paths live in and delete the
+    // tree from under the assertions, which is how this test first failed.
+    let stepped = step(whole_step()).await;
+    let (record, run) = (&stepped.record, &stepped.run);
+    assert_eq!(record.references.len(), 1);
+    assert_eq!(record.composed.len(), 1);
+    assert_eq!(record.composed[0].label, "compose");
+    assert!(run.join("context/reference/execution.json").is_file());
+    assert!(run.join("successor/execution.json").is_file(), "the successor still runs at the step root");
+    assert!(!run.join("context/composers").exists(), "no composition directories for a single composition");
+    let markdown = fs::read_to_string(run.join("step.md")).unwrap();
+    assert!(
+        !markdown.contains("## Compositions"),
+        "a step with one composition does not announce a list:
+{markdown}"
+    );
+}
+
+#[tokio::test]
 async fn a_blind_choice_maps_an_anonymous_id_back_to_the_state_it_came_from() {
     // The selector is shown ids and nothing else, so the only thing that can map its answer back to a
     // harness is the pool the caller built. If that mapping went wrong, the series would adopt the wrong

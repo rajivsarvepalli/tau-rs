@@ -5138,3 +5138,62 @@ warnings`, `cargo fmt --all --check`, docs tests including the option-count test
 Try it: `tau harness improve task harness --rounds 3 --select`, then read
 `steps/series-*/select/context/candidates/`. Two or three files named `answer-xxxxx` and no hint which was
 the base — that is the point of the exercise.
+
+### 122. k compositions, each defending its own answer
+
+The third gap from the re-read, and the one hiding in plain sight: `--parallel K` widened *proposals* and
+nothing else. The paper's parallel recursion (Eq. 2) widens three things at once — *"the pipeline collects k
+reference executions of the current harness, then independently proposes and probes k invariant and k
+domain-specific candidates"*, and then *"each of k independent composition sessions receives the full pool"*
+and emits `H'_j`, each executed. We collected one reference and composed once. So `k` was the width of the
+propose stage only, which is the half that was already easy.
+
+Now `contrastive_step` runs at width `k` in all three places: k base rollouts in `context/reference-j`, 2k
+candidates as before, and k composer sessions in parallel, each handed the whole pool and each writing
+`context/composers/compose-j/harness`, each executed into `compose-j/run`. One of them is the step's
+successor; the others are kept on the record as `composed`, each with its own decisions, diff, problems and
+execution.
+
+**Why not just one composer over more candidates.** Because the aggregators are deliberately not shown each
+other — *"Do not aim for the consensus answer — commit to the harness you can defend."* A single composer
+collapses that back into one guess with extra steps spent, which is exactly what the budget bought nothing
+for. And with k successors in the record, `--select` has something to compare: a series' blind pool is built
+from `composed`, not from the one the rule picked, so the comparison can overrule the rule rather than
+being handed its conclusion.
+
+**One successor, because everything downstream reads one.** The series, `adopt`, the library and
+`step.json` all expect `successor` and `context/harness`. So the chosen composition is *copied into*
+`context/harness` rather than the record pointing sideways, and the choice is a rule with the reason written
+down: it validates, its run finished and delivered, and among those it is cheapest to keep in context.
+`chosen_because` says which, including the honest version — "no composition both finished and delivered" —
+when nothing was usable. A reader comparing two steps needs to know whether the pick was made on evidence or
+because nothing else ran.
+
+**Two things the tests caught.**
+
+- **The width-1 layout moved, and the test for it caught it.** The first version probed every successor under
+  `context/composers/`, so `successor/` at the step root disappeared — which the series, `adopt` and the
+  library read by name. Widening must not move the path that already meant something, so the probe location
+  is a parameter: width 1 runs at `successor/` exactly as before, and the new
+  `a_narrow_step_is_unchanged_by_the_widening` test exists to keep it there. It is the boringest test in the
+  file and the one protecting the most callers.
+- **A test that deletes its own fixture.** `let Step { record, run, .. } = step(...).await;` looks like an
+  ordinary destructure and silently drops `_root`, which is the `TempDir` holding every path in the struct —
+  so the tree was gone before the first assertion ran, and the failure read "no such file" about a file the
+  step had definitely written. Bound as one value (`let stepped = …`) the fixture lives as long as the test.
+  Worth naming because the symptom pointed at the code under test, not at the test.
+
+**The async tax, paid twice.** Futures built in a closure cannot borrow a temporary the closure made
+(`&format!(…)` inside `map`), and `async move` will happily try to *move* the step's own `RunDir` into the
+first composition of several. Both fixed the same way: own the labels and paths up front, take the shared
+context as references outside the future, then `async move` copies of the references. The directories are
+created before any session starts, so "could not create" fails before four sessions have spent their turns.
+
+Checked: `cargo test --workspace` (1247 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`. The wide test asserts the pool each composer saw by reading its
+transcript — both `context/reference-1` and `context/reference-2` named, all four candidates named, and the
+"read them as a set" instruction present — because "each receives the full pool" is otherwise a claim about a
+string we build and never check reaches anyone.
+
+Try it: `tau harness improve task harness --parallel 3 --out steps`, then `ls steps/step-*/context/composers`
+and read `step.md`: three compositions, one marked `← chosen`, and the reason under it.

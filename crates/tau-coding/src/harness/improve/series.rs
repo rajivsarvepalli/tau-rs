@@ -300,8 +300,21 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
                 states.push(crate::harness::improve::State { source: "base".to_owned(), record: reference.clone() });
             }
             if round.carried {
-                states.push(crate::harness::improve::State { source: format!("round-{}", round.round), record: step.successor.clone() });
-                harnesses.push((format!("round-{}", round.round), PathBuf::from(&round.successor_harness)));
+                // Every composition this round ran, not just the one the rule chose. With `--parallel k`
+                // the step produced k successors and the rule picked on facts it can see; the comparison
+                // exists to judge the thing the rule cannot — which artifact is actually better — so it
+                // has to be shown all of them. An older record without `composed` still offers its one.
+                let wide = step.composed.len() > 1;
+                if step.composed.is_empty() {
+                    let source = format!("round-{}", round.round);
+                    states.push(crate::harness::improve::State { source: source.clone(), record: step.successor.clone() });
+                    harnesses.push((source, PathBuf::from(&round.successor_harness)));
+                }
+                for one in &step.composed {
+                    let source = if wide { format!("round-{}-{}", round.round, one.label.replace("compose-", "")) } else { format!("round-{}", round.round) };
+                    states.push(crate::harness::improve::State { source: source.clone(), record: one.execution.clone() });
+                    harnesses.push((source, PathBuf::from(&one.harness)));
+                }
             }
         }
         if states.len() > 1 {

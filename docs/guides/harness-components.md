@@ -340,10 +340,22 @@ where, and the step's own diff of the working copy is what gets checked against 
 
 One step is a weak instrument. Two knobs make it less so, and both are on the same command.
 
-`--parallel K` samples. Instead of one session per axis, K sessions per axis are asked the same
-question at the same time, each editing a copy of the base of its own — two editors sharing a
-directory would each be reading the other's work and calling it its own. Every candidate that changed
-a file is probed, also side by side, and the composer chooses among them rather than inheriting one.
+`--parallel K` widens the step, in all three of the places the paper widens it. K sessions per axis are
+asked the same question at the same time, each editing a copy of the base of its own — two editors sharing a
+directory would each be reading the other's work and calling it its own. K **reference runs** of the
+unmodified harness are collected, because a composer's strongest signal is a failure that *repeats* across
+the base set and one run cannot show repetition. And **K composition sessions** run, each handed the whole
+pool — every base rollout and every candidate with its run — and each writing a successor of its own under
+`context/composers/compose-j/`. One of them becomes the step's successor and the rest stay in the record,
+because the successor that came second by a hair is the thing worth comparing the winner against.
+
+That last part is the reason for K composers rather than one. The aggregators do not see each other, so they
+do not converge on the safe answer; each commits to the harness it can defend. A single composer over K
+candidates is one guess with extra steps, and it throws away the variety the budget paid for.
+
+Which one is chosen, without `--select`, is a rule and not a judgement: it must validate, its run must
+finish and deliver, and among those it is the cheapest to keep in context. `step.md` lists every composition
+and marks the one that was chosen, with the reason.
 
 `--rounds N` recurs. Round 2's base harness is round 1's successor, so a harness accumulates the edits
 that survived being run.
@@ -351,6 +363,9 @@ that survived being run.
 ```bash
 tau harness improve task harness --rounds 4 --parallel 2 --editor-model anthropic/claude-opus-4-5
 ```
+
+Which costs, per round: 2 base rollouts + 4 proposals + up to 4 probes + 2 compositions + 2 successor runs.
+`k` is the width of one step, not its depth — depth is `--rounds`.
 
 A round is carried forward only when its successor changed the harness, ran the task to the end,
 produced what its base's run produced, and validates. A round that ended `worse` leaves its successor
