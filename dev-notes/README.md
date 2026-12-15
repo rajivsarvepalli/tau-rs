@@ -4642,10 +4642,66 @@ failure: the step ran, and the invention is a fact about it. `tau harness improv
 --learn`, and `tau harness library [DIR] [SLUG]` to read one — exit 1 when a file in it will not
 parse, because a library that quietly gets shorter is worse than one that complains.
 
-Checked: `cargo test --workspace` (1227 tests), `cargo clippy --workspace --all-targets --locked -- -D
+Checked: `cargo test --workspace` (1228 tests), `cargo clippy --workspace --all-targets --locked -- -D
 warnings`, `cargo fmt --all --check`.
 
 Try it: run `tau harness improve task harness --library lib --learn` on one task, then the same on a
 different task with the same `--library`, and read the second run's `context/library.md`. That file is
 the whole idea — the second task's editors are standing on the first one's evidence.
+
+### 113. The session says what it is standing on
+
+Phase 6, and the last piece of the paper's machinery that was missing: `/harness`, answered inside a
+session rather than from the shell.
+
+Everything the improvement loop needs from a harness — its components, what each costs, when the cost
+is paid, what is wrong with it — was already computed at open and then thrown away into a one-line
+summary under `/resources`. That asymmetry is why this phase is small: `Harness` already had
+`cost()`, `of_kind()`, `validate()` and `diff()`, and the session already held a `Mount`. What was
+missing was the page.
+
+```text
+/harness                 the mounted harness
+/harness path/to/harness one that is not mounted
+/harness diff DIR        the mount against another directory
+```
+
+**An unmounted harness is read, not treated as an error.** `/harness nowhere` answers with the report
+for a directory that has nothing in it, because the interesting case is "why is this harness doing
+nothing", which is a question about a directory rather than about the session. `/harness` with nothing
+mounted *is* an error, and says what to do instead. That split took an iteration to get right — the
+first version returned `Err` for both, which turns a diagnostic command into a failure the interface
+has to render as one.
+
+**`shown` became public.** Every record the harness machinery writes stores its paths through that one
+function so a record copied between platforms still names the same file. The session layer needed to
+print the same spelling, and duplicating it there would have been the second version of a rule about
+paths — exactly the thing the rest of this phase avoids by reusing `Harness` rather than re-deriving it
+from the mount.
+
+**The parity test is the design review nobody scheduled.** Adding a command trips
+`the_slash_and_rpc_commands_are_the_python_versions_and_the_page_names_the_rest`, which requires every
+name only this version has to be named in `docs/upstream.md`. That is the test doing its job: a new
+command is a claim about the product, and the claim has to be written down somewhere a person reads.
+
+Checked: `cargo test --workspace` (1231 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `tau --harness path/to/harness`, then `/harness`. A skill that nothing will ever open is
+reported twice — once when the session opens, once by the command — and that duplication is deliberate:
+the first is the event, the second is the answer to "what is wrong with this harness".
+
+## Where the five phases leave the paper
+
+The implementation is: a harness is a directory (`harness/components.rs`), a task is a directory with a
+record beside it (`harness/run.rs`), one improvement step proposes and probes and composes
+(`harness/improve/`), steps repeat and sample (`harness/improve/series.rs`), and what they learned goes
+where the next task can read it (`harness/library/`). Every part of the paper's algorithm is present and
+tested against scripted models.
+
+What is *not* here is the paper's evidence. Its numbers come from iterated steps over task families
+with a verifier per task; nothing in this tree has run a step against a real model, so nothing here can
+say whether the effect survives contact with one. `series.md` is the instrument for that question —
+round, outcome, always-on bytes, what was delivered — and it has only ever been filled in by scripted
+providers. Read it as a harness for measuring, not as a result.
 

@@ -39,6 +39,7 @@ usage in `/help` is the rule — a command that reads what you typed shows a pla
 | `/system` | Show the active system prompt and where each part comes from. |
 | `/context [browse]` | Show the project instruction files in use, broadest first, with about how much each one takes and the total. With `browse`, open their contents in the interface. |
 | `/resources` | List the skills and prompt templates that loaded, each with about what it costs and when, the instruction total, and what was wrong with any that did not load. When the run was given a harness, it is named first with what its always-on files cost. |
+| `/harness [DIR \| diff DIR]` | Show the harness this session was built from — every component, what it costs, when the cost is paid, and what is wrong with it. Name a directory to read one that is not mounted; `diff DIR` compares the mounted one with it. See [harness components](../guides/harness-components.md). |
 | `/reload` | Read skills, prompt templates, instruction files and extensions again. |
 | `/trust [yes\|no\|forget]` | Show or change whether this project's own files are loaded. |
 

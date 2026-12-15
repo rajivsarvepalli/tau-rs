@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::harness::components::shown;
 use crate::harness::improve::{EditorConfig, run_stage};
-use crate::harness::library::{Entry, Kind, Library, slugify};
+use crate::harness::library::{Entry, Library, slugify};
 use crate::session::SessionOptions;
 
 /// The brief the extraction session reads.
@@ -80,6 +80,5 @@ pub fn ingest(library: &Library, run_dir: &Path, provenance: &str) -> Result<(Ve
             Err(error) => problems.push(format!("{}: {error}", shown(&path))),
         }
     }
-    let _ = Kind::all();
     Ok((added, problems))
 }

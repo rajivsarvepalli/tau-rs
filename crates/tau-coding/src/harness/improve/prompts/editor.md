@@ -49,9 +49,11 @@ moment it is needed. So, in order of preference:
 - **always-on text last**, and only for a short rule that genuinely applies to every request. If you
   add always-on text, cut something else to pay for it.
 
-`tau harness validate` is right there, and it is the gate: it refuses a skill that nothing will ever
-open, a script that is named and does not exist, and a plugin that names no extension. Run it before
-you finish.
+The gate is `tau harness validate`: it refuses a skill that nothing will ever open, a script that is
+named and does not exist, and a plugin that names no extension. Run it before you finish if the command
+is in front of you — and if it is not, do not guess that you passed: the step runs the same check on
+your copy afterwards, and a candidate that does not mount is handed to the composer with that written
+beside it.
 
 ## Three rules that discard the whole proposal
 

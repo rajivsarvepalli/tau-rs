@@ -293,6 +293,41 @@ impl CodingSession {
         self.core().resources.mounted.as_ref().map(|mount| mount.harness.clone())
     }
 
+    /// `/harness`: the mounted harness, or one named in the argument, as a person reads it.
+    ///
+    /// The same three questions the CLI answers — what is in here, what does it cost, what is wrong
+    /// with it — answered without leaving the session, because these are the questions you ask *while*
+    /// the agent is working and not afterwards.
+    pub fn harness_text(&self, args: &str) -> Result<String, SessionError> {
+        use super::commands::harness_report;
+        use crate::harness::{Harness, shown};
+
+        let mounted = self.harness_mount();
+        let (command, argument) = match args.split_once(' ') {
+            Some((word, rest)) => (word.trim(), rest.trim()),
+            None => (args.trim(), ""),
+        };
+        if command == "diff" {
+            let other = Harness::open(Path::new(argument)).map_err(|error| SessionError::Invalid(error.to_string()))?;
+            let base = mounted
+                .as_ref()
+                .map(|mount| mount.harness.clone())
+                .ok_or_else(|| SessionError::Invalid("there is no harness mounted to compare against; start with `tau --harness DIR`".to_owned()))?;
+            let diff = base.diff(&other);
+            return Ok(format!("{}\n\nvs {}\n{}", shown(base.root()), shown(other.root()), diff.format()));
+        }
+        let harness = match (command, argument) {
+            ("", "") => mounted
+                .map(|mount| mount.harness)
+                .ok_or_else(|| SessionError::Invalid("no harness is mounted for this session; name one: `/harness path/to/harness`".to_owned()))?,
+            (path, _) => {
+                let directory = if argument.is_empty() { path } else { args.trim() };
+                Harness::open(Path::new(directory)).map_err(|error| SessionError::Invalid(format!("{error}; `/harness DIR` takes one directory")))?
+            }
+        };
+        Ok(harness_report(&harness))
+    }
+
     /// What the mounted harness contributed to the prompt, and what it asked for that this run
     /// does not have. Empty when no harness is mounted.
     pub fn harness_mount(&self) -> Option<crate::harness::Mount> {

@@ -165,6 +165,11 @@ pub struct CandidateRecord {
     pub touched: Vec<String>,
     /// The proposal's own `<notes>`.
     pub notes: Vec<String>,
+    /// What `Harness::validate` says about this candidate. The step runs the gate itself rather than
+    /// trusting a session to shell out to a CLI that may not be on the sandbox's PATH: a skill nothing
+    /// will ever open is worth knowing before the composer merges the edit that carries it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
     /// True when the session changed nothing: `KEEP_BASE` is an answer, and it is recorded as one
     /// rather than probed a second time to prove the point.
     pub declined: bool,
@@ -183,6 +188,9 @@ impl CandidateRecord {
 
     /// What a composer has to be told about this candidate before it merges anything from it.
     pub fn warning(&self) -> Option<String> {
+        if !self.problems.is_empty() {
+            return Some(format!("{} does not validate: {}", self.label, self.problems.join("; ")));
+        }
         match &self.execution {
             Some(record) if !record.outcome.finished() => Some(format!("{}: its run {}", self.label, record.outcome.as_str())),
             Some(record) if record.deliverables.is_empty() => Some(format!("{}: its run produced nothing", self.label)),
@@ -522,6 +530,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
                     diff: Vec::new(),
                     touched: Vec::new(),
                     notes,
+                    problems: Vec::new(),
                     declined: true,
                     execution: None,
                 });
@@ -532,7 +541,19 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
             let workspace = Workspace::create(task, &run.candidates(), &label).map_err(|error| error.to_string())?;
             let candidate_harness = workspace.root().join("harness");
             proposed.copy_to(&candidate_harness).map_err(|error| error.to_string())?;
-            std::fs::write(workspace.root().join("diff.md"), diff.format()).map_err(|error| format!("could not write the diff: {error}"))?;
+            // The step runs the gate itself. The brief tells the session to validate too, but a
+            // sandbox with no `tau` on its PATH cannot, and a candidate that would not mount is worth
+            // knowing that about before it is merged into a successor.
+            let problems: Vec<String> =
+                proposed.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
+            let mut diff_text = diff.format();
+            if !problems.is_empty() {
+                diff_text.push_str("\n\ndoes not validate:\n");
+                for problem in &problems {
+                    diff_text.push_str(&format!("  {problem}\n"));
+                }
+            }
+            std::fs::write(workspace.root().join("diff.md"), diff_text).map_err(|error| format!("could not write the diff: {error}"))?;
             slots.push(CandidateRecord {
                 dimension,
                 label,
@@ -540,6 +561,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
                 diff: diff.lines(),
                 touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
                 notes: stage.notes,
+                problems,
                 declined: false,
                 execution: None,
             });

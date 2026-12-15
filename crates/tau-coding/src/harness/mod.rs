@@ -21,7 +21,7 @@ pub mod task;
 
 pub use components::{
     Activation, ChangeKind, Component, ComponentChange, ComponentKind, Contents, Cost, Harness, HarnessDiff, HarnessError, MAX_COMPONENT_BYTES,
-    PluginDeclaration, SubagentDefinition, is_harness_like,
+    PluginDeclaration, SubagentDefinition, is_harness_like, shown,
 };
 pub use improve::{
     CandidateRecord, Decision, DecisionAction, Dimension, EDITOR_TOOLS, EditorConfig, ImproveConfig, RoundRecord, RunDir, SeriesConfig, SeriesRecord,

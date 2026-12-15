@@ -163,8 +163,6 @@ impl SeriesRecord {
 pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &SessionOptions, config: &SeriesConfig) -> Result<SeriesRecord, String> {
     let started_at = crate::harness::run::now();
     std::fs::create_dir_all(out_dir).map_err(|error| format!("could not create {}: {error}", shown(out_dir)))?;
-    let opened = crate::harness::components::Harness::open(harness).map_err(|error| error.to_string())?;
-    let _ = &opened;
     let mut current = harness.to_path_buf();
     let mut rounds: Vec<RoundRecord> = Vec::new();
     let mut task_runs = 0usize;

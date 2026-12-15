@@ -303,7 +303,9 @@ impl Contents {
     }
 }
 
-pub(crate) fn shown(path: &Path) -> String {
+/// A path the way every record writes one: `/`-separated, so a record copied between platforms still
+/// names the same file.
+pub fn shown(path: &Path) -> String {
     path.display().to_string().replace('\\', "/")
 }
 

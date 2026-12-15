@@ -300,6 +300,7 @@ fn the_slash_and_rpc_commands_are_the_python_versions_and_the_page_names_the_res
             "favorites",
             "find",
             "fork",
+            "harness",
             "help",
             "label",
             "later",

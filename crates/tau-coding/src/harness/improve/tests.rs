@@ -611,3 +611,27 @@ async fn a_step_can_write_what_it_learned_into_the_library() {
     assert!((entry.applied, entry.delivered) == (0, 0) || entry.applied >= 1, "a fresh entry starts unproven: {entry:?}");
     assert!(fs::read_to_string(library.index_path()).unwrap().contains("reopen-before-finishing"));
 }
+
+#[tokio::test]
+async fn a_candidate_that_would_not_mount_is_said_before_the_composer_sees_it() {
+    // The invariant session adds a skill that opts out of the index without naming a trigger, so
+    // nothing will ever open it. The step runs `validate` on the candidate itself rather than
+    // trusting the session to have shelled out to a CLI that may not be in the sandbox.
+    let orphan = "---\ndescription: Reconcile the ledger\ndisable-model-invocation: true\n---\n1. Read the ledger.\n";
+    let mut turns = task_run();
+    turns.extend(proposal("harness/skills/orphan/SKILL.md", orphan, "kept -> a skill -> the run reconciled by hand"));
+    turns.extend(task_run());
+    turns.extend(proposal("harness/memory.md", "- The second column is the amount.\n", &domain_notes()));
+    turns.extend(task_run());
+    turns.extend(proposal("context/harness/tool-guidance.md", "# Tool guidance\n\nRead first.\n", &compose_notes()));
+    turns.extend(task_run());
+    let step = step(turns).await;
+
+    let broken = step.record.candidates.iter().find(|candidate| candidate.dimension == Dimension::Invariant).unwrap();
+    assert_eq!(broken.problems.len(), 1, "{:?}", broken.problems);
+    assert!(broken.problems[0].contains("nothing will ever open it"), "{:?}", broken.problems);
+    assert!(broken.warning().unwrap().contains("does not validate"), "{:?}", broken.warning());
+    // It is written where the composer will read it: beside the diff, and in the prompt.
+    assert!(step.read("context/candidates/invariant-1/diff.md").contains("does not validate"), "the diff does not say what is wrong with it");
+    assert!(step.read("stages/compose.jsonl").contains("does not validate"), "the composer was never told");
+}
