@@ -4801,3 +4801,54 @@ Try it: `ls extensions/examples/`. If you want those crates gone entirely rather
 so — it is doable, but it means re-pointing the guide's whole-file example at another crate, choosing a
 new install-test fixture, and rewriting the parity claim about the Python version's six.
 
+### 115. Three demos, one worked example
+
+§114 moved `hello-tool`, `prompt-section` and `sidebar-status` under `extensions/examples/`. This folds
+them into one crate, `extensions/examples/shapes`, which registers a tool, adds prompt text and publishes
+a status line — the three shapes, one file, one installable thing that nobody should install.
+
+**Why fold rather than delete.** §107 and §114 both stopped short of deleting them, and both were right
+about the reason: they are load-bearing in the documentation, not just mentioned by it.
+`the_guides_quote_code_that_compiles_and_runs` reads the crate and asserts the guide contains it line for
+line; `every_example_extension_exports_the_entry_point_install_needs` walks every example and checks it
+can be installed (the test that caught `git-context` shipping without `pub fn extension()`); the install
+end-to-end test needs a real crate to install; and `docs/upstream.md` counts them among the Python
+version's own six examples. Deleting them would break three of those and rewrite a parity claim, to
+remove one toy tool.
+
+Folding keeps all of it. The three shapes are still compiled and still run — the crate's own three tests
+are the old three crates' three tests, one per shape — and the guide quotes one file instead of three.
+Nineteen extensions you might install, one example you read, twenty crates where the pages used to count
+twenty-two.
+
+**What the fold made visible.** Two real problems surfaced, both of which the three-crate arrangement
+had been hiding:
+
+- **A prompt string must not contain a fenced code block.** `PROCEDURE` carried a ` ```bash ` block, and
+  the guide quotes the crate inside a Rust fence — so the guide had to open a four-backtick fence, which
+  broke `the_documents_are_markdown_that_renders_as_written`: its checker toggles on any line starting
+  with ``` and so inverts at the nested fence, making `#[cfg(test)]` look like a heading four hundred
+  lines later. The real fix is the one-line version now in the crate: text that goes into a system prompt
+  has no business carrying a code fence, and the nested fence was only ever going to bite a reader of the
+  guide.
+- **The quoted block had to be generated, not hand-copied.** The line-for-line test passes only if the
+  guide carries the crate verbatim, so the guide's example section is now written by splicing the file's
+  own text — the same reason the reference tables are generated from the code rather than typed near it.
+
+**The parity claim got arithmetic.** It used to say "six of the twenty-two examples here are the Python
+version's own six, rewritten" and then list thirteen others, which never added up — `memory`,
+`subagents`, `browser` and `recall` were unaccounted for. Now: the Python six live in four crates
+(`shapes` carries three single-shape demos; `ask-user-question`, `structured-output` and
+`permission-gate` carry the other three), and the remaining sixteen are named. 4 + 16 = 20 = the number
+of crates, checked by the count test.
+
+Checked: `cargo test --workspace` (1223 tests, 76 suites — the suite count drops by four because three
+demo crates' lib and doc targets became one crate's two; the test count is unchanged, because three
+tests became three tests), `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo fmt --all --check`, `cargo test -p tau-coding --test docs` (16), and
+`cargo test -p tau-ext-shapes` (3, one per shape).
+
+Try it: `tau install extensions/examples/shapes`, then ask for a greeting and watch `hello` sitting in
+the prompt of every session you never use. That is the cost the guide is teaching, and now it costs one
+crate to demonstrate rather than three.
+

@@ -221,7 +221,7 @@ A provider needs credentials. Any of these works:
 - `tau install` builds a `tau` with an extension in it and `tau uninstall` takes it out again;
   `tau extensions` says which are in the binary; `--without-extension`, `[extensions] off` in your own
   settings and the same table in a trusted project's `.tau/config.toml` say which are out of a run.
-- Twenty-two worked examples are in [extensions](extensions), from a two-minute tool to a headless
+- Twenty worked examples are in [extensions](extensions), from a two-minute tool to a headless
   browser. Among them: `search` and `find_files` over the project, `checkpoints` with `/undo`,
   `background` for commands that keep running, `plan-mode`, `budget`, `subagents`, `tasks`, `changes`,
   `git-context` and `memory` across sessions, `handoff`, and the guards — `permission-gate`,

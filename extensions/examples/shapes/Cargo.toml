@@ -1,6 +1,6 @@
 [package]
-name = "tau-ext-hello-tool"
-description = "Example Tau extension: the smallest useful one, a single tool."
+name = "tau-ext-shapes"
+description = "Example Tau extension: one file showing a tool, prompt text and a status line."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

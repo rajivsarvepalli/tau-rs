@@ -37,9 +37,9 @@ repository has moved the tag since.
 Nineteen extensions are in [`extensions/`](../../extensions), and three more — the demos — live one level
 down in [`extensions/examples/`](../../extensions/examples), because they are there to be read rather
 than installed. Six show one shape each:
-[hello-tool](../../extensions/examples/hello-tool/src/lib.rs) is a tool,
-[prompt-section](../../extensions/examples/prompt-section/src/lib.rs) prompt text,
-[sidebar-status](../../extensions/examples/sidebar-status/src/lib.rs) a status line,
+`hello-tool` (now in [`shapes`](../../extensions/examples/shapes/src/lib.rs)) is a tool,
+`prompt-section` (now in [`shapes`](../../extensions/examples/shapes/src/lib.rs)) prompt text,
+`sidebar-status` (now in [`shapes`](../../extensions/examples/shapes/src/lib.rs)) a status line,
 [ask-user-question](../../extensions/ask-user-question/src/lib.rs) a tool that asks the person a
 question, [structured-output](../../extensions/structured-output/src/lib.rs) a run that ends with a
 structured answer, and [permission-gate](../../extensions/permission-gate/src/lib.rs) a gate that
@@ -185,14 +185,16 @@ every session earns its tokens, and a demo tool left in by habit does not.
 
 ## Writing one
 
-An extension is a library crate with one public function, `extension()`, that returns
-something implementing `Extension`. This is the whole of
-[`extensions/examples/hello-tool`](../../extensions/examples/hello-tool/src/lib.rs):
+An extension is a library crate with one public function, `extension()`, that returns something
+implementing `Extension`. This is the whole of
+[`extensions/examples/shapes`](../../extensions/examples/shapes/src/lib.rs) — one extension that shows
+the three shapes an extension can take: a tool the model can call, text every request carries, and a
+status a frontend may show. Nothing else in the crate is required.
 
 ```toml
 # Cargo.toml
 [package]
-name = "tau-ext-hello-tool"
+name = "tau-ext-shapes"
 version = "0.1.0"
 edition = "2024"
 
@@ -204,14 +206,25 @@ tau-coding = { path = "/path/to/tau/crates/tau-coding" }
 // src/lib.rs
 use tau_coding::extensions::prelude::*;
 
-struct HelloTool;
+/// Standing instructions. A project's own belong in its `AGENTS.md`; an extension's follow you into
+/// every project, which is also why a harness is usually the better home for them — a harness is
+/// versioned with the work, and this is not.
+const PROCEDURE: &str = "Read the complete diff before editing.\n\n\
+Run the relevant checks before reporting success: `cargo test`, and `cargo clippy --all-targets`.";
 
-impl Extension for HelloTool {
+#[derive(Default)]
+struct Shapes {
+    turns: AtomicUsize,
+}
+
+impl Extension for Shapes {
     fn name(&self) -> &str {
-        "hello-tool"
+        "shapes"
     }
 
     fn register(&self, api: &mut ExtensionApi<'_>) {
+        // A tool. Its name and description go into the prompt of every session whether or not the
+        // model calls it, which is the whole cost of a demo tool and the reason this one is a demo.
         let parameters = json!({
             "type": "object",
             "properties": {"who": {"type": "string", "description": "Who to greet"}},
@@ -221,21 +234,90 @@ impl Extension for HelloTool {
             Ok(AgentToolResult::text(format!("Hello, {who}!")))
         });
         api.register_tool(tool.with_prompt_snippet("Greet someone by name."));
+
+        // Prompt text: a section with a heading, and one line in the guidelines.
+        api.add_prompt_section(Some("Review procedure"), PROCEDURE);
+        api.add_prompt_guideline("Say which checks you ran and what they printed; never report a check you did not run.");
+    }
+
+    // A status line. Extensions never draw: they publish a status under a key, and a frontend that has
+    // a place for it shows it. With no frontend listening, this is a counter nobody reads.
+    fn on_event<'a>(&'a self, event: &'a SessionEvent, context: &'a ExtensionContext) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            match event {
+                SessionEvent::SessionStart { .. } => {
+                    self.turns.store(0, Ordering::SeqCst);
+                    context.set_status("turns", Some("0 completed turns"));
+                }
+                SessionEvent::Agent(AgentEvent::TurnEnd { .. }) => {
+                    let turns = self.turns.fetch_add(1, Ordering::SeqCst) + 1;
+                    context.set_status("turns", Some(&format!("{turns} completed turns")));
+                }
+                SessionEvent::SessionShutdown => context.set_status("turns", None),
+                _ => {}
+            }
+        })
     }
 }
 
 /// The entry point `tau install` looks for.
 pub fn extension() -> Arc<dyn Extension> {
-    Arc::new(HelloTool)
+    Arc::new(Shapes::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tau_coding::testing::ScriptedSession;
+    use tau_coding::testing::fake::FakeTurn;
+
+    #[tokio::test]
+    async fn the_model_can_call_the_tool() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("hello", json!({"who": "Ada"})), FakeTurn::text("Done.")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        assert!(scripted.session.system_prompt().text.contains("hello: Greet someone by name."));
+        scripted.ask("greet Ada").await?;
+        assert_eq!(scripted.tool_results(), [("Hello, Ada!".to_owned(), false)]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_prompt_text_arrives_with_its_source_named() -> Result<(), Box<dyn std::error::Error>> {
+        let scripted = ScriptedSession::open(Vec::new(), vec![extension()]).await?;
+        let prompt = scripted.session.system_prompt();
+        assert!(prompt.text.contains("Review procedure") && prompt.text.contains("cargo clippy --all-targets"));
+        assert!(prompt.text.contains("never report a check you did not run"));
+        assert!(prompt.sources.iter().any(|source| source.source == "extension shapes"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_status_counts_turns() -> Result<(), Box<dyn std::error::Error>> {
+        let turns = vec![FakeTurn::tool_call("bash", json!({"command": "true", "description": "Checking"})), FakeTurn::text("ok")];
+        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
+        let events = scripted.ask("go").await?;
+        let statuses: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::Status { source, key, text: Some(text) } if source == "shapes" && key == "turns" => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, ["1 completed turns", "2 completed turns"]);
+        Ok(())
+    }
 }
 ```
 
-`tau install` on that directory, and the model has a `hello` tool.
-
-A tool is a name, a description, the JSON schema of its arguments, and an async function.
-Tau checks the model's arguments against the schema before the function runs.
-`AgentTool::typed` hands the function a struct of your own instead of a JSON object; the
+The three shapes are independent, and most extensions are one of them: a tool the model calls, or text
+the model reads, or a status a frontend draws. A tool is a name, a description, the JSON schema of its
+arguments, and an async function. Tau checks the model's arguments against the schema before the
+function runs. `AgentTool::typed` hands the function a struct of your own instead of a JSON object; the
 other examples use it.
+
+Installing this one is how you see what the demo costs: `hello` goes into the prompt of every session,
+whether or not anything calls it.
+
 
 ## What an extension can do
 
@@ -753,26 +835,11 @@ tau-coding = { path = "/path/to/tau/crates/tau-coding", features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tau_coding::testing::ScriptedSession;
-    use tau_coding::testing::fake::FakeTurn;
 
-    #[tokio::test]
-    async fn the_model_can_call_the_tool() -> Result<(), Box<dyn std::error::Error>> {
-        let turns = vec![FakeTurn::tool_call("hello", json!({"who": "Ada"})), FakeTurn::text("Done.")];
-        let scripted = ScriptedSession::open(turns, vec![extension()]).await?;
-        assert!(scripted.session.system_prompt().text.contains("hello: Greet someone by name."));
-        scripted.ask("greet Ada").await?;
-        assert_eq!(scripted.tool_results(), [("Hello, Ada!".to_owned(), false)]);
-        Ok(())
-    }
-}
-```
-
-The script is the model's side of the conversation: here it calls the tool, then answers.
+The script is the model's side of the conversation. The worked example above carries three such tests —
+one that calls the tool, one that reads the prompt the extension added, one that watches the status
+events — and they are the pattern: open a `ScriptedSession` with your extension, ask, and assert on what
+came back.
 `scripted.provider.requests()` shows what the session sent to the model, if you want to
 check that too.
 
