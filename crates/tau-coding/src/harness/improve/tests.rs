@@ -607,6 +607,70 @@ fn state_with_work(root: &std::path::Path, source: &str, files: &[(&str, &str)])
 }
 
 #[tokio::test]
+async fn a_later_rounds_composer_is_told_which_round_it_is_and_what_came_before() {
+    // Prompt 4 is a different brief from Prompt 3 for a reason. A round composer shown only its own
+    // candidates re-derives what round 1 already disproved, and cannot do the one thing the sequential
+    // form exists for: notice that an earlier checkpoint was better and copy it back. So the round number,
+    // the earlier rounds, and the earlier checkpoints *as files* all have to be there.
+    let root = tempfile::tempdir().unwrap();
+    let mut turns = whole_step();
+    turns.extend(whole_step());
+    let (record, out, _root) = series(turns, root, series_config(2)).await;
+    assert_eq!(record.rounds.len(), 2);
+
+    let first = fs::read_to_string(out.join("step-1/stages/compose.jsonl")).unwrap();
+    assert!(first.contains("checkpoint 1 of 2"), "round 1 was not told where it sits: {}", &first[..first.len().min(200)]);
+    assert!(first.contains("FIRST round"), "round 1 was not told its evidence is all there is");
+    let second = fs::read_to_string(out.join("step-2/stages/compose.jsonl")).unwrap();
+    assert!(second.contains("checkpoint 2 of 2"), "round 2 was not told where it sits");
+    assert!(second.contains("FINAL round"), "the last round must know it is the last one");
+    assert!(second.contains("round 1"), "round 1 was never mentioned to round 2");
+    assert!(second.contains("REPRODUCE an earlier checkpoint"), "the option the sequence exists for: {second}");
+    // The assertions match a phrase that fits on one line: the transcript is JSON, where a wrapped
+    // sentence in the prompt file becomes `...\nthe rest`, so a two-line match never works.
+    assert!(second.contains("does *not* restore"), "KEEP_BASE changes meaning mid-series and has to be redefined");
+    assert!(second.contains("which round's** edits survive"), "round notes were not asked for");
+
+    // Earlier checkpoints are handed over as files, not as prose about files.
+    let history = out.join("step-2/context/history.md");
+    assert!(history.is_file(), "no index of earlier rounds was written");
+    let index = fs::read_to_string(&history).unwrap();
+    assert!(index.contains("round-1") && index.contains("Round 1"), "{index}");
+    assert!(out.join("step-2/context/history/round-1/harness/guardrails.md").is_file(), "the checkpoint cannot be opened");
+    assert!(second.contains("context/history.md"), "the evidence index does not point at the history");
+    // Round 1 has no past, and does not pretend to.
+    assert!(!out.join("step-1/context/history.md").exists(), "round 1 was given a history it does not have");
+}
+
+#[tokio::test]
+async fn a_single_step_is_still_asked_the_single_step_question() {
+    // `--rounds 1` is not "round 1 of 1"; it is the basic contrastive step, and its composer should not be
+    // handed a round number, a history it has no use for, or a redefinition of KEEP_BASE.
+    let stepped = step(whole_step()).await;
+    let composed = fs::read_to_string(stepped.run.join("stages/compose.jsonl")).unwrap();
+    assert!(!composed.contains("checkpoint 1 of 1"), "a lone step was framed as a sequence");
+    assert!(!composed.contains("Earlier rounds"), "{composed}");
+    assert!(!stepped.run.join("context/history.md").exists());
+    assert!(!stepped.run.join("context/history").exists());
+    assert!(composed.contains("Composing the successor"), "the single-step brief is the one it should get");
+}
+
+#[test]
+fn the_sequential_brief_says_what_a_round_can_do_that_a_single_step_cannot() {
+    // The three options Prompt 4 adds, and the changed meaning of KEEP_BASE, are the whole content of the
+    // document. If one goes missing the file has become a restatement of Prompt 3 and the round composers
+    // are back to guessing that the past is readable.
+    assert!(SEQUENTIAL.contains("REPRODUCE an earlier checkpoint"));
+    assert!(SEQUENTIAL.contains("rejected earlier"));
+    assert!(SEQUENTIAL.contains("on-policy"));
+    assert!(SEQUENTIAL.contains("KEEP_BASE"));
+    assert!(SEQUENTIAL.contains("which round's** edits survive"), "the notes format a series depends on");
+    for placeholder in ["{ROUND}", "{TOTAL}"] {
+        assert!(!SEQUENTIAL.contains(placeholder) || SEQUENTIAL.matches(placeholder).count() <= 4, "unsubstituted {placeholder}");
+    }
+}
+
+#[tokio::test]
 async fn a_step_refuses_a_harness_that_carries_a_mark_scheme() {
     // The task is checked when it opens; the harness needs the same look, because an editor is handed
     // `context/base_harness/` and a rubric arrives just as easily that way — a harness is a directory of

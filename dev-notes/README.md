@@ -5302,3 +5302,47 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `mkdir -p t/source && echo "Add the totals." > t/task.md && echo total,3 > t/source/answer_key.csv
 && tau harness run t` — it refuses, names the file, and tells you the variable.
+
+### 126. A round composer is asked a different question
+
+Prompt 4 is not Prompt 3 with a round number stamped on it. It differs in three ways, each with a real
+consequence, and we had been handing every round the single-step brief: *"You are composing checkpoint t of
+k"*, *"MERGE across rounds — including a candidate REJECTED earlier, if a later rollout now argues for it"*,
+*"REPRODUCE an earlier checkpoint verbatim, if that state was simply the best one"*, *"the previous
+checkpoint's own rollout is this round's on-policy evidence"*, and — the one that changes what a note means —
+*"Here `KEEP_BASE` means keep the CURRENT checkpoint unchanged; it does not restore the original harness."*
+
+So `SeriesPosition { round, total, prior }` on `ImproveConfig`, `prompts/sequential.md`, and history handed
+over as files.
+
+**"Reproduce an earlier checkpoint" is not an option you can offer in prose.** It needs the checkpoint on
+disk, so each round copies the carried predecessors into `context/history/round-<n>/harness/` and writes
+`context/history.md` as the index — outcome, whether it was carried, what it changed and delivered, and the
+path to its full step directory. Earlier *transcripts* are named by path rather than copied: a series that
+copied every trajectory into every round grows quadratically, and a session that wants one can read it where
+it lies.
+
+**A round is not told "round 1 of 1".** `--rounds 1` is the basic contrastive step, and its composer should
+not be handed a round number, a history it has no use for, or a redefinition of `KEEP_BASE`. `SeriesPosition`
+is `None` for a lone step and the compose brief is byte-identical to what it was — which is what
+`a_single_step_is_still_asked_the_single_step_question` pins, because the tempting bug here is a framing change
+that quietly lands on every existing use.
+
+**A test failure worth keeping.** Two assertions failed on the *prompt file's line wrapping*: the transcript is
+JSON, so a sentence that wraps in `sequential.md` arrives as `...does *not* restore\nthe harness...` and a
+two-line `contains` never matches. Both assertions now name a phrase that fits on one line. This will bite
+every transcript-content assertion in this tree: if the string you are matching is prose from a prompt file,
+match a clause, not a sentence.
+
+Also new: `the_sequential_brief_says_what_a_round_can_do_that_a_single_step_cannot`, which reads the prompt file
+itself for the three options and the redefined `KEEP_BASE`. Prompt files are load-bearing text; without a test
+they drift back into a restatement of the prompt they were meant to differ from, which is precisely what
+happened to the reflector's brief in #125 — a file `00-adopted.md` that code read for two PRs and no prompt
+ever mentioned.
+
+Checked: `cargo test --workspace` (1259 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `tau harness improve task harness --rounds 3 --out steps`, then
+`grep -o "checkpoint . of .\|REPRODUCE[^.]*\|on-policy" steps/step-2/stages/compose.jsonl | sort -u`, and
+`ls steps/step-3/context/history` — round 1's and round 2's checkpoints, as files.
