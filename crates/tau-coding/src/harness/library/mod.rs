@@ -66,25 +66,7 @@ impl Kind {
             _ => None,
         }
     }
-
-    /// Which axis of a step this entry belongs to, when it belongs to one. A trap is cited by both.
-    pub fn dimension(self) -> Option<crate::harness::improve::Dimension> {
-        match self {
-            Self::Invariant => Some(crate::harness::improve::Dimension::Invariant),
-            Self::Domain => Some(crate::harness::improve::Dimension::Domain),
-            Self::Trap => None,
-        }
-    }
 }
-
-/// The kind a step's axis learns as.
-pub const fn kind_of(dimension: crate::harness::improve::Dimension) -> Kind {
-    match dimension {
-        crate::harness::improve::Dimension::Invariant => Kind::Invariant,
-        crate::harness::improve::Dimension::Domain => Kind::Domain,
-    }
-}
-
 impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -114,21 +96,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// A trap from a candidate that was rejected, so a later step does not try it again.
-    pub fn trap(label: &str, why: &str, evidence: &str) -> Self {
-        Self {
-            slug: slugify(label),
-            kind: Kind::Trap,
-            component: "unknown".to_owned(),
-            when: why.to_owned(),
-            body: format!("{label} was proposed and did not hold: {why}"),
-            evidence: vec![evidence.to_owned()],
-            applied: 0,
-            delivered: 0,
-            note: String::new(),
-        }
-    }
-
     /// The entry as a file. The front matter is what `Library::read` parses, so this is the only
     /// place the two formats are written down.
     pub fn render(&self) -> String {

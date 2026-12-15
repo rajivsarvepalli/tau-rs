@@ -54,14 +54,6 @@ pub struct StageOutcome {
     pub error: Option<String>,
     pub transcript: String,
 }
-
-impl StageOutcome {
-    /// Whether the session left anything behind worth reading.
-    pub fn said_anything(&self) -> bool {
-        !self.notes.is_empty() || !self.answer.trim().is_empty()
-    }
-}
-
 /// Run one editor session whose working directory is `working_dir`, and return what it said.
 ///
 /// The two directories are separate on purpose: sessions that run side by side each own a directory,
