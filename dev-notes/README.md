@@ -5302,3 +5302,61 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `mkdir -p t/source && echo "Add the totals." > t/task.md && echo total,3 > t/source/answer_key.csv
 && tau harness run t` — it refuses, names the file, and tells you the variable.
+
+### 125. What each edit did, and the verdict that admits it proved nothing
+
+Prompt 6 asks the reflector for **two** artifacts and we had been taking one:
+
+> *"Diff every candidate harness against `context/base_harness/`. For each component any candidate changed,
+> write one row: the component, what the edit actually changed, the observed difference in execution it
+> produced, and a verdict."* — verdicts `helped`, `hurt`, `no observed effect`, `confounded`, and: *"Use
+> `confounded` — and prefer it — whenever a candidate changed several components at once and no execution
+> isolates one of them, or when a single rollout is all that stands behind the difference. A confounded row
+> is a useful record; an invented attribution poisons the library for every later task."*
+
+So `Verdict`/`EditRow`, `parse_edits`, and `Library::record_edits` filing `EDITS.md` **beside the adopted
+tree** — not as a lesson entry. The rows are read off *this* step's trajectories; filed as a lesson they would
+be retrieved for an unrelated task and quoted as a claim.
+
+**The adopted candidate is not the only evidence**, and that is the section the brief now spends most of its
+space on. Selection compared *deliverables* with the harnesses hidden, so the verdict says which artifact read
+best, not which edit worked. An edit that appeared only in a rejected candidate may be the one that changed
+behaviour for the better; an edit inside the winner may have contributed nothing. A library that only records
+the winner's contents teaches survivors' bias with citations.
+
+**An unknown verdict becomes `confounded`, never `helped`.** `Verdict::parse("definitely helped a lot")` is not
+evidence of help. The failure this guards is a row that reads as established when nothing isolated it, so the
+pessimistic default is the correct one, and `parse` normalises punctuation and case rather than rejecting the
+row — a dropped row is a lost observation.
+
+**Rows with no component are refused, one complaint per orphan field.** The component is how a row gets acted
+on later; a table with a blank first column is worse than a shorter table. The test expects *two* problems for
+two orphan lines, which is what makes the next reader able to fix the file rather than guess which line was
+rejected.
+
+**The tally is ordered by verdict, not alphabetically.** `1 confounded, 1 helped` puts the weakest claim first
+and reads like a summary of what was established; `1 helped, 1 confounded` is what a reader wants to see, in
+the order the kinds were declared. Found by a test that asserted the order I had meant.
+
+**A wiring bug the end-to-end test caught and the unit tests could not.** The adoption's `when` line — the
+retrieval key — was being taken from the reflector's *draft file*, because `adopt` read `00-adopted.md` and
+nothing ever looked at the `<experience>` block in its answer. Both are plausible sources and only one is the
+paper's cue, so the tree was being filed under the task's own wording. Now `extract()` lifts the parsed
+`<experience>` into `00-experience.md` and `experience_text()` prefers it, falling back to the draft and then
+to nothing — which files the tree with an honest "no experience was written" rather than a made-up line. Unit
+tests on `adopt` could not see this, because they passed the experience directly.
+
+`NO_ENTRY` is a real answer, and the code treats it as one: no experience block, no lesson, the rows still
+filed. An empty annotation beats a confident unsupported one.
+
+Eight tests: five in `library/tests.rs` (rows parse and an unknown verdict defaults down, orphan fields
+reported, the block and `NO_ENTRY`, the table filed beside the tree with its tally, the cue beating the task's
+wording) and one through the real binary — a reflector whose answer carries `<edits>` and `<experience>` and
+whose run directory ends with `entries/task/{EXPERIENCE.md,EDITS.md,harness/}`: tree, annotation, attribution.
+The other two are in `parse_experience`'s edges.
+
+Checked: `cargo test --workspace` (1262 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: run a step with `--library lib --learn`, then `cat lib/entries/<task>/EDITS.md`. Most rows should say
+`confounded` after one step — a single rollout per candidate is exactly the case the paper says to mark.

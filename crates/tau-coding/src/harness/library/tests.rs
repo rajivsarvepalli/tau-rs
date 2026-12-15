@@ -129,6 +129,115 @@ fn a_library_written_before_entries_shipped_trees_is_still_read() {
 }
 
 #[test]
+fn the_attribution_table_is_read_row_by_row_and_a_verdict_is_never_optimistic() {
+    // Prompt 6 makes the edit rows a first-class artifact, kept even when every row is `confounded`: "a
+    // confounded row is a useful record; an invented attribution poisons the library for every later task".
+    let text = r#"
+<edits>
+component: guardrails.md
+candidates: invariant-1, domain-2
+change: added a rule to re-read the artifact
+observed: invariant-1 opened totals.md at turn 4 and corrected the sum
+verdict: helped
+
+component: memory.md
+candidates: domain-1
+change: named the amount column
+observed: nothing distinguishes the two runs
+verdict: no observed effect
+</edits>
+"#;
+    let (rows, problems) = parse_edits(text);
+    assert_eq!(problems, Vec::<String>::new(), "{problems:?}");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].verdict, Verdict::Helped);
+    assert_eq!(rows[0].candidates, ["invariant-1", "domain-2"]);
+    assert_eq!(rows[1].verdict, Verdict::NoObservedEffect);
+
+    // A verdict word we do not know becomes `confounded`, never `helped`. The failure this guards is a row
+    // that reads as established when nothing isolated it.
+    assert_eq!(Verdict::parse("definitely helped a lot"), Verdict::Confounded);
+    assert_eq!(Verdict::parse("Helped"), Verdict::Helped);
+    assert_eq!(Verdict::parse("no effect"), Verdict::NoObservedEffect);
+    assert_eq!(Verdict::parse(""), Verdict::Confounded);
+}
+
+#[test]
+fn a_row_with_no_component_is_a_problem_and_not_a_row() {
+    // The component is how the row gets acted on later; a table with a blank first column is worse than a
+    // shorter table.
+    let (rows, problems) = parse_edits("<edits>\nchange: something vague\nverdict: helped\n</edits>");
+    assert!(rows.is_empty(), "{rows:?}");
+    // One complaint per orphan field, each naming the line: a single "the table is malformed" would leave
+    // the next reader to find which of the two lines to fix.
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems.iter().all(|problem| problem.contains("before any component")), "{problems:?}");
+}
+
+#[test]
+fn the_experience_block_is_the_one_durable_lesson_and_no_entry_is_honestly_nothing() {
+    let text = "<experience>\ncue: a deliverable that reconciles two key sets\nlesson: reconcile before aggregating\nevidence: rows 1-2\nconfidence: medium, one rollout\n</experience>";
+    let (cue, lesson, evidence, confidence) = parse_experience(text).expect("a lesson");
+    assert!(cue.contains("reconciles two key sets"), "{cue}");
+    assert!(lesson.contains("reconcile before aggregating"), "{lesson}");
+    assert!(evidence.contains("rows 1-2") && confidence.contains("one rollout"));
+
+    // The prompt offers NO_ENTRY as the honest answer, and the library records no entry rather than an
+    // empty one.
+    assert!(parse_experience("<experience>\ncue: NO_ENTRY\n</experience>").is_none());
+    assert!(parse_experience("no block at all").is_none());
+    assert!(parse_experience("<experience>\nconfidence: low\n</experience>").is_none(), "a confidence with no lesson is not a lesson");
+}
+
+#[test]
+fn the_table_is_filed_beside_the_tree_it_describes() {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    library.adopt("ledger-2024", &tree_at(root.path()), "cue: reconciling keys", "Add the totals").unwrap();
+    let rows = vec![
+        EditRow {
+            component: "guardrails.md".into(),
+            candidates: vec!["invariant-1".into()],
+            change: "re-read the artifact".into(),
+            observed: "opened totals.md at turn 4".into(),
+            verdict: Verdict::Helped,
+        },
+        EditRow {
+            component: "memory.md".into(),
+            candidates: vec!["domain-1".into()],
+            change: "named the amount column".into(),
+            observed: "nothing separates the runs".into(),
+            verdict: Verdict::Confounded,
+        },
+    ];
+    let path = library.record_edits("ledger-2024", "ledger-2024@step-1", &rows).unwrap().unwrap();
+    assert_eq!(path, library.entry_dir("ledger-2024").join(EDITS), "beside the tree, not in `entries/` prose");
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("ledger-2024@step-1"), "{written}");
+    assert!(written.contains("**guardrails.md**") && written.contains("helped"), "{written}");
+    assert!(written.contains("confounded"), "{written}");
+    assert!(written.contains("1 helped, 1 confounded"), "the tally is the first thing to read: {written}");
+    assert_eq!(library.edits("ledger-2024").unwrap(), written);
+
+    // No rows is not a file: an empty table would read as "nothing was changed" rather than "nothing was said".
+    assert!(library.record_edits("nothing", "nothing@step-1", &[]).unwrap().is_none());
+    assert!(!library.entry_dir("nothing").join(EDITS).exists());
+}
+
+#[test]
+fn the_experience_cue_becomes_the_retrieval_key_of_the_adopted_entry() {
+    // The reflector writes `cue:` as the generalisable shape; filing the task's request instead would
+    // retrieve this tree by its proper name and nothing else.
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::create(&root.path().join("lib")).unwrap();
+    let experience = "---\nkind: adoption\n---\n\ncue: a deliverable that reconciles two named key sets\nlesson: reconcile first\n";
+    library.adopt("ledger", &tree_at(root.path()), experience, "Add the totals to totals.md from ledger.csv").unwrap();
+    let entry = library.get("ledger").unwrap();
+    assert!(entry.when.contains("reconciles two named key sets"), "the cue won: {:?}", entry.when);
+    assert!(!entry.when.contains("ledger.csv"), "the task's own facts are not a retrieval key: {:?}", entry.when);
+}
+
+#[test]
 fn an_entry_renders_and_parses_back_with_its_counters() {
     let original = entry("reopen-the-file", Kind::Invariant, "the run answered without checking what it wrote", 7, 6);
     let text = original.render();
