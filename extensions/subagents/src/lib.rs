@@ -277,7 +277,7 @@ fn quoted(text: String) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Run {
-    /// The brief the child was given, so `tau sessions --query` and `/recall` can find the question
+    /// The brief the child was given, so `tau sessions --query` can find the question
     /// again even though the session that answered it no longer exists.
     task: String,
     outcome: String,

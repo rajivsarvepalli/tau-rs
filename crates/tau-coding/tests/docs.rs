@@ -320,7 +320,7 @@ async fn an_extension_can_open_a_session_of_its_own_with_the_parents_trust_and_f
 async fn the_guides_quote_code_that_compiles_and_runs() {
     // The extension guide shows the hello-tool example whole: its code and its test.
     let extensions = read("docs/guides/extensions.md");
-    let hello = read("extensions/hello-tool/src/lib.rs");
+    let hello = read("extensions/examples/hello-tool/src/lib.rs");
     let code = &hello[hello.find("use tau_coding::extensions::prelude::*;").unwrap()..];
     for line in code.lines().map(str::trim).filter(|line| !line.is_empty()) {
         assert!(extensions.lines().any(|found| found.trim() == line), "the extension guide is missing this line of hello-tool: {line}");
@@ -421,7 +421,7 @@ fn the_pages_the_agent_is_pointed_to_exist() {
     for page in DOCUMENTATION_PAGES {
         assert!(docs.docs.join(page).is_file(), "the system prompt points the agent to {page}, which does not exist");
     }
-    assert!(docs.examples.join("hello-tool/src/lib.rs").is_file(), "the example extensions are where the prompt says");
+    assert!(docs.examples.join("examples/hello-tool/src/lib.rs").is_file(), "the example extensions are where the prompt says");
     assert_eq!(DocsPaths::in_source_tree(&root().join("crates")), None, "a directory without a README and docs is not one");
 }
 
@@ -440,6 +440,33 @@ fn no_tracked_file_contains_a_merge_conflict_marker() {
     assert!(found.is_empty(), "these files contain merge-conflict markers: {found:?}");
 }
 
+/// Every example crate under `extensions/`, at either depth: the features, and the three demos under
+/// `examples/` that show one API shape each. Both walkers below have to descend, or a demo would stop
+/// being checked the moment it moved — the entry-point test has caught a real bug before.
+fn example_crates() -> Vec<std::path::PathBuf> {
+    let mut crates = Vec::new();
+    for entry in std::fs::read_dir(root().join("extensions")).expect("extensions/ is next to the docs that count it") {
+        let directory = entry.ok().unwrap().path();
+        if !directory.is_dir() {
+            continue;
+        }
+        if directory.file_name().is_some_and(|name| name == "examples") {
+            // The demos are one level down, and count as examples just the same.
+            crates.extend(
+                std::fs::read_dir(&directory)
+                    .expect("extensions/examples/ is a directory")
+                    .filter_map(|nested| nested.ok())
+                    .map(|nested| nested.path())
+                    .filter(|nested| nested.is_dir()),
+            );
+        } else if directory.join("Cargo.toml").is_file() {
+            crates.push(directory);
+        }
+    }
+    crates.sort();
+    crates
+}
+
 /// How many examples there are, said in the words each page uses.
 ///
 /// Three documents count the examples in `extensions/`, and a new extension has to be written into
@@ -453,11 +480,7 @@ fn every_example_extension_exports_the_entry_point_install_needs() {
     // compiles the host -- and fails only when someone tries to install it. `git-context` shipped
     // that way: it was in the tree, in the docs, and in the count, and could not be installed.
     let mut missing = Vec::new();
-    for entry in std::fs::read_dir(root().join("extensions")).expect("extensions/ is next to the docs that count it") {
-        let directory = entry.ok().unwrap().path();
-        if !directory.is_dir() {
-            continue;
-        }
+    for directory in example_crates() {
         let lib = directory.join("src/lib.rs");
         if !lib.is_file() {
             continue;
@@ -511,34 +534,41 @@ fn the_three_counts_of_the_examples_all_match_the_directory() {
         "twenty-nine",
         "thirty",
     ];
-    let counted = std::fs::read_dir(root().join("extensions"))
-        .expect("extensions/ is next to the docs that count it")
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_dir())
-        .count();
-    assert!(counted > 0, "the directory that every page counts has nothing in it");
-    assert!(counted < words.len(), "the spelled numbers need extending past {counted}");
-    let spelled = words[counted];
+    // Two numbers, because the tree has two kinds of example: the features at the top level, and the
+    // three demos under `examples/` that are written to be read and not installed. Pages that count
+    // one kind must agree with that kind's directory, so neither number can drift alone.
+    let all = example_crates();
+    let features =
+        all.iter().filter(|directory| directory.parent().and_then(|parent| parent.file_name().map(|name| name == "extensions")).unwrap_or(false)).count();
+    let total = all.len();
+    assert!(features > 0 && total > features, "the split between features and demos is what the pages count: {features} and {total}");
+    assert!(total < words.len(), "the spelled numbers need extending past {total}");
+    let spelled_total = words[total];
+    let spelled_features = words[features];
 
     let readme = read("README.md");
-    assert!(readme.to_lowercase().contains(&format!("{spelled} worked examples")), "README.md does not say {spelled} worked examples are in extensions/");
+    assert!(
+        readme.to_lowercase().contains(&format!("{spelled_total} worked examples")),
+        "README.md does not say {spelled_total} worked examples are in extensions/"
+    );
 
     let guide = read("docs/guides/extensions.md");
-    let capitalised = format!("{} extensions are in", spelled[..1].to_uppercase() + &spelled[1..]);
-    assert!(guide.contains(&capitalised), "the extension guide does not say it: {capitalised}");
+    let capitalised = format!("{} extensions are in", spelled_features[..1].to_uppercase() + &spelled_features[1..]);
+    assert!(guide.contains(&capitalised), "the extension guide does not say {features} extensions are in extensions/: {capitalised}");
 
     let upstream = read("docs/upstream.md");
-    assert!(upstream.to_lowercase().contains(&format!("of the {spelled} examples")), "upstream.md does not say six of the {spelled} examples");
+    assert!(upstream.to_lowercase().contains(&format!("of the {spelled_total} examples")), "upstream.md does not say six of the {spelled_total} examples");
 
     // The guide lists the examples by name as well. Some are named by a link and some in the opening
     // sentence, which describes the first six by what they are rather than by their directory, so
     // either counts — but a directory the guide mentions in neither way is a count bumped without
     // saying what was added.
-    for entry in std::fs::read_dir(root().join("extensions")).expect("extensions/") {
-        let name = entry.ok().unwrap().file_name().to_string_lossy().into_owned();
-        let linked = guide.contains(&format!("../../extensions/{name}/src/lib.rs"));
-        let described = guide.to_lowercase().contains(&name.replace('-', " "));
-        assert!(linked || described, "the guide counts {counted} examples but says nothing about {name}");
+    for directory in &all {
+        let name = directory.file_name().unwrap().to_string_lossy().into_owned();
+        let linked = guide.contains(&format!("../../extensions/{name}/src/lib.rs"))
+            || guide.contains(&format!("../../extensions/examples/{name}/src/lib.rs"))
+            || guide.contains(&format!("`{name}`"));
+        assert!(linked, "{name} is counted but the guide never names it");
     }
 }
 

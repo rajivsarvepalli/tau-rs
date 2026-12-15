@@ -34,10 +34,12 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Twenty-three extensions are in [`extensions/`](../../extensions). Six show one shape each:
-[hello-tool](../../extensions/hello-tool/src/lib.rs) is a tool,
-[prompt-section](../../extensions/prompt-section/src/lib.rs) prompt text,
-[sidebar-status](../../extensions/sidebar-status/src/lib.rs) a status line,
+Nineteen extensions are in [`extensions/`](../../extensions), and three more — the demos — live one level
+down in [`extensions/examples/`](../../extensions/examples), because they are there to be read rather
+than installed. Six show one shape each:
+[hello-tool](../../extensions/examples/hello-tool/src/lib.rs) is a tool,
+[prompt-section](../../extensions/examples/prompt-section/src/lib.rs) prompt text,
+[sidebar-status](../../extensions/examples/sidebar-status/src/lib.rs) a status line,
 [ask-user-question](../../extensions/ask-user-question/src/lib.rs) a tool that asks the person a
 question, [structured-output](../../extensions/structured-output/src/lib.rs) a run that ends with a
 structured answer, and [permission-gate](../../extensions/permission-gate/src/lib.rs) a gate that
@@ -52,8 +54,6 @@ holds back shell commands that are hard to undo. The rest are named for what the
   server, a watch-mode test run — and lets the model read it, wait for it, and stop it by its id.
 - [plan-mode](../../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit`
   are held back and a command is announced before it runs.
-- [recall](../../extensions/recall/src/lib.rs) finds an earlier session of any project by what was
-  said in it, from inside the one you are in, best match first.
 - [subagents](../../extensions/subagents/src/lib.rs) asks one question of a *second* session with a
   context of its own, and hands back only what it concluded: the forty files it read on the way never
   enter yours. The child is a clean room — not saved, no project instructions, skills, memory or
@@ -88,7 +88,7 @@ holds back shell commands that are hard to undo. The rest are named for what the
 - [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions —
   one fact is one note, whatever spelling of it arrives second.
 
-Most are one short file with their tests. Browser, memory, search, checkpoints, background and recall
+Most are one short file with their tests. Browser, memory, search, checkpoints and background
 are larger and bring in a crate of their own.
 
 ## Leaving one out
@@ -137,7 +137,7 @@ does not uninstall it; it is still in the binary and still in the file.
 
 ## Which ones to install
 
-The twenty-three are written to be **read**. Each is a small, complete answer to one design question,
+The twenty-two are written to be **read**. Each is a small, complete answer to one design question,
 and together they are the extension API's documentation — which is why three of them are toys. So start
 from what you want back, install one at a time, and read `tau extensions` afterwards to see what it
 added to every request.
@@ -152,14 +152,15 @@ added to every request.
 Then, when the work asks for it: `checkpoints` for `/undo`, `plan-mode` for sessions that read before
 they write, `permission-gate`, `keep-secrets`, `hands-off` and `seen-before-write` as guards. None of
 them is on unless you install it, and a guard you did not install costs nothing until the moment you
-wish it had been: weigh them by what you cannot afford to have happen, not by their token cost. `git-context` and `changes` for orientation, and `recall`, `tasks`, `budget`, `handoff`,
+wish it had been: weigh them by what you cannot afford to have happen, not by their token cost. `git-context` and `changes` for orientation, and `tasks`, `budget`, `handoff`,
 `format-on-write`, `structured-output` and `ask-user-question` for their one shape each.
 
-And leave these three alone: `hello-tool`, `prompt-section` and `sidebar-status`. They show the shape of
-a tool, of prompt text and of a widget in the fewest possible lines, and that is their entire job.
-Installing `hello-tool` buys a `hello` function that the model is charged for on every turn of every
-session and never calls. If you are here to learn the API they are the three to open; if you are here to
-fill an install list they are the three to skip.
+And leave the three under `extensions/examples/` alone: `hello-tool`, `prompt-section` and
+`sidebar-status`. They show the shape of a tool, of prompt text and of a widget in the fewest possible
+lines, and that is their entire job, which is why they live one directory down rather than among the
+extensions you might install. Installing `hello-tool` buys a `hello` function that the model is charged
+for on every turn of every session and never calls. If you are here to learn the API they are the three
+to open; if you are here to fill an install list they are not on the list.
 
 Nothing is enforced, because the right set is the work's. Four tools is a good default for coding; a
 browser session wants `browser`, and a project that must not touch `main` wants `hands-off` and
@@ -178,7 +179,7 @@ use the same estimate `/session` uses for the rest of the context, so the figure
 already shown there. The prompt text extensions add — guidelines and sections — has a total of its
 own, because it is charged the same way and is easy to forget.
 
-Read those numbers before installing another, and before deciding that all twenty-three belong in one
+Read those numbers before installing another, and before deciding that all twenty-two belong in one
 project. Nothing here is enforced, because the right set depends on the work: a `browser` that is used
 every session earns its tokens, and a demo tool left in by habit does not.
 
@@ -186,7 +187,7 @@ every session earns its tokens, and a demo tool left in by habit does not.
 
 An extension is a library crate with one public function, `extension()`, that returns
 something implementing `Extension`. This is the whole of
-[`extensions/hello-tool`](../../extensions/hello-tool/src/lib.rs):
+[`extensions/examples/hello-tool`](../../extensions/examples/hello-tool/src/lib.rs):
 
 ```toml
 # Cargo.toml

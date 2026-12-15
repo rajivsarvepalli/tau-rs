@@ -755,7 +755,7 @@ mod tests {
         let read = |source: &str| git_source(source).unwrap().map(|git| (git.url, git.reference));
         let pinned = |url: &str, reference: &str| Some((url.to_owned(), Some(reference.to_owned())));
         let latest = |url: &str| Some((url.to_owned(), None));
-        assert_eq!(read("extensions/hello-tool"), None);
+        assert_eq!(read("extensions/examples/hello-tool"), None);
         assert_eq!(read("./a@b"), None, "a directory may have an @ in its name");
         assert_eq!(read("https://example.com/owner/repo.git"), latest("https://example.com/owner/repo.git"));
         assert_eq!(read("https://example.com/owner/repo@v1.2"), pinned("https://example.com/owner/repo", "v1.2"));

@@ -4756,3 +4756,48 @@ landed by its own journal-numbered commit, and every one is named in `docs/guide
 `tau-cli/tests/install.rs` installs — so removing them would break the tests that check the docs, which
 is the opposite of a cleanup.
 
+### 114. One search the core already had, and three demos that moved house
+
+Two cleanups in one pass, asked for as one: drop what duplicates a feature, and stop presenting the
+teaching examples as features.
+
+**`recall` is gone.** Its whole crate was a `/recall` command over `tau_coding::search::search` — the
+same ranking `tau sessions --query` already runs, from the same core function, with the same tie-breaks.
+Eight tests, one file, and a claim in `docs/guides/sessions.md` that it was where you went when you
+remembered the words rather than the id. That claim is now false in a useful way: the answer is the CLI
+you already have. Removing it took edits in eight places (README, `quickstart.md`, `sessions.md`,
+`extensions.md`, `upstream.md`, two `subagents` doc comments, and a comment in `subcommands.rs` that
+explained session-id truncation by pointing at recall's picker), which is the actual cost of a small
+extension and is why deletions here are not one-liners.
+
+**The three demos moved to `extensions/examples/`** rather than being deleted: `hello-tool`,
+`prompt-section`, `sidebar-status`. §107 already asked whether to delete them and concluded the deletion
+was the appearance of a fix rather than the fix — they are the extension guide's smallest worked example,
+one docs test quotes `hello-tool` line for line, the install end-to-end test uses that crate as its
+fixture, and `docs/upstream.md` counts them among "six of the examples here are the Python version's own
+six, rewritten". Moving them costs none of that and says out loud what §107 had to say in prose: three of
+the examples are toys. Two of them add no tools at all.
+
+**The workspace glob had to die.** `members = [..., "extensions/*"]` matched the new `extensions/examples`
+directory as if it were a package, which cargo rejects. The members list is explicit now — nineteen
+feature crates, three demos — which is also more honest: a glob silently accepted anything dropped into
+`extensions/`, including a directory that was not a crate at all. The three moved crates needed
+`path = "../../../crates/tau-coding"`, one level deeper than before.
+
+**Two docs tests grew a second number.** `the_three_counts_of_the_examples_all_match_the_directory` read
+`extensions/` one level deep and printed that count in three pages; `every_example_extension_exports_the_entry_point_install_needs`
+walked the same way, so the move would have quietly dropped the demos from the check that once caught a
+real bug (`git-context` shipping with no `pub fn extension()`). Both walk the tree through one
+`example_crates()` helper now, and the count test distinguishes the two numbers the pages distinguish:
+nineteen extensions you might install, twenty-two examples to read. A count test that cannot tell those
+apart is how a directory of demos starts being advertised as a feature list.
+
+Checked: `cargo test --workspace` (1223 tests — 1231 minus recall's eight, exactly), `cargo clippy
+--workspace --all-targets --locked -- -D warnings`, `cargo fmt --all --check`, and
+`cargo test -p tau-ext-hello-tool -p tau-ext-prompt-section -p tau-ext-sidebar-status` all green after
+the move.
+
+Try it: `ls extensions/examples/`. If you want those crates gone entirely rather than filed away, say
+so — it is doable, but it means re-pointing the guide's whole-file example at another crate, choosing a
+new install-test fixture, and rewriting the parity claim about the Python version's six.
+

@@ -53,7 +53,7 @@ fn an_installed_extension_is_in_the_tau_that_runs_from_then_on() {
     let base = root.path().canonicalize().unwrap();
     std::fs::create_dir_all(base.join("project")).unwrap();
     let home = base.join("user/.tau");
-    let extension = workspace().join("extensions/hello-tool");
+    let extension = workspace().join("extensions/examples/hello-tool");
 
     let installed = tau(&base, None, &["install", extension.to_str().unwrap()]);
     assert!(installed.status.success(), "{}", said(&installed));
