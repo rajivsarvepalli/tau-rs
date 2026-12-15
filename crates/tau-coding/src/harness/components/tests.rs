@@ -28,6 +28,107 @@ pub(crate) fn full(root: &Path) -> Harness {
     Harness::open(root).unwrap()
 }
 
+/// The same eight components, named the way Table 5 of the paper names them. Shared with the
+/// mount tests, so the two suites agree about what an upstream-shaped tree is.
+pub(crate) fn write_upstream_tree(root: &Path) {
+    write_file(root, "systemprompt.md", "You are an agent.\n");
+    write_file(root, "guardrails.md", "Never delete a file you have not read.\n");
+    write_file(root, "LongTermMEMORY.md", "- the deploy target is `edge-2`\n");
+    write_file(root, "tool_descriptions/tool_guidance.md", "Prefer `read` over `cat`.\n");
+    write_file(root, "skills/deploy/SKILL.md", "---\ndescription: Ship a build to the target\n---\n# Deploy\n1. Run `scripts/check.py`.\n");
+    write_file(root, "sub_agents/auditor/AGENT.md", "---\ndescription: Read the diff and say what is wrong with it\n---\nLook at the change.\n");
+    write_file(root, "scripts/check.py", "#!/usr/bin/env python3\nraise SystemExit(0)\n");
+    write_file(root, "plugin/tracing.ts", "export default { name: \"tracing\" };\n");
+}
+
+#[test]
+fn a_harness_written_in_the_papers_spelling_mounts() {
+    // Table 5 names `systemprompt.md`, `LongTermMEMORY.md`, `tool_descriptions/tool_guidance.md`,
+    // `sub_agents/<n>/AGENT.md` and `plugin/<name>.ts`. A directory of those files is the same eight
+    // components — the released trees from that work, and anything an OpenCode or AHE harness already
+    // has, should mount here rather than validate as an empty directory.
+    let root = tempfile::tempdir().unwrap();
+    write_upstream_tree(root.path());
+    let harness = Harness::open(root.path()).unwrap();
+
+    let kinds: Vec<ComponentKind> = harness.components().iter().map(|component| component.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ComponentKind::SystemPrompt,
+            ComponentKind::Guardrails,
+            ComponentKind::Memory,
+            ComponentKind::ToolGuidance,
+            ComponentKind::Skill,
+            ComponentKind::Subagent,
+            ComponentKind::Script,
+            ComponentKind::Plugin,
+        ],
+        "all eight, from the upstream names"
+    );
+    let errors: Vec<String> = harness.validate().into_iter().filter(|note| note.severity == Severity::Error).map(|note| note.format()).collect();
+    assert!(errors.is_empty(), "an upstream tree is not invalid: {errors:?}");
+    assert!(harness.components().iter().any(|component| component.path == "tool_descriptions/tool_guidance.md"), "nested path recorded as written");
+    assert!(harness.components().iter().any(|component| component.path == "sub_agents/auditor/AGENT.md"));
+    assert!(harness.of_kind(ComponentKind::Memory).iter().any(|component| component.path == "LongTermMEMORY.md"));
+
+    // The always-on cost counts the nested tool text too, or the number the diff is built on lies.
+    let cost = harness.cost();
+    assert!(cost.always_on_bytes > 0, "{cost:?}");
+    assert_eq!(harness.always_on().len(), 4, "four files are in context on every request");
+}
+
+#[test]
+fn a_plugin_that_is_code_is_said_to_be_inert_rather_than_asked_for_front_matter() {
+    // Demanding `extension:` from a TypeScript file is a rule about a format that never carried one. The
+    // truthful report is that Tau compiles extensions in, so this file changes nothing when the harness
+    // mounts — a warning, because the harness still runs, and not an error, because nothing is broken.
+    let root = tempfile::tempdir().unwrap();
+    write_upstream_tree(root.path());
+    let harness = Harness::open(root.path()).unwrap();
+    let notes = harness.validate();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.severity == Severity::Warning && note.message.contains("tracing.ts") && note.message.contains("loads extensions at build time")),
+        "{:?}",
+        notes.iter().map(|note| note.format()).collect::<Vec<_>>()
+    );
+    assert!(!notes.iter().any(|note| note.message.contains("tracing.ts names no extension")), "the old error is gone");
+
+    // A Markdown plugin that names nothing is still an error: that one was meant to name an extension.
+    write_file(root.path(), "plugin/forgotten.md", "---\ndescription: middleware\n---\n");
+    let errors: Vec<String> =
+        Harness::open(root.path()).unwrap().validate().into_iter().filter(|note| note.severity == Severity::Error).map(|note| note.format()).collect();
+    assert!(errors.iter().any(|error| error.contains("forgotten.md names no extension")), "{errors:?}");
+}
+
+#[test]
+fn two_names_for_one_component_is_reported_and_the_canonical_one_wins() {
+    // Accepting an alias means a tree can carry both spellings, usually by accident of copying. Reading
+    // them as two components would double the always-on cost and hand the model the same rule twice;
+    // picking one silently would hide which. So: use Tau's spelling, and say so.
+    let root = tempfile::tempdir().unwrap();
+    write_file(root.path(), "system-prompt.md", "Canonical.\n");
+    write_file(root.path(), "systemprompt.md", "Upstream.\n");
+    let harness = Harness::open(root.path()).unwrap();
+    assert_eq!(harness.of_kind(ComponentKind::SystemPrompt).len(), 1, "one system prompt, whichever way it is spelt");
+    assert_eq!(harness.text("system-prompt.md").unwrap(), "Canonical.\n");
+    let warnings: Vec<String> = harness.validate().into_iter().filter(|note| note.severity == Severity::Warning).map(|note| note.format()).collect();
+    assert!(warnings.iter().any(|warning| warning.contains("the other ignored")), "{warnings:?}");
+}
+
+#[test]
+fn init_writes_taus_own_spelling_not_the_alias() {
+    // Aliases are accepted, not adopted: a harness `init` writes has to be readable by a person who
+    // learned Tau's names, and the guide documents those.
+    let root = tempfile::tempdir().unwrap();
+    let created = Harness::init(&root.path().join("harness")).unwrap();
+    let names: Vec<String> = created.components().iter().map(|component| component.path.clone()).collect();
+    assert!(names.contains(&"system-prompt.md".to_owned()) && !names.iter().any(|name| name.contains("systemprompt")), "{names:?}");
+    assert!(names.contains(&"memory.md".to_owned()), "{names:?}");
+}
+
 #[test]
 fn a_directory_of_components_is_read_as_one_harness() {
     let root = tempfile::tempdir().unwrap();
@@ -257,9 +358,23 @@ fn a_plugin_and_a_subagent_that_say_nothing_are_caught() {
     let notes = harness.validate();
     assert!(notes.iter().any(|note| note.message.contains("names no extension")), "{notes:?}");
     assert!(notes.iter().any(|note| note.message.contains("no description")), "{notes:?}");
-    let refused = notes.iter().find(|note| note.message.contains("code is not read from a directory at run time"));
-    assert!(refused.is_some(), "a source file under plugin/ must be refused, not mounted: {notes:?}");
-    assert_eq!(harness.of_kind(ComponentKind::Plugin).len(), 1, "the declaration is read; the source is not a component");
+    // Changed on purpose here. Tau cannot load TypeScript at run time — extensions are compiled into the
+    // binary — so this file used to be an error: nobody should believe they had mounted middleware. But
+    // Table 5's C8 *is* `plugin/<name>.ts`, so an upstream tree carries these legitimately, and calling
+    // the paper's own format invalid meant `tau harness validate` exited 1 on a tree that is fine. It is a
+    // warning now, and the message still says the file changes nothing when the harness mounts — which is
+    // the misunderstanding the error existed to prevent.
+    let inert = notes.iter().any(|note| note.severity == Severity::Warning && note.message.contains("code.ts") && note.message.contains("changes nothing"));
+    assert!(inert, "a code plugin is named and said to be inert: {notes:?}");
+    assert!(!notes.iter().any(|note| note.severity == Severity::Error && note.message.contains("code.ts")), "{notes:?}");
+    // Both are plugin components now: the declaration that mounts an extension, and the upstream-style
+    // code file that is inert here. `plugins()` still reports only what names an extension, which is what
+    // a caller asking "what will act in my tool loop?" needs.
+    assert_eq!(harness.of_kind(ComponentKind::Plugin).len(), 2, "both files are read as plugins");
+    // Neither names an extension here: `mystery.md` is the mistake this test is about, and `code.ts` is
+    // code, which is not asked to. Counting them apart is what keeps "two plugin components" from
+    // meaning "two things acting in the tool loop".
+    assert_eq!(harness.plugins().iter().filter(|declaration| declaration.extension.is_some()).count(), 0, "nothing here mounts");
     assert!(harness.subagents()[0].description.is_none());
 }
 

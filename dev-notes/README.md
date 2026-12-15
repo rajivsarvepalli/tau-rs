@@ -5346,3 +5346,55 @@ warnings`, `cargo fmt --all --check`.
 Try it: `tau harness improve task harness --rounds 3 --out steps`, then
 `grep -o "checkpoint . of .\|REPRODUCE[^.]*\|on-policy" steps/step-2/stages/compose.jsonl | sort -u`, and
 `ls steps/step-3/context/history` — round 1's and round 2's checkpoints, as files.
+
+### 127. A harness is the same eight components whatever the files are called
+
+Table 5 names them: `systemprompt.md`, `guardrails.md`, `LongTermMEMORY.md`,
+`tool_descriptions/tool_guidance.md`, `skills/<n>/SKILL.md`, `sub_agents/<n>/AGENT.md`, `scripts/<name>.py`,
+`plugin/<name>.ts`. Five of those eight are spelt differently here. The semantics matched from the start —
+eight kinds, the same activation, the same cost model — but a tree written for OpenCode, or lifted out of the
+paper's own released artifacts, mounted as *nothing*: `Harness::open` accepts any directory, so it would not
+even fail loudly. It would validate as empty and run as a plain session.
+
+So `file_names()` and `directory_names()` list every accepted spelling, Tau's own **first**. Acceptance, not
+adoption: `init` writes the names in the guide, the display uses them, and a tree is never renamed under its
+owner.
+
+**Two findings from writing the tests, both of which the "obvious" change would have missed.**
+
+- **A second sweep was still using the canonical list.** After the alias lookup went in, the upstream tree
+  mounted all eight components *and* emitted four warnings about `systemprompt.md`, `LongTermMEMORY.md`,
+  `tool_descriptions` and `sub_agents` being "not one of the eight components a harness has". There was a
+  second pass over top-level entries, with its own hand-kept list. A warning nobody can act on, attached to
+  a tree that is fine, teaches people to ignore the warnings they *should* read. The sweep now derives its
+  accepted set from the same two functions, so the two cannot drift apart again.
+- **A test existed for the opposite policy.** `a_plugin_and_a_subagent_that_say_nothing_are_caught` asserted
+  that `plugin/code.ts` is refused with *"code is not read from a directory at run time"*. That was a
+  decision — nobody should believe they mounted middleware — and it is now deliberately changed: C8 *is*
+  TypeScript in the paper's own table, and erroring on it meant `tau harness validate` exited 1 on a
+  legitimate tree. A code plugin is recorded as a component and reported as a warning naming it: *"Tau loads
+  extensions at build time, so this file changes nothing when the harness mounts."* The misunderstanding the
+  error prevented is still prevented, by a sentence that also tells you what to do instead (write a Tau
+  extension) rather than implying the file is malformed.
+
+**Both spellings of one component is a real state**, usually from copying a tree between tools, and it needed
+a rule: Tau's name wins, the other is ignored, and a warning says which. Reading both would double the
+always-on bytes and show the model the same rule twice, which changes the cost figures the whole diff-and-carry
+machinery is built on; choosing silently would hide that two files claim one slot.
+
+The `top` lookup is keyed by *lowercased* name, which is why `LongTermMEMORY.md` needs lowercasing at lookup
+and not at declaration — the alias is declared as upstream spells it so a person comparing two trees by eye
+sees the same string, and the case-insensitivity is a property of the scan. That one took a failing test to
+notice: the component simply did not appear.
+
+Nine tests: the upstream tree yields all eight kinds in order with no errors, the nested tool text and the
+odd-cased memory file are recorded as written, always-on cost counts them, both spellings collapse to one
+component with a warning, a code plugin is a warning not an error while a Markdown plugin that names nothing
+stays an error, `init` still writes Tau's names, and a mount-level test proves the alias is a mount rather
+than a listing trick — same system prompt, same number of sections, same always-on cost as the canonical tree.
+
+Checked: `cargo test --workspace` (1268 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
+now it lists eight and tells you that the `.ts` is inert here.

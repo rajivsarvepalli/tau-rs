@@ -31,6 +31,21 @@ plugin/<name>.md           middleware              names an extension in the loo
 | `scripts/` | One line each in a Scripts section | The line, and the run |
 | `plugin/` | Nothing directly: it asserts the extension is in the loop | What `tau extensions` says of it |
 
+**Each component is also read under the name the paper gives it** (Table 5), so a tree written for
+OpenCode — or taken from Harness^2's own artifacts — mounts here instead of validating as an empty
+directory: `systemprompt.md`, `LongTermMEMORY.md`, `tool_descriptions/tool_guidance.md`,
+`sub_agents/<name>/AGENT.md`, and `plugin/<name>.ts`. This is acceptance, not adoption: `tau harness init`
+writes the names above, `tau harness components` displays those, and a tree is never renamed under its
+owner. If a directory carries **both** spellings of one component, Tau's own name wins, the other is
+ignored, and a warning says so — two files claiming the same slot is a question worth being asked, and
+reading them as two components would double the always-on cost and hand the model the same rule twice.
+
+A `plugin/<name>.ts` is a component but an inert one: Tau compiles its extensions into the binary, so no
+TypeScript is loaded at run time. It is reported as a warning naming the file — *"changes nothing when the
+harness mounts"* — rather than the error it used to be. Calling the paper's own C8 format invalid meant
+`tau harness validate` exited 1 on a tree that is perfectly fine, which is a worse failure than a warning
+nobody can act on. Fixing it means writing a Tau extension, not adding front matter to a `.ts`.
+
 The four files in the root are what a harness costs. Everything else is paid for when it is used.
 
 ## Not the other harness
