@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     fn view<'a>(name: &'a str, text: &'a str, is_error: bool, expanded: bool) -> ToolResultView<'a> {
-        ToolResultView { name, text, is_error, expanded }
+        ToolResultView { name, text, details: &serde_json::Value::Null, submitted: false, is_error, expanded }
     }
 
     fn call_view<'a>(arguments: &'a Value, cwd: &'a std::path::Path) -> ToolCallView<'a> {

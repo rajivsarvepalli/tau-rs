@@ -683,12 +683,20 @@ impl ToolRenderer for SearchRenderer {
 }
 ```
 
-Three things about the contract:
+Four things about the contract:
 
 - `None` from either method keeps Tau's own rendering. An extension that only cares about results
   implements one method; the other has a default.
 - `render_result` is told whether the person has opened the fold (`Ctrl+O`). A renderer that ignores
   `expanded` and always returns a summary makes the fold a lie: the whole text is never on screen.
+- `result.details` is the structured payload the tool attached with `AgentToolResult::with_details` —
+  `Value::Null` for most tools. `text` is what the model was given; `details` is the same answer in the
+  shape it was written in, and this is the only place a frontend can get it. A tool that submits a
+  structured answer therefore gets one renderer that can draw a headline and a list rather than a blob
+  of text.
+- `result.submitted` is true when the tool ended the run with this result (`terminating()`), which means
+  the result *is* the answer rather than a step towards it. Tau already stops folding it; a renderer that
+  wants to weigh it differently — a headline in bold, say — can branch on it.
 - The **model is shown the real arguments and the real result.** This draws the transcript, not the
   conversation. [search](../../extensions/search/src/lib.rs) uses it for exactly that: a search
   that returns two hundred lines is two hundred lines for the model and one line for the person

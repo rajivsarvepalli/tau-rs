@@ -11,6 +11,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
+use serde_json::Value;
 use tau_agent::message::CustomMessage;
 use tau_agent::{AgentTool, ToolGate, ToolOutcome};
 use tau_ai::{BoxFuture, Message, ModelProvider, ToolCall};
@@ -159,6 +160,13 @@ pub struct ToolResultView<'a> {
     pub name: &'a str,
     /// The text of the result, which is what the model was given.
     pub text: &'a str,
+    /// The structured payload the tool attached, or `Value::Null`. This is what a tool like
+    /// `structured_output` carries its answer in: `text` is the rendering for the model, `details` is
+    /// the data for the person reading a terminal that can draw shapes.
+    pub details: &'a Value,
+    /// True when the tool ended the run with this result — it *is* the answer rather than a step
+    /// towards it. A renderer can give that line the weight of an answer instead of a log entry.
+    pub submitted: bool,
     /// Whether the call failed.
     pub is_error: bool,
     /// Whether the person has asked to see everything (Ctrl+O). A renderer that ignores this and
@@ -286,9 +294,10 @@ impl DrawOpinions {
     }
 
     /// The text of a tool's result. `None` means "show the result the plain way".
-    pub fn result(&self, name: &str, text: &str, is_error: bool, expanded: bool) -> Option<String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn result(&self, name: &str, text: &str, details: &Value, submitted: bool, is_error: bool, expanded: bool) -> Option<String> {
         let renderer = self.tools.get(name)?;
-        let view = ToolResultView { name, text, is_error, expanded };
+        let view = ToolResultView { name, text, details, submitted, is_error, expanded };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render_result(&view))) {
             Ok(rendered) => rendered,
             Err(panic) => {

@@ -1,8 +1,10 @@
 //! A final answer in a fixed shape.
 //!
 //! The model calls `structured_output` as its last action. The result is marked as
-//! terminating, so the run ends there instead of asking the model for one more reply, and
-//! the structured answer is in the tool result's `details`, where a program can read it:
+//! terminating, so the run ends there instead of asking the model for one more reply. The
+//! answer reaches a person three ways: as text on standard output in print mode, as a
+//! full-width uncollapsed block in the interface, and as structured data a program or a
+//! renderer can read — in the tool result's `details`:
 //!
 //! ```text
 //! tau --mode json -p "Summarize this repository and submit a structured output." \

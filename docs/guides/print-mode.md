@@ -15,13 +15,17 @@ Tau also runs in print mode whenever its input or output is not a terminal, so
 
 | Mode | Standard output | Standard error |
 |---|---|---|
-| `text` (default) | The final answer, once the run is over. | Warnings and errors. |
+| `text` (default) | The final answer, once the run is over — including an answer a tool *submitted* (`structured_output`), which ends the run without a closing message of its own. | Warnings and errors. |
 | `transcript` | The answer as it streams. | Tool calls, their output, retries, compaction. |
 | `json` | Every [event](../reference/events.md) as one JSON line. The first is `session_start`, with the session's id. | Warnings before the run. |
 | `rpc` | See [RPC](../reference/rpc.md). | |
 
 A prompt that is a command (see [Input](#input)), or that an extension answers by itself,
 writes what was said as plain text, in every mode. No events are written for it.
+
+A tool that ends the run by submitting its result (`AgentToolResult::terminating`) is the answer, not a
+step towards it: `text` prints it on standard output, `transcript` says the call ran without repeating
+the answer underneath, and `json` carries it in the `tool_execution_end` event.
 
 `text` prints nothing but the answer, so it is safe to capture:
 
