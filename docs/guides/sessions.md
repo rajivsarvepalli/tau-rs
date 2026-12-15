@@ -31,9 +31,6 @@ tau sessions --all     # every project
 tau sessions --query "rate limiter"   # the ones that say both words
 ```
 
-From inside a session, the [recall](../../extensions/recall/src/lib.rs) extension answers the same
-question for every project: `/recall rate limiter`.
-
 `--query` reads what the sessions *say*, not only what they are called: every word has to turn up
 in one thing said — one message, one bookmark, the session's name. Words are not operators; there
 is no quoting, no negation and no pattern. What a command printed counts too, but a session where
@@ -53,9 +50,9 @@ What is left is ordered by how good each match is, on three whole numbers rather
 - **how often the session returns to them,** worth two at most. Forty lines of a failing build are not
   forty answers: no number of matches inside tool output outranks one sentence a person said.
 
-Two sessions that score the same stay newest-first, which is the order the listing gave them. `/recall`
-uses the same rule and the same code, and says so in its header — there the order decides not only what
-you read first but *which eight you read at all*, because it lists eight and names the total.
+Two sessions that score the same stay newest-first, which is the order the listing gave them. The
+ranking is core (`session_search`), so `--query` and any other reader of it agree about what came
+first and why.
 
 A name is tried only after the id rules have had their turn, so a session whose id begins like
 another's name still opens by id, and `/rename`d sessions never shadow one another. Whoever typed

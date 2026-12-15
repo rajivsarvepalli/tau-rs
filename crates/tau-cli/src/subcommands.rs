@@ -387,7 +387,7 @@ fn sessions(paths: &TauPaths, all: bool, archived: bool, as_json: bool, query: O
         return Ok(ExitCode::SUCCESS);
     }
     // As much of each id as it takes to tell these sessions apart; the same rule the resume
-    // picker and the recall extension use, so a prefix shown in one place types back in another.
+    // picker uses, so a prefix shown in one place types back in another.
     let sessions: Vec<&SessionInfo> = hits.iter().map(|hit| &hit.session).collect();
     let owned: Vec<SessionInfo> = sessions.into_iter().cloned().collect();
     let shown = tau_coding::session_manager::id_width(&owned);
