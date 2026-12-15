@@ -509,6 +509,42 @@ impl Library {
         Ok(slug.to_owned())
     }
 
+    /// File the attribution table for a task's entry, beside the tree it describes.
+    ///
+    /// The rows are kept even when every one of them is `confounded`, which is most of them after a single
+    /// step: a record that says "three components moved together and nothing isolated them" is the honest
+    /// state of the evidence, and it is what stops a later reflector from inventing a cleaner story.
+    pub fn record_edits(&self, slug: &str, provenance: &str, rows: &[EditRow]) -> Result<Option<PathBuf>, String> {
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(self.entry_dir(slug)).map_err(|error| format!("could not create {}: {error}", shown(&self.entry_dir(slug))))?;
+        let path = self.entry_dir(slug).join(EDITS);
+        let mut out = format!(
+            "# Edits: {slug}\n\nAttribution from {provenance}. One row per component any candidate changed, read off the trajectories — not off the verdict.\n\n"
+        );
+        let mut tally: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for row in rows {
+            out.push_str(&format!("- {}\n", row.format()));
+            *tally.entry(row.verdict.as_str()).or_default() += 1;
+        }
+        // In the verdicts' own order, not alphabetically: "1 confounded, 1 helped" puts the weakest claim
+        // first and reads like a summary of what was established.
+        let counts = [Verdict::Helped, Verdict::Hurt, Verdict::NoObservedEffect, Verdict::Confounded]
+            .iter()
+            .filter_map(|verdict| tally.get(verdict.as_str()).map(|count| format!("{count} {}", verdict.as_str())))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("\n{} rows: {counts}.\n", rows.len()));
+        std::fs::write(&path, out).map_err(|error| format!("could not write {}: {error}", shown(&path)))?;
+        Ok(Some(path))
+    }
+
+    /// The attribution table for an entry, when one was filed.
+    pub fn edits(&self, slug: &str) -> Option<String> {
+        std::fs::read_to_string(self.entry_dir(slug).join(EDITS)).ok()
+    }
+
     /// Copy the trees of the entries a step is being shown into that step's directory, so an editor can
     /// read a whole component and copy it, rather than being told in prose that one exists.
     ///
@@ -662,6 +698,192 @@ pub fn cited_in(notes: &[String]) -> Vec<String> {
 }
 
 /// The index lines, best first: held-and-used entries, then the rest, each group alphabetical.
+/// What one edit in a step did, as the reflector judged it from the trajectories.
+///
+/// Prompt 6 makes this a first-class artifact, beside the experience entry and for a reason: the adopted
+/// candidate is *not* the only evidence. Selection compared deliverables with the harnesses hidden, so the
+/// choice says which artifact read best, not which edit worked. An edit inside a rejected candidate may be
+/// the one that changed behaviour for the better, and an edit inside the winner may have contributed
+/// nothing. Writing the rows down is what keeps a later task from re-deriving — and mis-deriving — that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// The trajectory shows the mechanism working.
+    Helped,
+    /// The trajectory shows the mechanism costing something.
+    Hurt,
+    /// Nothing in the runs distinguishes the two harnesses on this point.
+    NoObservedEffect,
+    /// The honest default, and the one the paper says to prefer: several components moved at once and no
+    /// execution isolates this one, or a single rollout is all that stands behind the difference.
+    Confounded,
+}
+
+impl Verdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Helped => "helped",
+            Self::Hurt => "hurt",
+            Self::NoObservedEffect => "no observed effect",
+            Self::Confounded => "confounded",
+        }
+    }
+
+    /// Tolerant of how a session actually writes it, strict about what it can mean. An unrecognised verdict
+    /// becomes `confounded` rather than a guess at optimism: the failure this guards is a row that reads as
+    /// established when nothing isolated it.
+    pub fn parse(word: &str) -> Self {
+        let normalised: String = word
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        match normalised.as_str() {
+            "helped" | "help" | "improved" => Self::Helped,
+            "hurt" | "harmed" | "regressed" | "worse" => Self::Hurt,
+            "no observed effect" | "no effect" | "neutral" | "unchanged" => Self::NoObservedEffect,
+            _ => Self::Confounded,
+        }
+    }
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One row of the attribution table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditRow {
+    /// The component as it appears in the harness tree, e.g. `guardrails.md`.
+    pub component: String,
+    /// Which candidate labels carried this edit. More than one means the same component moved in two
+    /// proposals, which is itself worth reading.
+    pub candidates: Vec<String>,
+    /// What the edit actually changed.
+    pub change: String,
+    /// The execution difference, and where in a trajectory it was seen.
+    pub observed: String,
+    pub verdict: Verdict,
+}
+
+impl EditRow {
+    /// One markdown line, for `EDITS.md` and for a CLI listing.
+    pub fn format(&self) -> String {
+        let candidates = if self.candidates.is_empty() { "—".to_owned() } else { self.candidates.join(", ") };
+        format!("**{}** ({}) — {}. Observed: {}. **{}**", self.component, candidates, self.change.trim_end(), self.observed.trim_end(), self.verdict.as_str())
+    }
+}
+
+/// The `EDITS.md` file for a task entry: the attribution table, not the lesson.
+pub const EDITS: &str = "EDITS.md";
+
+/// Read the `<edits>` blocks out of a reflector's answer. Rows missing their component are dropped and
+/// reported; a table with a blank first column is worse than a shorter table, because the component is how
+/// the row gets acted on later.
+pub fn parse_edits(text: &str) -> (Vec<EditRow>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut problems = Vec::new();
+    for block in blocks(text, "<edits>", "</edits>") {
+        let mut current: Option<EditRow> = None;
+        for line in block.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((key, value)) = line.split_once(':') else {
+                problems.push(format!("edits: not a field line: {line}"));
+                continue;
+            };
+            let value = value.trim();
+            match key.trim().to_ascii_lowercase().as_str() {
+                "component" => {
+                    if let Some(row) = current.take() {
+                        rows.push(row);
+                    }
+                    if value.is_empty() {
+                        problems.push("edits: a row with no component".to_owned());
+                    } else {
+                        current = Some(EditRow {
+                            component: value.to_owned(),
+                            candidates: Vec::new(),
+                            change: String::new(),
+                            observed: String::new(),
+                            verdict: Verdict::Confounded,
+                        });
+                    }
+                }
+                _ => {
+                    let Some(row) = current.as_mut() else {
+                        problems.push(format!("edits: `{key}` before any component: {line}"));
+                        continue;
+                    };
+                    match key.trim().to_ascii_lowercase().as_str() {
+                        "candidates" | "candidate" => {
+                            row.candidates = value.split([',', ' ']).map(str::trim).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+                        }
+                        "change" => row.change = value.to_owned(),
+                        "observed" => row.observed = value.to_owned(),
+                        "verdict" => row.verdict = Verdict::parse(value),
+                        other => problems.push(format!("edits: unknown field `{other}`")),
+                    }
+                }
+            }
+        }
+        if let Some(row) = current.take() {
+            rows.push(row);
+        }
+    }
+    (rows, problems)
+}
+
+/// The one durable lesson: `cue` / `lesson` / `evidence` / `confidence`. `None` when the block is absent or
+/// says `NO_ENTRY`, which the prompt offers as the honest answer and the library records as no entry rather
+/// than as an empty one.
+pub fn parse_experience(text: &str) -> Option<(String, String, String, String)> {
+    let block = blocks(text, "<experience>", "</experience>").into_iter().next()?;
+    let mut fields = [("cue", String::new()), ("lesson", String::new()), ("evidence", String::new()), ("confidence", String::new())];
+    for line in block.lines() {
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "cue" && (value.eq_ignore_ascii_case("NO_ENTRY") || value.eq_ignore_ascii_case("none")) {
+            return None;
+        }
+        for (name, slot) in fields.iter_mut() {
+            if *name == key {
+                slot.push_str(value);
+            }
+        }
+    }
+    let cue = fields[0].1.clone();
+    let lesson = fields[1].1.clone();
+    let evidence = fields[2].1.clone();
+    let confidence = fields[3].1.clone();
+    if cue.is_empty() && lesson.is_empty() {
+        return None;
+    }
+    Some((cue, lesson, evidence, confidence))
+}
+
+/// Every occurrence of `open` … `close`, in order.
+fn blocks(text: &str, open: &str, close: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(open) {
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(close) else { break };
+        out.push(after[..end].to_owned());
+        rest = &after[end + close.len()..];
+    }
+    out
+}
+
 /// The `cue:` of a block of experience, as a `when` line. Written so a reflector can supply the field
 /// on either side of a colon, in prose or in front matter, and a step still gets a generalisable key.
 fn cue(text: &str) -> Option<String> {
