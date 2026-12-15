@@ -991,20 +991,25 @@ impl HarnessDiff {
         kinds
     }
 
-    /// One line per changed file, with the sign and the size on each side.
-    pub fn format(&self) -> String {
-        if self.is_empty() {
-            return "identical: no file differs".to_owned();
-        }
-        let mut lines: Vec<String> = self
-            .changes
+    /// One line per changed file, with the sign and the size on each side. The cost is a separate
+    /// line, because a caller that records the changes wants them without a summary mixed in.
+    pub fn lines(&self) -> Vec<String> {
+        self.changes
             .iter()
             .map(|change| {
                 let component = change.component.map(|kind| kind.as_str()).unwrap_or("part of a component");
                 let (before, after) = (change.before.unwrap_or(0), change.after.unwrap_or(0));
                 format!("{} {} [{component}] {before} B -> {after} B", change.kind.as_str(), change.path)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The lines, with the change in always-on bytes on the end.
+    pub fn format(&self) -> String {
+        if self.is_empty() {
+            return "identical: no file differs".to_owned();
+        }
+        let mut lines = self.lines();
         lines.push(format!("always-on cost: {:+} B", self.always_on_delta));
         lines.join("\n")
     }

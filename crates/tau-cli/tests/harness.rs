@@ -362,7 +362,7 @@ fn a_mistaken_action_names_the_one_meant() {
     // A word that resembles none of them gets the list instead of a guess.
     let nonsense = scratch.tau(&["harness", "quarantine-the-files"]);
     assert_eq!(nonsense.status, 1, "{}{}", nonsense.stdout, nonsense.stderr);
-    assert!(nonsense.stderr.contains("It does: components, validate, diff, run, init"), "{}", nonsense.stderr);
+    assert!(nonsense.stderr.contains("It does: components, validate, diff, run, improve, adopt, init"), "{}", nonsense.stderr);
 }
 
 #[test]
@@ -376,6 +376,140 @@ fn a_harness_that_asks_for_an_extension_this_build_lacks_says_so() {
     let plugin = listed["components"].as_array().unwrap().iter().find(|component| component["kind"] == "plugin").unwrap();
     assert_eq!(plugin["name"], "permission-gate");
     assert_eq!(plugin["activation"], "in the loop");
+}
+
+/// A run of the task: write the deliverable, then say so.
+const RUN: &str = r##"{"toolCalls":[{"name":"write","arguments":{"path":"totals.md","content":"total,3\n"}}]},{"text":"Wrote totals.md."}"##;
+/// A run that answers and writes nothing: the failure the record exists to catch.
+const RUN_NOTHING: &str = r##"{"text":"The ledger sums to three."}"##;
+
+/// An editor session: one file written into the working harness, then its notes. The JSON is written
+/// out rather than built with `serde_json`, so reading the test says what the model was asked to do.
+fn stage(path: &str, body: &str, notes: &str) -> String {
+    format!(
+        r##"{{"toolCalls":[{{"name":"write","arguments":{{"path":"{path}","content":"{body}"}}}}]}},{{"text":"<notes>\n{notes}\n</notes>"}}"##,
+        path = path,
+        body = body,
+        notes = notes
+    )
+}
+
+/// The fourteen turns of one whole step, in the order the step runs them: the reference run, a
+/// proposal and a probe per dimension, the composition, and the successor's run. One scripted model
+/// answers all five sessions, which is what makes the order part of the test.
+fn whole_step(successor: &str) -> String {
+    let parts = [
+        RUN.to_owned(),
+        stage(
+            "context/harness/guardrails.md",
+            "Write the answer to the file the task names, then reopen it.\\n",
+            "kept -> guardrails.md: reopen the file -> the reference run answered without checking the file it wrote",
+        ),
+        RUN.to_owned(),
+        stage(
+            "context/harness/memory.md",
+            "- The ledger's second column is the amount.\\n",
+            "kept -> memory.md: which column is money -> the run summed the wrong column",
+        ),
+        RUN.to_owned(),
+        stage(
+            "context/harness/tool-guidance.md",
+            "# Tool guidance\\n\\nRead the material before writing.\\n",
+            "kept -> guardrails.md reopen -> both proposals' runs wrote the file and checked it\\nrevised -> memory.md -> merged with the tool guidance\\ndropped -> a second skill -> nothing in the trajectories asked for one",
+        ),
+        successor.to_owned(),
+    ];
+    format!("[{}]", parts.join(","))
+}
+
+#[test]
+fn an_improvement_step_leaves_the_whole_step_on_disk() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let script = whole_step(RUN);
+    let ran = scratch.tau_scripted(&script, &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(ran.stdout.contains("Successor:"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("dropped a second skill"), "the decisions are printed: {}", ran.stdout);
+
+    let steps = scratch.work().join("steps");
+    let run = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one step directory");
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(run.join("step.json")).unwrap()).unwrap();
+    assert_eq!(record["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(record["successor_touched"], serde_json::json!(["tool guidance"]));
+    assert_eq!(record["references"][0]["outcome"], "completed");
+    assert_eq!(record["successor"]["outcome"], "completed");
+    assert!(record["successor_problems"].as_array().unwrap().is_empty(), "{record}");
+    assert_eq!(record["decisions"].as_array().unwrap().len(), 3);
+
+    // Every piece of evidence the successor was composed from is in the same directory.
+    for path in [
+        "step.md",
+        "context/task.md",
+        "context/source/ledger.csv",
+        "context/base_harness/guardrails.md",
+        "context/harness/tool-guidance.md",
+        "context/reference/execution.json",
+        "context/candidates/invariant-1/harness/guardrails.md",
+        "context/candidates/invariant-1/diff.md",
+        "context/candidates/invariant-1/execution.json",
+        "context/candidates/domain-1/harness/memory.md",
+        "stages/propose-invariant-1.jsonl",
+        "stages/compose.notes.md",
+        "successor/work/totals.md",
+    ] {
+        assert!(run.join(path).is_file(), "{path} is missing from the step at {}", run.display());
+    }
+    // The base harness was never edited: each proposal went into its own copy.
+    assert_eq!(std::fs::read_to_string(run.join("context/base_harness/guardrails.md")).unwrap(), "Write the answer to the file the task names.\n");
+    assert!(std::fs::read_to_string(run.join("step.md")).unwrap().contains("## The successor"));
+}
+
+#[test]
+fn a_step_whose_successor_produces_nothing_exits_nonzero() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let script = whole_step(RUN_NOTHING);
+    let ran = scratch.tau_scripted(&script, &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps"]);
+    assert_eq!(ran.status, 1, "a successor that did worse than the reference is a finding: {}{}", ran.stdout, ran.stderr);
+    let steps = scratch.work().join("steps");
+    let run = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one step directory");
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(run.join("step.json")).unwrap()).unwrap();
+    assert!(record["successor"]["deliverables"].as_array().unwrap().is_empty(), "{record}");
+    assert!(!record["successor_diff"].as_array().unwrap().is_empty(), "and it did change the harness: {record}");
+    assert!(ran.stdout.contains("produced nothing"), "{}", ran.stdout);
+}
+
+#[test]
+fn adopting_a_successor_replaces_the_harness_and_keeps_the_old_one() {
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let script = whole_step(RUN);
+    let ran = scratch.tau_scripted(&script, &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps"]);
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+    let steps = scratch.work().join("steps");
+    let run = std::fs::read_dir(&steps).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).expect("one step directory");
+    let before = std::fs::read_to_string(harness.join("guardrails.md")).unwrap();
+
+    let adopted = scratch.tau(&["harness", "adopt", run.to_str().unwrap()]);
+    assert_eq!(adopted.status, 0, "{}{}", adopted.stdout, adopted.stderr);
+    // The live harness is the successor: it carries the file the composer wrote, which the base
+    // never had. (The composer in this script rewrote the guidance and left the guardrail alone, so
+    // the guardrail is still what it was — adopting replaces the directory, not the diff.)
+    assert!(std::fs::read_to_string(harness.join("tool-guidance.md")).unwrap().contains("Read the material before writing."));
+    assert_eq!(std::fs::read_to_string(harness.join("guardrails.md")).unwrap(), before);
+    // The harness it replaced is still there, named for the step that replaced it.
+    let kept_prefix = format!("{}.before-", harness.file_name().unwrap().to_string_lossy());
+    assert!(
+        harness.parent().unwrap().read_dir().unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with(&kept_prefix)),
+        "the old harness is kept beside the new one as {kept_prefix}*"
+    );
+    // A second adopt of the same step has nothing left to move, and says so.
+    let again = scratch.tau(&["harness", "adopt", run.to_str().unwrap()]);
+    assert_eq!(again.status, 1, "the step's base is gone: {}", again.stderr);
 }
 
 /// Copy a directory by hand: the harness machinery can copy a harness, but a test that used it to

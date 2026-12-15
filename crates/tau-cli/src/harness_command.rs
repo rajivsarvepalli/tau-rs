@@ -20,7 +20,7 @@ use crate::output::{say, say_aside};
 use crate::subcommands::print_table;
 
 /// What `tau harness` does, in the order the words are accepted.
-const ACTIONS: [&str; 5] = ["components", "validate", "diff", "run", "init"];
+const ACTIONS: [&str; 7] = ["components", "validate", "diff", "run", "improve", "adopt", "init"];
 
 /// Every flag `run` takes, so the positional shuffling below does not have to name them again.
 #[derive(Debug, Default)]
@@ -30,6 +30,9 @@ pub(crate) struct Options {
     pub model: Option<String>,
     pub max_turns: Option<u32>,
     pub timeout: Option<u64>,
+    pub editor_model: Option<String>,
+    pub editor_turns: Option<u32>,
+    pub editor_timeout: Option<u64>,
 }
 
 pub(crate) async fn run(
@@ -67,7 +70,9 @@ pub(crate) async fn run(
     let root = directory.unwrap_or_else(|| default_root(&cwd));
     match action {
         "init" => init(root, json),
-        "run" => task_run(paths, extensions, &root, other, options, json).await,
+        "run" => task_run(paths, extensions, &root, other, &options, json).await,
+        "improve" => improve(paths, extensions, &root, other, &options, json).await,
+        "adopt" => adopt(&root, &options, json),
         _ => {
             let harness = Harness::open(&root).map_err(|error| format!("{error}; `tau harness init` writes a skeleton"))?;
             match action {
@@ -93,7 +98,7 @@ async fn task_run(
     extensions: &[Arc<dyn Extension>],
     task_dir: &Path,
     harness_dir: Option<PathBuf>,
-    options: Options,
+    options: &Options,
     json: bool,
 ) -> Result<ExitCode, String> {
     let task = Task::open(task_dir).map_err(|error| format!("{error}; a task directory holds `task.md`, and optionally `source/`"))?;
@@ -128,6 +133,158 @@ async fn task_run(
     // A run that did not finish is a result worth a status: `&&` in a script means "this harness
     // ran the task and stopped on its own", which is not the same claim as "the command ran".
     Ok(if record.outcome.finished() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// Move a step's successor harness over the live one, keeping the thing it replaces.
+///
+/// This is the only place the improvement machinery writes to a harness it was not given as its
+/// working copy, so it validates first, says what it is about to cost, and leaves the replaced
+/// harness beside the live one.
+fn adopt(run_dir: &Path, options: &Options, json: bool) -> Result<ExitCode, String> {
+    use tau_coding::harness::StepRecord;
+
+    let record_path = run_dir.join("step.json");
+    let text = std::fs::read_to_string(&record_path)
+        .map_err(|_| format!("{} holds no step: `tau harness improve` writes `step.json` there", run_dir.display().to_string().replace('\\', "/")))?;
+    let record: StepRecord = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", record_path.display().to_string().replace('\\', "/")))?;
+    // The successor is the working copy the composer wrote: the record names the run, and the run
+    // names the directory. `successor.harness` in the record is the harness's label, not a path.
+    let successor_path = Path::new(&record.run_dir).join("context/harness");
+    let successor = Harness::open(&successor_path).map_err(|error| error.to_string())?;
+    let problems: Vec<String> = successor
+        .validate()
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == tau_coding::resources::Severity::Error)
+        .map(|diagnostic| diagnostic.format())
+        .collect();
+    if !problems.is_empty() {
+        return Err(format!(
+            "the successor at {} does not validate, so it is not being adopted:\n{}",
+            successor_path.display().to_string().replace('\\', "/"),
+            problems.join("\n")
+        ));
+    }
+    let target = match &options.out {
+        Some(into) => {
+            std::fs::create_dir_all(into).map_err(|error| format!("cannot create {}: {error}", into.display()))?;
+            let _ = std::fs::remove_dir_all(into);
+            successor.copy_to(into).map_err(|error| error.to_string())?;
+            into.clone()
+        }
+        None => {
+            let base = Path::new(&record.base_harness);
+            if base == successor_path {
+                return Err("the step recorded the successor as its own base, which cannot be replaced by itself".to_owned());
+            }
+            let kept = base.with_extension(format!("before-{}", record.run_dir.rsplit('/').next().unwrap_or("step")));
+            std::fs::rename(base, &kept).map_err(|error| format!("cannot move {} aside: {error}", base.display()))?;
+            let _ = std::fs::remove_dir(base);
+            if let Err(error) = successor.copy_to(base) {
+                let _ = std::fs::rename(&kept, base);
+                return Err(error.to_string());
+            }
+            base.to_path_buf()
+        }
+    };
+    let message = format!(
+        "{} is now {}; the harness it replaced is at {}",
+        successor_path.display().to_string().replace('\\', "/"),
+        target.display().to_string().replace('\\', "/"),
+        record.base_harness
+    );
+    if json {
+        say!("{}", serde_json::json!({ "adopted": target, "replaced": record.base_harness }));
+    } else {
+        println!("{message}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A task often keeps its own harness beside its own material; that is the one meant when the
+/// second directory is left out.
+fn harness_for(task_dir: &Path, harness_dir: Option<PathBuf>) -> Result<PathBuf, String> {
+    Ok(match harness_dir {
+        Some(directory) => directory,
+        None => {
+            let alongside = task_dir.join("harness");
+            if alongside.is_dir() { alongside } else { default_root(&std::env::current_dir().map_err(|error| error.to_string())?) }
+        }
+    })
+}
+
+/// One improvement step against the task, printing what each stage did as it finishes.
+async fn improve(
+    paths: &TauPaths,
+    extensions: &[Arc<dyn Extension>],
+    task_dir: &Path,
+    harness_dir: Option<PathBuf>,
+    options: &Options,
+    json: bool,
+) -> Result<ExitCode, String> {
+    use tau_coding::harness::{EditorConfig, ImproveConfig, contrastive_step};
+
+    let task = Task::open(task_dir).map_err(|error| format!("{error}; a task directory holds `task.md`, and optionally `source/`"))?;
+    let harness = harness_for(task_dir, harness_dir)?;
+    let opened = Harness::open(&harness).map_err(|error| error.to_string())?;
+    let out = options.out.clone().unwrap_or_else(|| task_dir.join("steps"));
+    let run_dir = out
+        .join(format!("step-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default()))
+        .to_path_buf();
+    let base = base_options(paths, extensions, options.model.as_deref())?;
+    let mut editor_base = base.clone();
+    if let Some(model) = &options.editor_model {
+        editor_base.model = Some(model.clone());
+    }
+    say_aside!(
+        "One improvement step: the task run once for reference, one proposal per dimension, each probed on the same task, then composed and run again — about four runs of `{}` under `{}`, and {} editor sessions.",
+        task.label(),
+        opened.label(),
+        3
+    );
+    let config = ImproveConfig {
+        run: RunConfig {
+            label: "base".to_owned(),
+            timeout: options.timeout.map(Duration::from_secs),
+            max_turns: options.max_turns,
+            context_files_enabled: false,
+            skills_enabled: true,
+        },
+        editor: EditorConfig { max_turns: options.editor_turns, timeout: options.editor_timeout.map(Duration::from_secs) },
+    };
+    let record = contrastive_step(&task, &harness, &run_dir, &editor_base, &config).await?;
+    for candidate in &record.candidates {
+        let summary = candidate.execution.as_ref().map(|execution| execution.format()).unwrap_or_else(|| "changed nothing".to_owned());
+        say_aside!("{summary}");
+    }
+    if json {
+        say!("{}", serde_json::to_string(&record).unwrap_or_else(|_| "{}".to_owned()));
+    } else {
+        say!("Run: {}", record.run_dir);
+        for line in record.successor_diff.iter() {
+            say!("  {line}");
+        }
+        say!("  always-on cost: {:+} B", record.successor_always_on_delta);
+        for problem in &record.successor_problems {
+            say_aside!("warning: {problem}");
+        }
+        if !record.decisions.is_empty() {
+            say!("Decisions:");
+            for decision in &record.decisions {
+                say!("  {} {} — {}", decision.action.as_str(), decision.edit, decision.evidence);
+            }
+        }
+        if !record.other_notes.is_empty() {
+            say!("  (stated some other way: {})", record.other_notes.join(" / "));
+        }
+        say!("Successor: {}", run_dir.join("context/harness").display().to_string().replace('\\', "/"));
+        say!("{}", record.successor.format());
+        say!("Record: {}", run_dir.join("step.md").display().to_string().replace('\\', "/"));
+    }
+    Ok(match tau_coding::harness::StepOutcome::of(&record) {
+        tau_coding::harness::StepOutcome::Changed => ExitCode::SUCCESS,
+        tau_coding::harness::StepOutcome::Unchanged => ExitCode::SUCCESS,
+        tau_coding::harness::StepOutcome::Worse => ExitCode::FAILURE,
+    })
 }
 
 /// The options a probe runs with: the person's own configuration, model and extensions, with the
