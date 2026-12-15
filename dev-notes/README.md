@@ -5387,9 +5387,20 @@ and not at declaration — the alias is declared as upstream spells it so a pers
 sees the same string, and the case-insensitivity is a property of the scan. That one took a failing test to
 notice: the component simply did not appear.
 
-Nine tests: the upstream tree yields all eight kinds in order with no errors, the nested tool text and the
+**A placeholder that names the lever, not a `.gitkeep`.** D.1 describes the paper's stock harness: *"every
+on-demand directory contains a placeholder that names the lever; the placeholder is what lets the editor
+discover a component exists."* Ours wrote an empty `.gitkeep`, which is invisible to exactly the session it
+exists for — a `bash ls` of the harness shows nothing, so the editor concludes the lever is not there and
+never reaches for the cheapest components a harness has (`skills/` and `scripts/` are the two that cost almost
+nothing always-on). `init` now writes a `README.md` in each of the four directories naming the shape and the
+cost, and the scanner skips that file: a `README.md` under `scripts/` must not become a script with a line in
+every prompt, and one under `plugin/` must not raise "names no extension". The old test asserting `.gitkeep`
+exists was rewritten to read the placeholder's content instead, because *surviving a commit* was never the
+point — being discovered is.
+
+Nine tests plus one: the upstream tree yields all eight kinds in order with no errors, the nested tool text and the
 odd-cased memory file are recorded as written, always-on cost counts them, both spellings collapse to one
-component with a warning, a code plugin is a warning not an error while a Markdown plugin that names nothing
+component with a warning, the four placeholders are written and read and are not components, a code plugin is a warning not an error while a Markdown plugin that names nothing
 stays an error, `init` still writes Tau's names, and a mount-level test proves the alias is a mount rather
 than a listing trick — same system prompt, same number of sections, same always-on cost as the canonical tree.
 

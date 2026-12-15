@@ -400,7 +400,17 @@ fn a_skeleton_harness_writes_and_reads_back() {
     assert_eq!(harness.components().len(), 4, "the four always-on files, and nothing in the empty directories");
     assert_eq!(harness.cost().always_on_files, 4);
     assert!(harness.validate().is_empty(), "{:?}", harness.validate());
-    assert!(directory.join("skills/.gitkeep").is_file(), "an empty component directory has to survive a commit");
+    // D.1: an on-demand directory holds "a placeholder that names the lever; the placeholder is what lets
+    // the editor discover a component exists". That is why this is a readable `README.md` and not an empty
+    // `.gitkeep`: a session that lists the directory has to see the lever is there and what shape it takes.
+    let placeholder = fs::read_to_string(directory.join("skills/README.md")).unwrap();
+    assert!(placeholder.contains("SKILL.md"), "it names the shape: {placeholder}");
+    assert!(placeholder.contains("description"), "and the field that makes it work: {placeholder}");
+    for kind in ["subagents", "scripts", "plugin"] {
+        assert!(directory.join(format!("{kind}/README.md")).is_file(), "{kind} has no placeholder");
+    }
+    assert!(harness.of_kind(ComponentKind::Skill).is_empty(), "a placeholder is not a skill");
+    assert!(harness.of_kind(ComponentKind::Script).is_empty(), "a README is not a runnable helper");
     // Written over a harness that is already someone's work: refused, and their files stand.
     let again = Harness::init(&directory);
     assert!(again.is_err() && again.unwrap_err().0.contains("not written over"));

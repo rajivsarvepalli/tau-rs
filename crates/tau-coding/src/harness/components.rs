@@ -28,6 +28,11 @@ use std::path::{Path, PathBuf};
 
 use crate::resources::{ResourceDiagnostic, Severity, derive_description, parse_markdown_resource, sorted_entries};
 
+/// The file that names a lever inside an on-demand directory. It documents the component kind rather
+/// than being one, so the scanner skips it instead of reporting it: a `README.md` under `scripts/` is not a
+/// runnable helper, and calling it one would put a line for it in every prompt.
+pub const PLACEHOLDER: &str = "README.md";
+
 /// What a component is, as a person reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ComponentKind {
@@ -132,6 +137,43 @@ impl ComponentKind {
             // directory of its own, and one path per component is not worth breaking four names for.
             Self::ToolGuidance => &["tool-guidance.md", "tool_descriptions/tool_guidance.md"],
             _ => &[],
+        }
+    }
+
+    /// The kind's name as a heading a person reads, since `guardrails` is already plural and
+    /// `system-prompt` is not.
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::SystemPrompt => "system-prompt.md",
+            Self::Guardrails => "guardrails.md",
+            Self::Memory => "memory.md",
+            Self::ToolGuidance => "tool-guidance.md",
+            Self::Skill => "skills/",
+            Self::Subagent => "subagents/",
+            Self::Script => "scripts/",
+            Self::Plugin => "plugin/",
+        }
+    }
+
+    /// A line for the placeholder that names this lever: what goes in the directory, and what it costs.
+    pub fn placeholder_hint(self) -> &'static str {
+        match self {
+            Self::Skill => {
+                "A skill is `<name>/SKILL.md` with a `description:` the agent matches on: a procedure with a recognizable trigger, read only when it is needed."
+            }
+            Self::Subagent => {
+                "A subagent is `<name>/AGENT.md` with a `description:`: a bounded delegation that runs in a context of its own and returns only its answer."
+            }
+            Self::Script => {
+                "A script is any file here, run through `bash`. A deterministic operation belongs in a script instead of being reasoned through token by token."
+            }
+            Self::Plugin => {
+                "A plugin is `<name>.md` naming an `extension:` that is compiled into this build of Tau. Middleware is the one lever the model cannot skim past."
+            }
+            Self::SystemPrompt => "The role and procedure, in context on every request.",
+            Self::Guardrails => "Standing rules that hold whatever the task is, in context on every request.",
+            Self::Memory => "Durable facts about this work, one line each, in context on every request.",
+            Self::ToolGuidance => "When and how to use the tools in this work, in context on every request.",
         }
     }
 
@@ -421,8 +463,26 @@ impl Harness {
             let path = root.join(kind.file_name().unwrap_or_default());
             Self::write(&path, text)?;
         }
+        // D.1: in the paper's stock harness "every on-demand directory contains a placeholder that names
+        // the lever; the placeholder is what lets the editor discover a component exists". An empty
+        // directory is invisible — a session that lists the tree sees nothing and concludes the lever is
+        // not there, so it never reaches for the cheapest components a harness has. So each of the four
+        // gets a `README.md` saying what belongs in it and what it costs.
         for kind in [ComponentKind::Skill, ComponentKind::Subagent, ComponentKind::Script, ComponentKind::Plugin] {
-            Self::write(&root.join(kind.directory().unwrap_or_default()).join(".gitkeep"), "")?;
+            let directory = root.join(kind.directory().unwrap_or_default());
+            Self::write(
+                &directory.join(PLACEHOLDER),
+                &format!(
+                    "# {}
+
+{}
+
+Nothing in this directory is a component yet. Nothing here is in context on any run either: this file names the lever, and is not one.
+",
+                    kind.plural(),
+                    kind.placeholder_hint()
+                ),
+            )?;
         }
         Self::open(root)
     }
@@ -496,6 +556,13 @@ impl Harness {
                 continue;
             }
             for entry in sorted_entries(directory).into_iter().filter(|path| !hidden(path)) {
+                // `README.md` in one of these directories is the lever named on paper (D.1's placeholder),
+                // not a component. It has to be a normal visible file — an empty `.gitkeep` is invisible to
+                // a session that lists the directory, which is the whole reason the placeholder exists —
+                // and it must not become a script, a skill or a validation warning.
+                if entry.is_file() && entry.file_name().is_some_and(|name| name.eq_ignore_ascii_case(PLACEHOLDER)) {
+                    continue;
+                }
                 match kind {
                     ComponentKind::Skill | ComponentKind::Subagent => {
                         let name = entry.file_name().unwrap_or_default().to_string_lossy().into_owned();

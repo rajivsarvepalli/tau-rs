@@ -46,6 +46,13 @@ harness mounts"* — rather than the error it used to be. Calling the paper's ow
 `tau harness validate` exited 1 on a tree that is perfectly fine, which is a worse failure than a warning
 nobody can act on. Fixing it means writing a Tau extension, not adding front matter to a `.ts`.
 
+`tau harness init` writes those levers into the skeleton for you. Each on-demand directory gets a
+`README.md` naming the lever — what a skill's front matter needs, what a subagent costs, that a script is run
+through `bash` — because an empty directory is *invisible*: a session that lists the tree sees nothing there
+and concludes the component kind does not exist, so it never reaches for the cheapest parts a harness has. The
+paper's stock harness ships placeholders for the same reason (D.1). The file is not a component and is not
+counted, listed, or warned about; it says so in its own last line.
+
 The four files in the root are what a harness costs. Everything else is paid for when it is used.
 
 ## Not the other harness
