@@ -138,6 +138,45 @@ pub struct ExecutionRecord {
     pub conditions: RunConditions,
 }
 
+#[cfg(test)]
+pub(crate) fn blank_record(label: &str) -> ExecutionRecord {
+    // A record with no run behind it. Only tests build one: the fields that matter for a real
+    // comparison — outcome, conditions, deliverables — are all empty here, which is exactly what makes
+    // it useless outside a test that only needs an identity and a workspace path.
+    ExecutionRecord {
+        harness: label.to_owned(),
+        label: label.to_owned(),
+        task: "task".to_owned(),
+        prompt: String::new(),
+        provider: "fake".to_owned(),
+        model: "fake".to_owned(),
+        outcome: Outcome::Completed,
+        error: None,
+        steps: 1,
+        tool_calls: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        estimated_cost: None,
+        answer: String::new(),
+        deliverables: Vec::new(),
+        workspace: String::new(),
+        transcript: String::new(),
+        started_at: 0,
+        finished_at: 1,
+        always_on_bytes: 0,
+        conditions: RunConditions {
+            provider: "fake".to_owned(),
+            model: "fake".to_owned(),
+            max_turns: None,
+            timeout_seconds: None,
+            context_files: false,
+            skills: false,
+            allowed_tools: None,
+            extensions: Vec::new(),
+        },
+    }
+}
+
 /// The parts of a run's configuration that make two runs comparable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunConditions {

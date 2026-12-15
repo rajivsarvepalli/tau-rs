@@ -5072,3 +5072,69 @@ warnings`, `cargo fmt --all --check`.
 Try it: `tau harness improve task harness --library lib` twice — once, then `ls lib/entries/*/harness`, then
 again with a different task and read `steps/step-*/context/library.md`. The second run's digest names files
 it was given. Before this, it named none.
+
+### 121. Choosing an answer without knowing which harness made it
+
+The second gap from the re-read, and the largest missing *stage*: §2.2.2's "Final Selection" and Appendix H's
+Prompt 5, *"Terminal aggregator: blind selection over n executed states"*. We had propose, probe, compose,
+recurse and a library. We had no selector at all — `adopt` took whatever the carry-forward rule last
+carried, which is a rule about facts (did it finish, did it deliver, does it validate) and is blind to shape.
+The rule cannot see a totals table with two extra columns and a header the request never asked for. A model
+reading the two artifacts can.
+
+`improve/select.rs` and `--select`. The pool is the executed states that exist: the reference run under the
+harness the series started with, and one successor per carried round. Each is rendered to
+`select/context/candidates/<id>.md`, chosen by a session whose whole authority is the `read` tool, and its
+answer maps an id back to the harness behind it — which becomes `best_harness`, so `adopt` follows the
+choice without knowing a selection happened.
+
+**The anonymity is the mechanism, not a courtesy.** A judge who can tell which answer came from the
+unmodified harness will find reasons to prefer the newer one, and the whole comparison is about whether the
+adaptation paid for itself. So ids are a hash of the seed and the origin, the mapping is recorded only after
+the choice, and the prompt says out loud that picking the unmodified one is a valid and expected outcome.
+
+**The seed had to be the caller's, and the test is what said so.** A scripted provider cannot name an id it
+has not seen, so a test for this stage was impossible until `seed` was passed in — which turned out to be
+the property the stage needed anyway: a selection that cannot be replayed cannot be argued with afterwards.
+`select_seed` fixes it; `None` still means "this series' start time", stable for a finished run.
+
+**`find_choice` read the wrong end of the answer.** It scanned lines in reverse and returned the first
+`choice:` it met, so a session that wrote `choice: A`, then "on reflection, choice: B", got **A** — the
+answer it had rejected. The format says the choice comes last precisely because sessions revise; the parser
+was discarding the revision. Now it scans forward and keeps the last, and the test pins the reversal with a
+deliberate change of mind. The same test also pins the forgiving half: fenced, bare on a line, or mid-
+sentence, because a session that ignored the template should still be understood when what it meant is
+unambiguous.
+
+**Refusing beats defaulting.** An id that was never shown means the selector described an artifact none of
+the runs produced. The first version would have had somewhere to fall through to candidate one; the test
+made that explicit, so a bogus id yields `fallback: Some("it named answer-9999 and that was not one of the
+candidates shown")` and the series keeps the rule's answer. `series.md` says the selection did not resolve.
+A wrong-but-plausible pick is the failure a person cannot see, which is the category worth being loud about.
+
+**One tool, enforced in the registry.** `run_stage` grew `run_stage_with_tools`; the selector gets `["read"]`.
+Given `write` it would fix the artifact it was comparing and the series would credit that to a harness that
+never made it — an untracked third round nobody budgeted for. The test asks for `write`, and the transcript
+says `Tool write not found. Available tools: read`. Worth noting *how* that test got written: the first
+assertion guessed at the wording and failed, so it was rewritten against the actual transcript rather than
+the guess. A restriction stated in a prompt is a wish; in the tool registry it is a fact.
+
+**Two things the audit caught in passing.** `worth_selecting` is a pure function rather than an error inside
+the async call, because the caller must know *before* it makes a directory and spends a session — the paper
+bypasses selection below two candidates and one session agreeing with itself is a cost with no evidence
+behind it. And the guide's "What is not here yet" still said *"there is no `/harness` command inside a
+session"* three phases after #113 shipped one: the section nobody re-reads, in the document everyone reads.
+Gone.
+
+Tests: eight in `select.rs` (ids leak nothing and are reproducible, the shuffle is a permutation, the choice
+parses in four shapes and refuses in three, nothing-produced says so in those words, truncation blames the
+renderer, one candidate is not a comparison) and three in `improve/tests.rs` for the id-to-state mapping,
+the refused write, and a series recording a selection or its fallback.
+
+Checked: `cargo test --workspace` (1245 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`, docs tests including the option-count test that forced `--select` into
+`docs/reference/cli.md`.
+
+Try it: `tau harness improve task harness --rounds 3 --select`, then read
+`steps/series-*/select/context/candidates/`. Two or three files named `answer-xxxxx` and no hint which was
+the base — that is the point of the exercise.

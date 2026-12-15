@@ -40,6 +40,7 @@ pub(crate) struct Options {
     pub library_entries: Option<usize>,
     pub learn: bool,
     pub no_adopt: bool,
+    pub select: bool,
 }
 
 pub(crate) async fn run(
@@ -409,7 +410,7 @@ async fn improve(
     let series_dir = out
         .join(format!("series-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default()))
         .to_path_buf();
-    let series = SeriesConfig { rounds, improve: config, stop_when_stuck: !options.keep_going };
+    let series = SeriesConfig { rounds, improve: config, stop_when_stuck: !options.keep_going, select: options.select, select_seed: None };
     let record = improve_series(&task, &harness, &series_dir, &base, &series).await?;
     for round in &record.rounds {
         say!(

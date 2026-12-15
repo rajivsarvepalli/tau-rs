@@ -452,6 +452,11 @@ pub enum Command {
         /// only turns it off, for a run whose tree you would not want a later task copying.
         #[arg(long)]
         no_adopt: bool,
+        /// For `improve` with more than one round: after the rounds, choose the delivered answer with a
+        /// session that sees the artifacts and none of the harnesses. One more session, and worth it when
+        /// the rounds differ in shape rather than in the facts the carry-forward rule can check.
+        #[arg(long)]
+        select: bool,
         #[arg(long)]
         json: bool,
     },

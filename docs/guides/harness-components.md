@@ -366,9 +366,44 @@ steps/series-1700000000/
   step-1/ step-2/ …   a whole step each
 ```
 
-`tau harness adopt` on a series directory takes the last round that was worth carrying. `--editor-model`
+`tau harness adopt` on a series directory takes `best_harness`: the round a `--select` comparison picked, or when there was none, the last round worth carrying. `--editor-model`
 is the paper's default shape made available: a stronger model proposes and composes, the model that
 will actually run the work stays where it was.
+
+### Choosing which answer to deliver
+
+A rule can tell you a round finished and delivered. It cannot tell you the answer is *shaped wrong* — the
+right totals in a table with two extra columns and a header row the request never asked for. That is what
+`--select` is for: after the rounds, one more session looks at the artifacts and picks one.
+
+```bash
+tau harness improve task harness --rounds 3 --select
+```
+
+The comparison is **blind**, and that is the mechanism rather than a flourish. Each executed state — the
+reference run under the harness you started with, and one successor per carried round — is rendered to
+`select/context/candidates/<id>.md` under an id that is a hash: nothing in it says `base` or `round-2`. The
+selector is told plainly that some of these came from the unmodified harness and that picking one is a
+completely valid outcome, because a judge who suspects the newest thing is the best thing will find reasons
+to agree.
+
+Two limits hold it in place:
+
+- **It sees artifacts, not harnesses.** The candidates are the produced files, the request and the source
+  material. No diffs, no trajectories, no records — a selector that could see which harness made an answer
+  would grade the story instead of the deliverable.
+- **It cannot write.** Its tool set is one tool, `read`. Given `write` it would fix the artifact it was
+  comparing, and the series would credit an improvement to a harness that never made it. The restriction is
+  in the session's registry, so an attempt comes back as *"Tool write not found"* in the transcript rather
+  than as a rule in a prompt that hopes.
+
+It answers with `<why>` and one id. An id that was never shown is refused and recorded as a fallback — the
+series keeps the harness the carry-forward rule chose, and `series.md` says the selection did not resolve,
+rather than quietly defaulting to candidate one. `series.json` carries the whole pool with the mapping from
+ids back to origins, written *after* the choice, so the decision can be re-read and argued with.
+
+Selection is off by default: it costs a session, and the rule is enough when the rounds differ in facts.
+`select_seed` in `SeriesConfig` fixes the anonymisation, so a selection can be replayed.
 
 ## The other loop: what the steps taught
 
@@ -439,9 +474,6 @@ what happened, and it carries the counters of what happened since. When they dis
 counters.
 
 ## What is not here yet
-
-There is no `/harness` command inside a session: the step is run from the shell, and `/resources`
-shows what a harness is contributing to the session you are in.
 
 The recursion is over **one task at a time**. Every round is chosen against the same request, so a
 series converges on that task, and four rounds of it is a fast way to overfit — `series.md` will show

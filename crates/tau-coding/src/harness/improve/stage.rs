@@ -70,6 +70,25 @@ pub async fn run_stage(
     base: &SessionOptions,
     config: &EditorConfig,
 ) -> Result<StageOutcome, String> {
+    run_stage_with_tools(step_dir, working_dir, label, prompt, base, config, &EDITOR_TOOLS).await
+}
+
+/// [`run_stage`] with the tool set named by the caller.
+///
+/// A proposer needs `write`, `edit` and `bash` because its job is to change files. A selector needs
+/// exactly one tool, because its job is to compare what is already there: given a write tool it would
+/// "fix" the artifact it was asked to judge, and the comparison would silently become an untracked third
+/// round. Same session machinery, same transcript handling, different authority — which is the whole
+/// reason this is a parameter and not a second function.
+pub async fn run_stage_with_tools(
+    step_dir: &Path,
+    working_dir: &Path,
+    label: &str,
+    prompt: &str,
+    base: &SessionOptions,
+    config: &EditorConfig,
+    tools: &[&'static str],
+) -> Result<StageOutcome, String> {
     let stages = step_dir.join("stages");
     std::fs::create_dir_all(&stages).map_err(|error| format!("could not create {}: {error}", stages.display()))?;
     let transcript = stages.join(format!("{label}.jsonl"));
@@ -83,7 +102,7 @@ pub async fn run_stage(
     // The editor's own skills are not part of the evidence, and a skill that loaded on one
     // proposer and not another would make the two proposals incomparable.
     options.skills_enabled = false;
-    options.allowed_tools = Some(EDITOR_TOOLS.iter().map(|name| (*name).to_owned()).collect());
+    options.allowed_tools = Some(tools.iter().map(|name| (*name).to_owned()).collect());
     options.max_turns = config.max_turns;
     options.trust_override = Some(true);
     options.session_id = None;
