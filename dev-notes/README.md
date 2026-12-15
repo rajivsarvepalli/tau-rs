@@ -4955,3 +4955,48 @@ above, and the `tau uninstall tau-ext-recall` it suggests clears the block and r
 
 Try it: `tau install` on a machine that ever had an example that has since left the tree. Before this it
 was `os error 2` and a shrug.
+
+### 119. A shell's own words are not the tool's output
+
+`a_timeout_kills_the_whole_process_group` failed on a loaded macOS runner and passed everywhere else:
+
+```text
+left:  "start\n/bin/bash: line 1:  4172 Killed: 9               sleep 6\n
+        /bin/bash: line 1:  4171 Killed: 9               sleep 30\n\nCommand timed out after 1.5 seconds"
+right: "start\n\nCommand timed out after 1.5 seconds"
+```
+
+The test asserted the whole message with `assert_eq!`. It had been adjusted once already for a loaded
+runner — the comment records the old 1.5 s margin being eaten — but the margin was never the problem.
+The tool kills the process *group*, which kills the background `sleep` as well as the shell, and if
+bash is scheduled before it dies it reaps the children it noticed die and prints a job notification for
+each. Those bytes go to stderr, the tool merges stderr and stdout into one text — correctly, that is what
+a person wants to see — and the notification lands in the middle of the message. Whether bash gets that
+much scheduling is a race, so the assertion was pinning a coin toss. Linux passes because bash 5 reports
+killed background jobs differently, and an idle machine passes because the shell dies before it notices.
+
+**The fix is to assert the frame, not the sentence in the middle.** The tool promises the output it
+captured and then the sentence saying why it stopped. What the shell says between those is the shell's
+business: `starts_with("start")`, `ends_with("Command timed out after 1.5 seconds")`, `timedOut` true,
+and the real promise — the background child never wrote its file — still checked by waiting out its
+six seconds.
+
+**Then a test that does not wait for the race.** The same message can be provoked: the command kills its
+own background job, so the shell is alive to report it. The first attempt put `sleep 30` straight after
+the `kill` and passed with no notification at all, for a reason worth knowing — bash prints asynchronous
+job notifications only when it next reaps, which happens when a *foreground* command completes, so the
+deferred line never made it out before the timeout killed the shell. A `sleep 0.5; echo after` in between
+makes it deterministic. That version, run against the old exact-equality assertion, fails locally with
+CI's shape reproduced character for character — which is the check that the test is guarding the thing it
+claims to guard, and not merely passing.
+
+**What this generalises to.** Any assertion that pins a whole tool result pins the operating system's
+chatter as well as the tool's words: job-control lines, `cmd.exe` notices, locale, terminal width. The
+frame is stable and the middle is not, so the frame is what gets asserted — while the part that must not
+change, that the child did not survive, is checked by its effect and not by its wording.
+
+Checked: `cargo test --workspace` (1228 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`, and the new test observed failing against the assertion it replaces.
+
+Try it: `cargo test -p tau-coding --lib a_shells_own_message` — three seconds, deterministic, on a quiet
+machine, for what used to need a loaded runner.
