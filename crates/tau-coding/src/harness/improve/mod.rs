@@ -172,6 +172,14 @@ pub struct CandidateRecord {
     /// will ever open is worth knowing before the composer merges the edit that carries it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// The session that tried to fix an unmountable tree, when one ran. D.2: an invalid tree is retried
+    /// once with the validator's message before anything else is decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<StageOutcome>,
+    /// Both attempts failed and the candidate inherited the base. It is in the record as a finding, not as
+    /// a proposal that was run: probing a tree that cannot mount measures the failure to mount it.
+    #[serde(default)]
+    pub fell_back: bool,
     /// True when the session changed nothing: `KEEP_BASE` is an answer, and it is recorded as one
     /// rather than probed a second time to prove the point.
     pub declined: bool,
@@ -597,13 +605,34 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         for ((label, dir), stage) in jobs.into_iter().zip(stages) {
             let stage = stage.map_err(|error| format!("{label}: {error}"))?;
             write_notes(&run.stages().join(format!("propose-{label}.notes.md")), &stage).map_err(|error| error.to_string())?;
-            let proposed = Harness::open(dir.join("harness")).map_err(|error| format!("{label}: {error}"))?;
+            // D.2's guard: a proposal that does not mount is retried once with the validator's own
+            // message, and a proposal that still does not mount inherits the base. Probing a tree that
+            // cannot mount measures the failure to mount it, not the idea behind it, and the probe is the
+            // expensive half of the step.
+            let first_problems: Vec<String> = Harness::open(dir.join("harness"))
+                .map_err(|error| format!("{label}: {error}"))?
+                .validate()
+                .into_iter()
+                .filter(|note| note.severity == crate::resources::Severity::Error)
+                .map(|note| note.format())
+                .collect();
+            let owned = dir.join("harness");
+            let base_path = run.base_harness();
+            let tree = tree_after_repair(&label, &owned, &base_path, first_problems, &run, editor, config).await?;
+            if let Some(repair) = tree.repair.as_ref() {
+                // The repair session's own notes go beside the proposal's: two sessions produced this tree,
+                // and a reader comparing them needs both accounts.
+                write_notes(&run.stages().join(format!("repair-{label}.notes.md")), repair).map_err(|error| error.to_string())?;
+            }
+            let proposed = Harness::open(&owned).map_err(|error| format!("{label}: {error}"))?;
             let diff = Harness::open(run.base_harness()).map_err(|error| error.to_string())?.diff(&proposed);
             if diff.is_empty() {
                 // A session that says it changed something and changed no file is a finding the
                 // reader needs, so it is written into the notes rather than counted as a refusal.
                 let mut notes = stage.notes;
-                if !notes.iter().any(|note| note.contains("KEEP_BASE")) {
+                if let Some(finding) = tree.note(&label) {
+                    notes.push(finding);
+                } else if !notes.iter().any(|note| note.contains("KEEP_BASE")) {
                     notes.push("(said it changed something; its copy is byte-identical to the base)".to_owned());
                 }
                 slots.push(CandidateRecord {
@@ -613,7 +642,9 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
                     diff: Vec::new(),
                     touched: Vec::new(),
                     notes,
-                    problems: Vec::new(),
+                    problems: tree.problems.clone(),
+                    repair: tree.repair.clone(),
+                    fell_back: tree.fell_back,
                     declined: true,
                     execution: None,
                 });
@@ -624,27 +655,28 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
             let workspace = Workspace::create(task, &run.candidates(), &label).map_err(|error| error.to_string())?;
             let candidate_harness = workspace.root().join("harness");
             proposed.copy_to(&candidate_harness).map_err(|error| error.to_string())?;
-            // The step runs the gate itself. The brief tells the session to validate too, but a
-            // sandbox with no `tau` on its PATH cannot, and a candidate that would not mount is worth
-            // knowing that about before it is merged into a successor.
-            let problems: Vec<String> =
-                proposed.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
             let mut diff_text = diff.format();
-            if !problems.is_empty() {
+            if !tree.problems.is_empty() {
                 diff_text.push_str("\n\ndoes not validate:\n");
-                for problem in &problems {
+                for problem in &tree.problems {
                     diff_text.push_str(&format!("  {problem}\n"));
                 }
             }
             std::fs::write(workspace.root().join("diff.md"), diff_text).map_err(|error| format!("could not write the diff: {error}"))?;
+            let mut notes = stage.notes;
+            if let Some(finding) = tree.note(&label) {
+                notes.push(finding);
+            }
             slots.push(CandidateRecord {
                 dimension,
                 label,
                 harness: shown(&candidate_harness),
                 diff: diff.lines(),
                 touched: diff.touched().iter().map(|kind| kind.as_str().to_owned()).collect(),
-                notes: stage.notes,
-                problems,
+                notes,
+                problems: tree.problems.clone(),
+                repair: tree.repair.clone(),
+                fell_back: tree.fell_back,
                 declined: false,
                 execution: None,
             });
@@ -855,8 +887,15 @@ pub struct ComposedRecord {
     /// Files changed against the base, and what that costs in always-on context.
     pub diff: Vec<String>,
     pub always_on_delta: i64,
-    /// `validate` errors on what it wrote.
+    /// `validate` errors on the tree as it stands, after the repair if one ran.
     pub problems: Vec<String>,
+    /// The session that tried to fix an unmountable successor, when one ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<StageOutcome>,
+    /// Both attempts failed, so this composition inherited the base: the step's successor is the harness
+    /// the step started with, and `fell_back` says so instead of the diff being quietly empty.
+    #[serde(default)]
+    pub fell_back: bool,
     /// The task run under this successor. Run even when `problems` is not empty, exactly as a candidate is
     /// probed with its problems attached: a harness with a dangling script name still mounts and still runs,
     /// and "it would not have worked" is a worse record than "here is what it did".
@@ -896,11 +935,28 @@ async fn compose_one(
     write_notes(&run.stages().join(format!("{label}.notes.md")), &outcome).map_err(|error| error.to_string())?;
     let (decisions, _) = partition_notes(&outcome.notes);
 
+    // The successor is the thing that actually runs the task, so an unmountable one is repaired rather
+    // than shipped: same guard as a proposal, and the same reason — the probe is the expensive half, and a
+    // run under a harness that cannot mount says nothing about the harness.
+    let base_path = run.base_harness();
+    let first_problems: Vec<String> = Harness::open(owned)
+        .map_err(|error| format!("{label}: {error}"))?
+        .validate()
+        .into_iter()
+        .filter(|note| note.severity == crate::resources::Severity::Error)
+        .map(|note| note.format())
+        .collect();
+    let tree = tree_after_repair(label, owned, &base_path, first_problems, run, editor, config).await?;
+    if let Some(finding) = tree.note(label) {
+        // The finding is written where the composer's own notes already are, so one file tells both what
+        // the session said it did and what the step had to do about it.
+        let mut annotated = outcome.clone();
+        annotated.notes.push(finding);
+        write_notes(&run.stages().join(format!("{label}.notes.md")), &annotated).map_err(|error| error.to_string())?;
+    }
     let written = Harness::open(owned).map_err(|error| format!("{label}: {error}"))?;
     let base_harness = Harness::open(run.base_harness()).map_err(|error| error.to_string())?;
     let diff = base_harness.diff(&written);
-    let problems: Vec<String> =
-        written.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
     let execution = probe(task, owned, probe_parent, probe_label, base, &config.run).await?;
     Ok(ComposedRecord {
         label: label.to_owned(),
@@ -909,9 +965,93 @@ async fn compose_one(
         decisions,
         diff: diff.lines(),
         always_on_delta: diff.always_on_delta,
-        problems,
+        problems: tree.problems.clone(),
+        repair: tree.repair.clone(),
+        fell_back: tree.fell_back,
         execution,
     })
+}
+
+/// What a stage's tree ended as, after the repair the paper asks for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TreeOutcome {
+    /// `validate` errors on what is there now. Empty means the tree is usable, whether it needed help.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// The session that tried to repair the tree, when one was needed. Kept because a reader cannot
+    /// otherwise tell "nothing was wrong" from "something was, and the second session fixed it".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<StageOutcome>,
+    /// The stage inherited the tree it started from: both attempts produced something that will not
+    /// mount.
+    #[serde(default)]
+    pub fell_back: bool,
+}
+
+impl TreeOutcome {
+    /// What the step record should say about this stage's tree.
+    fn note(&self, label: &str) -> Option<String> {
+        match (self.fell_back, self.repair.is_some()) {
+            (true, _) => Some(format!(
+                "{label}: its harness did not validate after a repair attempt, so the tree it started from was kept. {}",
+                self.problems.join("; ")
+            )),
+            (false, true) => Some(format!("{label}: its harness did not validate; a second session fixed it")),
+            (false, false) => None,
+        }
+    }
+}
+
+/// Validate what a stage produced; if it is broken, try once more with the validator's message, and if
+/// that fails too, inherit the tree the stage started from.
+///
+/// This is D.2's rule almost verbatim: *"A session that returns an invalid tree (a skill with no trigger
+/// sentence, a script that does not compile, a helper a skill invokes but does not ship) is retried once
+/// with the validator's message; if it fails again the stage inherits the tree it started from, and the
+/// fallback is recorded."*
+///
+/// **One retry, not a loop.** A second failure means the session could not see what the validator sees, and
+/// a third session pays for the same blindness. The fallback keeps the step running — a proposal that
+/// reverted to the base is a smaller contrast, not a broken pipeline — but it is recorded, because "the
+/// editor gave up" and "the editor was stopped by a rule" are different facts about a harness, and the
+/// second one is information about the *harness*, which is what this machinery is measuring.
+///
+/// The message is the validator's own text, not a paraphrase. A session told "your harness is invalid"
+/// guesses at which of eight components it broke; told `plugin/x.md names no extension, so mounting it does
+/// nothing`, it has the file and the missing key.
+async fn tree_after_repair(
+    label: &str,
+    owned: &Path,
+    starting: &Path,
+    problems: Vec<String>,
+    run: &RunDir,
+    editor: &SessionOptions,
+    config: &ImproveConfig,
+) -> Result<TreeOutcome, String> {
+    if problems.is_empty() {
+        return Ok(TreeOutcome::default());
+    }
+    let brief = format!(
+        "The harness you just wrote at `{}` does not mount. `{label}` was asked to leave a harness that \
+         validates, and `tau harness validate` says:\n\n{}\n\n\
+         Fix it. Edit the files under `{}` and nothing else; the evidence beside it is correct and\n         the problem is in what you wrote. If the component cannot be fixed, delete it — a harness\n         without a broken component is smaller, and a harness with one does not mount at all.\n",
+        shown(owned),
+        problems.iter().map(|problem| format!("  - {problem}")).collect::<Vec<_>>().join("\n"),
+        shown(owned),
+    );
+    let repair = run_stage(&run.root, &run.root, &format!("repair-{label}"), &brief, editor, &config.editor).await?;
+    let reopened = Harness::open(owned).map_err(|error| format!("{label}: {error}"))?;
+    let after: Vec<String> =
+        reopened.validate().into_iter().filter(|note| note.severity == crate::resources::Severity::Error).map(|note| note.format()).collect();
+    if after.is_empty() {
+        return Ok(TreeOutcome { problems: Vec::new(), repair: Some(repair), fell_back: false });
+    }
+    // Inherit the tree it started from. The broken one is not kept anywhere a later stage reads, but the
+    // problems are recorded, so the difference between "the session wrote nothing" and "the session wrote
+    // something unusable" survives in the record.
+    std::fs::remove_dir_all(owned).map_err(|error| format!("could not clear {}: {error}", shown(owned)))?;
+    Harness::open(starting).and_then(|base| base.copy_to(owned)).map_err(|error| format!("{label}: {error}"))?;
+    Ok(TreeOutcome { problems: after, repair: Some(repair), fell_back: true })
 }
 
 /// What a proposer is told: the shared preamble, its axis, and the directory it owns.

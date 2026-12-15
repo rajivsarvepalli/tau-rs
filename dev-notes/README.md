@@ -5197,3 +5197,55 @@ string we build and never check reaches anyone.
 
 Try it: `tau harness improve task harness --parallel 3 --out steps`, then `ls steps/step-*/context/composers`
 and read `step.md`: three compositions, one marked `← chosen`, and the reason under it.
+
+### 123. A tree that will not mount is repaired once, then refused
+
+D.2's guard was the next thing we had read past: *"A session that returns an invalid tree (a skill with no
+trigger sentence, a script that does not compile, a helper a skill invokes but does not ship) is retried once
+with the validator's message; if it fails again the stage inherits the tree it started from, and the fallback
+is recorded."* We ran the validator on every proposal and composition — #120's follow-up work made that
+happen inside the step rather than trusting a sandboxed session to find `tau` on its `PATH` — and then did
+nothing with the answer but write it into the record.
+
+Now `tree_after_repair` sits between a stage finishing and its tree being used: validate, and on an error run
+one more session handed the validator's own message; if that fails too, copy the starting tree back and say
+so. Both the proposal loop and every composition go through it.
+
+**The old behaviour was worse than it looked.** A successor that did not validate was *kept and reported*.
+But the next round's base is the previous round's successor, so one unmountable tree became the floor every
+later round built on, and the report was a line in a file nobody reads until after the series has spent its
+budget. Reverting to the base makes the round `unchanged`, which is both truer — the harness really did not
+change — and self-limiting.
+
+**What a probe of a broken tree actually measures.** Nothing. It measures the failure to mount. Candidates
+used to be probed with their problems attached, on the reasoning that "here is what it did" beats "it would
+not have worked"; that is right for a harness that *mounts with a warning* and wrong for one that cannot
+mount at all. A reverted proposal is now recorded as declined, never run, with the reason in its notes — the
+expensive half of the step is not spent on a tree that cannot hold it.
+
+**Three tests moved, and one of them moved because it was asserting the bug.**
+`a_successor_that_does_not_validate_is_kept_and_said` said the broken tree is kept. It was written as a
+guard against a *quieter* earlier bug — a step that silently reverted, so the record claimed a change the
+harness never had — and the fix then was "keep it and say so". The paper's rule keeps the "and say so" and
+drops the "keep it", so the test is now
+`a_successor_that_still_does_not_validate_falls_back_to_the_base_and_says_so`, asserting the revert, the note,
+the repair transcript containing the validator's words, and `Unchanged`. Two tests that read as near-duplicates
+("kept and said" / "not carried") are one rule seen twice, and the rule changing showed up as both failing.
+
+**The message is passed verbatim, and that is the point.** A repair brief that paraphrases turns a precise
+diagnosis into a guess: `nothing will ever open it` names the skill and the reason, and the retry test asserts
+that exact string is in the session's transcript, along with an instruction to delete the component if it
+cannot be fixed — a harness without a broken component is smaller, and one with a broken component does not
+mount at all.
+
+Also new: the repair's own notes are written to `stages/repair-<label>.notes.md`. Two sessions produced that
+tree and a reader comparing them needs both accounts, which is the same reason every other stage keeps its
+transcript.
+
+Checked: `cargo test --workspace` (1248 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`. The repaired-candidate test also asserts *one* retry happened and no
+second, by checking no `repair-<label>` transcript beyond the first exists.
+
+Try it: script a session that writes `plugin/broken.md` with no `extension:` line, run `tau harness improve`,
+then read `stages/repair-invariant-1.jsonl` — it is holding the validator's sentence, and the harness that
+comes out either names an extension or has no plugin at all.
