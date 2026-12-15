@@ -316,7 +316,7 @@ fn format_size(bytes: u64) -> String {
 }
 
 /// Print rows as columns padded to the widest cell.
-fn print_table(rows: &[Vec<String>]) {
+pub(crate) fn print_table(rows: &[Vec<String>]) {
     print_table_with_notes(rows, &vec![Vec::new(); rows.len()])
 }
 
@@ -1151,6 +1151,7 @@ pub async fn run(command: Command, paths: &TauPaths, extensions: &[Arc<dyn Exten
             let (off, _) = tau_coding::extensions::extension_exclusions(paths, &config, &cwd, true, &[], &[], &available);
             install::list(paths, &cwd, extensions, &off, json)
         }
+        Command::Harness { action, directory, other, json } => crate::harness_command::run(action.as_deref(), directory, other, json),
         Command::Completions { shell } => completions(shell),
     }
 }

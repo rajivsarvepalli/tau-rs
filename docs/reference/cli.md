@@ -52,6 +52,7 @@ input or output is not a terminal, it runs the prompt and exits
 |---|---|
 | `--system-prompt <TEXT_OR_PATH>` | Replace the system prompt with this text, or with the contents of this file. A value that reads as a path (`./notes.md`, `~/p.txt`) and is not a file is used as the text, and says so on standard error: reading a file is opportunistic, so a typo is not an error. |
 | `--append-system-prompt <TEXT_OR_PATH>` | Add text, or the contents of a file, to the system prompt. Can be given more than once. The same note about a missing file applies, naming this flag. |
+| `--harness <DIR>` | Mount this [harness](../guides/harness-components.md) for the run: its `system-prompt.md` becomes the prompt, its guardrails, memory and tool guidance go in as standing sections ahead of anything appended, its `skills/` outrank yours, its `scripts/` are offered to the agent to run, and its `plugin/` files declare the extensions the run is expected to have. A directory that is not there stops the run; one that is merely incomplete runs, and says in `/resources` what it could not mount. `tau harness validate` checks a directory before you point a run at it. |
 | `--tools <NAMES>` | Allow only these tools, comma separated: `--tools read,bash`. A name that is no tool is an error. |
 | `--no-tools` | Give the agent no tools. |
 | `--no-skills` | Do not load skills. |
@@ -86,6 +87,7 @@ input or output is not a terminal, it runs the prompt and exits
 | `tau install [SOURCE] [--force]` | Build a `tau` that includes an [extension](../guides/extensions.md): a directory, or a Git repository given by its address, as `git:host/owner/repo`, or as `github.com/owner/repo`, with `@tag`, `@branch` or `@commit` at the end to pin it. Without a source, rebuild. `--force` replaces an extension installed under the same name from somewhere else. |
 | `tau uninstall <NAME>` | Remove an installed extension and rebuild. |
 | `tau extensions [--json]` | List the installed extensions and the ones in the running `tau`, and what each one costs the model: every tool it registers with its estimated size, and the prompt text extensions add that no tool carries. A tool is sent on every request of every session that has the extension, whether or not the model ever calls it, so this is the number to look at before installing a sixth one. |
+| `tau harness [ACTION] [DIRECTORY] [OTHER] [--json]` | Read a [harness](../guides/harness-components.md) directory: `components` (the default) lists every component, how it reaches the model and what the always-on files cost; `validate` reports what cannot work — a script named but not there, a skill nothing will open, a plugin that names no extension — and exits 1 on any of those; `diff` lists the files that differ and the change in always-on bytes; `init` writes a skeleton. With no directory, the `harness` directory here is read, or the current directory when that is itself a harness. A first word that names a directory is read as a directory, so `tau harness A B` compares two. No model, no session, no network: everything here is answered from the files. See [harness components](../guides/harness-components.md). |
 | `tau completions <SHELL>` | Print the completion script for `bash`, `elvish`, `fish`, `powershell` or `zsh` on standard output, to be put where that shell reads it. See [shell completion](#shell-completion). |
 
 ## Shell completion
@@ -166,7 +168,7 @@ here: they add tools and slash commands, not arguments.
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | The proxies model requests, logins and catalog refreshes go through, and the hosts that skip them. Each is also read in lowercase, and the system's own proxy settings are used on macOS and Windows. See [through a proxy](../guides/providers-and-models.md#through-a-proxy). |
 | `PATH` | Searched for `bash` by the `bash` tool. Where there is no `bash`, the system shell answers: `cmd.exe` on Windows, `/bin/sh` elsewhere. |
 | `TAU_SOURCE` | The Tau source tree `tau install` builds against, when it is not where your `tau` was built. |
-| `TAU_NO_HANDOVER` | When set, `tau` does not start the build that `tau install` made. |
+| `TAU_NO_HANDOVER` | When set, `tau` does not start the build that `tau install` made. Set it while working on Tau itself: a build in `target/` and the installed one can carry the same version and different commands, and a command the installed build has never heard of is not an error there — it is a prompt, and it is sent to the model. |
 | `TAU_FAKE_PROVIDER` | The path of a JSON script of model answers. Tau then runs without a real model; see [testing](../internals/testing.md). |
 | `TAU_PYTHON_SOURCE` | A checkout of the Python version, for regenerating the reference fixture the difference tests run against; see [testing](../internals/testing.md). |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... | API keys. `tau providers` shows the variable each provider reads. |

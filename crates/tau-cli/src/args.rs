@@ -111,6 +111,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "TEXT_OR_PATH")]
     pub append_system_prompt: Vec<String>,
 
+    /// Mount this harness directory for the run: its prompt, guardrails, memory, tool guidance,
+    /// skills, scripts and plugin declarations. See docs/guides/harness-components.md.
+    #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+    pub harness: Option<PathBuf>,
+
     /// Only allow these tools (comma separated), for example read,bash.
     #[arg(long, value_delimiter = ',', value_name = "NAMES", value_hint = clap::ValueHint::Other)]
     pub tools: Option<Vec<String>>,
@@ -368,6 +373,22 @@ pub enum Command {
     },
     /// List installed extensions.
     Extensions {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect, check, compare or create a harness directory.
+    Harness {
+        /// components, validate, diff, or init. Defaults to components. A first word that is a
+        /// directory is read as that directory, so `tau harness A B` compares two harnesses.
+        #[arg(value_hint = clap::ValueHint::Other)]
+        action: Option<String>,
+        /// The harness directory. Defaults to `harness` in the current directory, or to the
+        /// current directory itself when that already holds components.
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        directory: Option<PathBuf>,
+        /// The harness to compare against, for `tau harness diff`.
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        other: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },

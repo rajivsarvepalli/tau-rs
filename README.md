@@ -191,6 +191,10 @@ A provider needs credentials. Any of these works:
   **prompt templates**, sent by name or put in the input to change before you send them with `/edit`,
   from `~/.tau`, `~/.agents`, `.tau` and `.agents`. `/skill:<name>` expands one into a message, and a
   skill can say it is never offered to the model.
+- **A harness** — `--harness DIR` — keeps a whole arrangement as one directory you can read, check,
+  copy and diff: its prompt, guardrails, memory and tool guidance, its skills, subagents, scripts and
+  the extensions it expects. `tau harness components` says what is in one and what it costs every
+  request; [harness components](docs/guides/harness-components.md) is the guide.
 - **It says what the context is made of**: `/system` for the assembled prompt and where each part came
   from, `/context` for each instruction file and about how much it takes, `/resources` for every skill
   and template that loaded, what it costs and when that is paid, and what was wrong with any that did
@@ -305,6 +309,7 @@ drive the real `tau` binary the same way (see [docs/internals/testing.md](docs/i
   [remembered notes](docs/guides/memory.md),
   [project trust](docs/guides/project-trust.md),
   [skills and prompt templates](docs/guides/skills-and-prompts.md),
+  [harness components](docs/guides/harness-components.md),
   [extensions](docs/guides/extensions.md), [themes](docs/guides/themes.md),
   [when it does not work](docs/guides/troubleshooting.md)
 - Reference: [command line](docs/reference/cli.md), [configuration](docs/reference/configuration.md),

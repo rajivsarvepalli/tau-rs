@@ -38,7 +38,7 @@ usage in `/help` is the rule — a command that reads what you typed shows a pla
 | `/compact [instructions]` | Summarize older conversation to free room. The instructions tell the summarizer what to pay attention to. |
 | `/system` | Show the active system prompt and where each part comes from. |
 | `/context [browse]` | Show the project instruction files in use, broadest first, with about how much each one takes and the total. With `browse`, open their contents in the interface. |
-| `/resources` | List the skills and prompt templates that loaded, each with about what it costs and when, the instruction total, and what was wrong with any that did not load. |
+| `/resources` | List the skills and prompt templates that loaded, each with about what it costs and when, the instruction total, and what was wrong with any that did not load. When the run was given a harness, it is named first with what its always-on files cost. |
 | `/reload` | Read skills, prompt templates, instruction files and extensions again. |
 | `/trust [yes\|no\|forget]` | Show or change whether this project's own files are loaded. |
 

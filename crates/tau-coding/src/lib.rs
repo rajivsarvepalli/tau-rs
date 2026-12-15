@@ -24,6 +24,7 @@ pub mod events;
 pub mod export;
 pub mod extensions;
 pub mod fsutil;
+pub mod harness;
 pub mod local;
 pub mod login;
 pub mod managed_providers;
@@ -44,6 +45,10 @@ pub mod skills;
 pub mod state;
 pub mod stats;
 mod suggest;
+/// The name a mistyped word most resembles, from a list of the names it could have been. Tau's
+/// own commands and model ids answer a typo this way; a command line of your own gets the same
+/// answer for the same cost.
+pub use suggest::closest;
 pub mod system_prompt;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -54,6 +59,7 @@ pub mod usage;
 
 pub use events::SessionEvent;
 pub use extensions::{Extension, ExtensionApi, ExtensionContext};
+pub use harness::{ComponentKind, Contents, Harness, HarnessDiff, Mount};
 /// How many prompts a session's entries have queued with `/later` and not spent, for whoever is
 /// about to delete the file and take them with it. See [`session`](crate::session) for the queue
 /// itself, and [`session_manager::queued_prompts`] for reading it off disk.

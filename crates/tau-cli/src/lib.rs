@@ -16,6 +16,7 @@
 //! `tau install` writes exactly such a `main` and builds it.
 
 mod args;
+mod harness_command;
 mod install;
 mod login;
 mod output;
@@ -210,6 +211,7 @@ pub(crate) fn session_options(args: &RunArgs, paths: TauPaths, extensions: Vec<A
         // as unmatched would turn one flag into a page of complaints about the other.
         options.extensions_off.clear();
     }
+    options.harness = args.harness.clone();
     options.max_turns = args.max_turns;
     options.docs = install::documentation();
     if args.no_auto_compact {

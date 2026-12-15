@@ -398,6 +398,13 @@ impl CodingSession {
                 // difference between a skill folder with forty files in it and a problem.
                 let resources = self.resources();
                 let mut lines = Vec::new();
+                // A mounted harness changes the meaning of every line below it -- its skills are
+                // the ones that won, its standing text is what the prompt carries -- so it is said
+                // first. Only when there is one: `/resources` is not a place to list what is absent.
+                if let Some(mount) = self.harness_mount() {
+                    lines.push(format!("Harness: {}", mount.describe()));
+                    lines.push(String::new());
+                }
                 let skills = &resources.skills;
                 let offered = skills.iter().filter(|skill| !skill.disable_model_invocation).count();
                 lines.push(format!("Skills: {} ({offered} offered to the model)", skills.len()));
