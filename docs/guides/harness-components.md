@@ -297,6 +297,18 @@ thing that requires is somewhere to put what happened, and the run directory abo
 evidence: the request, the harness that produced the behaviour, what came back, and what the run
 actually wrote. Everything else follows from having that record.
 
+**Editing a harness by hand is measured to make it worse.** The paper's own ablation of this loop
+(Figure 7) compares three ways of improving a harness on the same tasks: refine it directly — a model reading
+the task and rewriting the files, with no runs involved — versus the contrastive step. Direct editing *loses*
+to the untouched base harness: 73.4 to 63.2 on Code, 69.9 to 65.0 on Web. Intuition about what an agent needs
+does not survive contact with what the agent actually does, and a confident paragraph costs context on every
+request whether or not it changed anything. A library accumulated from one round of the step restores base
+performance; five rounds' library beats the base outright.
+
+That is the reason this section is about running things. Every stage here exists to make the edit answer to a
+trajectory: proposals cite a moment in a run, candidates are probed before they are merged, and the composer
+is told to name the evidence or drop the edit.
+
 `tau harness improve TASK [HARNESS]` runs one step. It costs model calls — four runs of the task and
 three short sessions — and it says so before it starts.
 
