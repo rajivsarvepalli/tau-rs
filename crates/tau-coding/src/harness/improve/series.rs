@@ -292,12 +292,7 @@ pub async fn improve_series(task: &Task, harness: &Path, out_dir: &Path, base: &
     if config.improve.adopt
         && let Some(library) = config.improve.library.as_deref().map(crate::harness::library::Library::open)
     {
-        let experience = rounds
-            .last()
-            .and_then(|round| {
-                std::fs::read_to_string(Path::new(&round.step).join(format!("context/entries/{}.md", crate::harness::library::extract::ADOPTION_DRAFT))).ok()
-            })
-            .unwrap_or_default();
+        let experience = rounds.last().map(|round| crate::harness::library::extract::experience_text(Path::new(&round.step))).unwrap_or_default();
         if let Err(error) = library.adopt(&crate::harness::library::slugify(&task.label()), &current, &experience, task.prompt()) {
             // Not fatal: the series record is the more important artifact, and it is about to be
             // written. A library that could not take this tree is reported and the run goes on.

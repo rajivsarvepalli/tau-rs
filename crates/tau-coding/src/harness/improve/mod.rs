@@ -875,10 +875,7 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
     // A series runs the steps and adopts once at the end, so that the tree in the library is the state
     // the task ended in rather than whatever round three produced.
     if config.adopt {
-        let experience = std::fs::read_to_string(
-            crate::harness::library::extract::draft_dir(&run.root).join(format!("{}.md", crate::harness::library::extract::ADOPTION_DRAFT)),
-        )
-        .unwrap_or_default();
+        let experience = crate::harness::library::extract::experience_text(&run.root);
         match library_for_adopt
             .as_ref()
             .map(|library| library.adopt(&crate::harness::library::slugify(&task.label()), &record.successor_harness(), &experience, task.prompt()))
@@ -891,8 +888,12 @@ pub async fn contrastive_step(task: &Task, harness: &Path, run_dir: &Path, base:
         }
     }
 
-    // Then the prose: the lessons, which are everything the reflector wrote except its own annotation of
-    // the tree the step has just filed.
+    // Then the prose and the attribution table. The order matters and is not cosmetic: `ingest` reads
+    // `adopted_into` back out of the record to find which entry the rows belong to, and `record.write`
+    // below is what puts that field on disk — so the record written here is the one `ingest` will read.
+    if config.adopt || config.extract {
+        record.write(&run.root).map_err(|error| error.to_string())?;
+    }
     if config.extract {
         let (added, problems) = crate::harness::library::extract::ingest(
             library.as_ref().ok_or_else(|| "extract needs a library: pass ImproveConfig::library".to_owned())?,

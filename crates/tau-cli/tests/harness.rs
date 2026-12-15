@@ -646,6 +646,47 @@ fn a_task_carrying_its_own_answer_key_is_refused_before_any_model_is_asked() {
 }
 
 #[test]
+fn a_reflectors_attribution_table_is_filed_beside_the_tree_it_describes() {
+    // Prompt 6 asks for two artifacts, not one: the edit rows and then at most one durable lesson. The
+    // rows are what stop a later task from re-deriving the wrong cause, so they have to survive the run —
+    // kept beside the adopted harness, where a reader looking at the tree also sees what was actually
+    // shown to work in it.
+    let scratch = Scratch::new();
+    let task = write_task(&scratch);
+    let harness = write_small_harness(&scratch);
+    let library = scratch.work().join("library");
+    std::fs::create_dir_all(library.join("entries")).unwrap();
+    std::fs::create_dir_all(library.join("retired")).unwrap();
+
+    let script = step_plus(
+        r##",{"toolCalls":[{"name":"write","arguments":{"path":"context/entries/00-adopted.md","content":"---\nslug: task\nkind: adoption\ncomponent: harness\nwhen: a run states a total it never read back\n---\n\nReconcile the columns before aggregating.\n"}}]},{"text":"<edits>\ncomponent: guardrails.md\ncandidates: invariant-1\nchange: added a rule to re-read the artifact before answering\nobserved: invariant-1 opened totals.md at turn 4 and corrected the sum; the reference never reopened\nverdict: helped\n\ncomponent: memory.md\ncandidates: domain-1\nchange: named the amount column\nobserved: nothing separates the two runs\nverdict: confounded\n</edits>\n\n<experience>\ncue: a deliverable that aggregates a column from a second table\nlesson: reconcile named keys before aggregating, in memory.md\nevidence: the guardrails row, turn 4 of invariant-1\nconfidence: medium, one rollout\n</experience>\n\n<notes>\nwrote the task entry\n</notes>"}"##,
+    );
+    let ran = scratch.tau_scripted(
+        &script,
+        &["harness", "improve", task.to_str().unwrap(), harness.to_str().unwrap(), "--out", "steps", "--library", library.to_str().unwrap(), "--learn"],
+    );
+    assert_eq!(ran.status, 0, "{}{}", ran.stdout, ran.stderr);
+
+    // The rows, filed next to the tree and not as a retrievable lesson.
+    let edits = std::fs::read_to_string(library.join("entries/task/EDITS.md"));
+    let edits = edits.expect("the attribution table should be beside the adopted tree");
+    assert!(edits.contains("**guardrails.md**") && edits.contains("**helped**"), "{edits}");
+    assert!(edits.contains("**memory.md**") && edits.contains("**confounded**"), "the weak claim survives too — it is the honest one: {edits}");
+    assert!(edits.contains("1 helped, 1 confounded"), "the tally is readable: {edits}");
+    assert!(!library.join("entries/edits.md").exists() && !library.join("entries/00-edits.md").exists(), "the table is not a lesson entry of its own");
+
+    // The tree, the annotation, and the cue as the retrieval key.
+    assert!(library.join("entries/task/harness/guardrails.md").is_file(), "the adopted harness is kept whole");
+    let experience = std::fs::read_to_string(library.join("entries/task/EXPERIENCE.md")).unwrap();
+    assert!(experience.contains("when: a deliverable that aggregates a column"), "the cue is the key, not the task's wording: {experience}");
+
+    // And the CLI says both are there.
+    let shown = scratch.tau(&["harness", "library", library.to_str().unwrap(), "task"]);
+    assert_eq!(shown.status, 0, "{}{}", shown.stdout, shown.stderr);
+    assert!(shown.stdout.contains("harness"), "the listing names the files it ships: {}", shown.stdout);
+}
+
+#[test]
 fn a_step_with_a_library_reads_it_then_writes_what_it_learned() {
     let scratch = Scratch::new();
     let task = write_task(&scratch);

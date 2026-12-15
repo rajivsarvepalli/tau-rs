@@ -525,6 +525,15 @@ Adoption is filed by the step and not by a session, and it is filed even without
 loop chose is a fact about the run, and keeping it should not depend on a model bothering to describe it.
 `tau harness library DIR SLUG` prints the entry and then names the files it ships.
 
+**An entry also keeps the attribution table.** `--learn` writes one row per component any candidate changed —
+what it changed, the execution difference, and a verdict of `helped`, `hurt`, `no observed effect` or
+`confounded` — into `entries/<task>/EDITS.md`, beside the tree it describes. The rows survive even when the
+lesson does not: selection compared *artifacts* with the harnesses hidden, so the adopted candidate is not
+evidence that its edits worked. An edit that appeared only in a rejected candidate may be the one that changed
+behaviour, and one inside the winner may have contributed nothing. After a single step most rows should read
+`confounded` — one rollout per candidate isolates nothing — and that is the honest state of the evidence, kept
+rather than tidied away.
+
 **The counters are the part worth trusting, and the model never writes them.** `applied` and
 `delivered` move only from a step record: an editor cites what it used as `applied -> <slug>`, and if
 the successor's run finished and delivered, the cited entries count one more hold. A draft that arrives
