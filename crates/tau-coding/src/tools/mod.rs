@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tau_agent::AgentTool;
+use tau_agent::{AgentTool, ToolError};
 
 use crate::paths::expand_user;
 
@@ -77,6 +77,20 @@ impl ToolEnv {
 /// The default tools, in the order `read`, `write`, `edit`, `bash`.
 /// The names of the tools every session has, before any extension adds one.
 ///
+/// Why a path could not be looked at, in the words that say which of them it was.
+///
+/// `NotFound` is the common case, and the one the model acts on by going somewhere else. The rest
+/// -- a symbolic link that points at itself, a directory it may not enter, a path with a file in
+/// the middle of it -- are not "absent": a model told a file is absent writes a new one at that
+/// path, which is how an unreadable file is replaced by a wrong one. The message has to carry the
+/// difference.
+pub(crate) fn open_failure(shown: &str, error: &std::io::Error) -> ToolError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return ToolError::new(format!("File not found: {shown}"));
+    }
+    ToolError::new(format!("Could not open {shown}: {error}"))
+}
+
 /// Something that starts a *second* session — a subagent answering one question in its own context
 /// — has to say what that child may use, and the answer is these four: extensions are not loaded
 /// into a child, so a tool from one cannot be handed over, and a child that could grant itself

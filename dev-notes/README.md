@@ -5467,3 +5467,50 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 130. A failure to open says what it failed to open
+
+Two messages sent the reader to the wrong place, and both did it by answering one question with the
+answer to another.
+
+**`read` reported every `metadata` failure as "File not found".** Not only `NotFound`: a symbolic
+link that names itself (`ELOOP`), a directory it may not enter (`EACCES`), a path with a file in the
+middle of it (`ENOTDIR`). The model's response to "not found" is to look somewhere else or to
+`write` a file at that path, which is how a file that is merely unreadable is replaced by a wrong
+one. `open_failure` in `tools/mod.rs` keeps the sentence for the one case it is true of — and a
+dangling link *is* that case, so the message is still exact where it was always being guessed.
+
+**`edit` asked `path.exists()` whether there was a file to edit.** Same answer, same reason:
+`exists()` is `metadata().is_ok()`, and it says no about a file that is there but not readable. It
+now asks `metadata` once, and the one call answers both "is it there" and "is it a directory", which
+is also one TOCTOU window fewer.
+
+**A command that will not start names the shell that will not start.** `spawn` returns the same
+`NotFound` for "there is no `/bin/bash`" and for "there is no directory to run it in", and
+`SpawnError` printed the first message for both:
+
+```text
+could not start /bin/bash: No such file or directory (os error 2)
+```
+
+…from a session whose working directory had been deleted underneath it — a scratch folder cleaned
+up, a worktree removed, a drive unmounted. The claim in the message is about a program that is
+exactly where it always was. `SpawnError` carries `missing_cwd` now, and the directory is *asked*
+rather than the error code read. That last part is a Windows catch: the first version tested
+`source.kind() == NotFound`, which holds on Unix and not there — Windows answers os error 267, "The
+directory name is invalid" — so the test passed on macOS and Linux and failed on the third platform
+the suite runs on. A message that depends on which code a platform chose for "not there" is right by
+accident. Where the directory is, the shell is still what gets named.
+
+The interesting part of the tests is what they do *not* assert. `File not found` is still pinned for
+a missing file and for a dangling link — that wording is load-bearing for a model deciding whether
+to create something — and the loop link is pinned to *not* start with it. A test that only checked
+"the message changed" would pass with any wording; these two say which wrong answers are wrong.
+
+Checked: `cargo test --workspace` (1273 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `ln -s loop loop` in a directory, then ask for `read loop` — it says `Could not open … Too
+many levels of symbolic links` instead of offering to create a file. For the other one: `mkdir gone
+&& rmdir gone`, start a session there, delete nothing, and run any command after something else
+removes the directory.

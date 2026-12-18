@@ -301,10 +301,17 @@ pub fn edit_tool(env: ToolEnv) -> AgentTool {
             async move {
                 let path = env.resolve(&arguments.path);
                 let shown = path.display().to_string();
-                if !path.exists() {
-                    return Err(ToolError::new(format!("Could not edit file: {shown}. File not found.")));
-                }
-                if path.is_dir() {
+                // `path.exists()` answers "no" for a path it was not allowed to look at, and an
+                // edit that believes that says "File not found" about a file that is there -- after
+                // which the natural move is to write a new one at that path. One call says which.
+                let metadata = tokio::fs::metadata(&path).await.map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        ToolError::new(format!("Could not edit file: {shown}. File not found."))
+                    } else {
+                        ToolError::new(format!("Could not edit file: {shown}. {error}"))
+                    }
+                })?;
+                if metadata.is_dir() {
                     return Err(ToolError::new(format!("Could not edit file: {shown}. Path is a directory.")));
                 }
                 let lock = file_lock(&path);
@@ -577,5 +584,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "A\nB\n");
         let error = run(&tool, json!({"path": "missing.txt", "edits": [{"oldText": "a", "newText": "b"}]})).await.unwrap_err();
         assert!(error.message.ends_with("File not found."), "{}", error.message);
+    }
+
+    /// `!path.exists()` is how the tool asked whether there was a file to edit, and it answers "no"
+    /// for a path it was not allowed to look at. "File not found" about a file that is there invites
+    /// the model to `write` one at that path, which is how an unreadable file is replaced.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_cannot_be_opened_for_editing_says_why() {
+        let directory = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("loop", directory.path().join("loop")).unwrap();
+        let tool = edit_tool(ToolEnv::new(directory.path()));
+        let error = run(&tool, json!({"path": "loop", "edits": [{"oldText": "a", "newText": "b"}]})).await.unwrap_err();
+        assert!(error.message.starts_with("Could not edit file:"), "{}", error.message);
+        assert!(!error.message.contains("File not found"), "a link that names itself is not absent: {}", error.message);
+        // The directory is still a directory, which is the other thing this used to guess at.
+        let error = run(&tool, json!({"path": ".", "edits": [{"oldText": "a", "newText": "b"}]})).await.unwrap_err();
+        assert!(error.message.ends_with("Path is a directory."), "{}", error.message);
     }
 }
