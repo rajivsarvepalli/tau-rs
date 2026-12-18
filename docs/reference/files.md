@@ -59,7 +59,8 @@ are rebuilt from the network, so a damaged one is simply replaced.
 Outside the home there is one kind of file: when a command of the `bash` tool prints more
 than a tool result keeps, the whole output goes to `tau-bash-<id>.log` in the system's
 temporary directory, readable by you only, and the result names it. Tau does not delete
-these files.
+these files, and [`tau doctor`](cli.md) says how many are there and what they weigh, because
+nothing else does and the directory is not one people list.
 
 ### A home shared with the Python version
 
