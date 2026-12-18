@@ -283,6 +283,18 @@ async fn codex_reports_a_refused_request_and_a_failure_inside_the_stream_and_tri
     assert_eq!(requests[1].header(ACCOUNT_ID_HEADER), Some("acct_1"));
 }
 
+/// A body that never ends a line is the server's choice, and the decoder used to hold it for as
+/// long as the server kept sending. Past the bound the stream is refused -- and refused without
+/// being asked for again, because the same request gets the same bytes.
+#[tokio::test]
+async fn a_stream_that_never_ends_a_line_is_refused_and_not_asked_for_again() {
+    let body = vec![b'x'; tau_ai::sse::MAX_LINE_BYTES + 1];
+    let server = serve(vec![MockResponse::new(200, "text/event-stream", body)]).await;
+    let events = run(&anthropic(&server, false), request("claude")).await;
+    assert!(failure(&events).contains("without an end"), "{}", failure(&events));
+    assert_eq!(server.requests().len(), 1, "a malformed stream is not a reason to ask again");
+}
+
 #[tokio::test]
 async fn codex_asks_the_service_once_which_models_the_account_has_and_how_large_they_are() {
     let models = r#"{"models":[

@@ -219,7 +219,12 @@ impl Body {
 pub enum SseNext {
     Event(SseEvent),
     End,
+    /// The body stopped arriving. The same request may be worth sending again.
     Failed(String),
+    /// The body arrived and is not a stream that can be held: it never ends a line, or never
+    /// dispatches an event. Asking for the same bytes again asks for the same failure, so this one
+    /// is not retried.
+    Malformed(String),
     Cancelled,
 }
 
@@ -246,10 +251,16 @@ impl SseBody {
                 return SseNext::End;
             }
             match self.body.next(signal).await {
-                Chunk::Data(bytes) => self.pending.extend(self.decoder.feed(&bytes)),
+                Chunk::Data(bytes) => match self.decoder.feed(&bytes) {
+                    Ok(events) => self.pending.extend(events),
+                    Err(limit) => return SseNext::Malformed(limit.to_string()),
+                },
                 Chunk::End => {
                     self.finished = true;
-                    self.pending.extend(self.decoder.finish());
+                    match self.decoder.finish() {
+                        Ok(events) => self.pending.extend(events),
+                        Err(limit) => return SseNext::Malformed(limit.to_string()),
+                    }
                 }
                 Chunk::Failed(message) => return SseNext::Failed(message),
                 Chunk::Cancelled => return SseNext::Cancelled,
