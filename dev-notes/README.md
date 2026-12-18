@@ -5467,3 +5467,44 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 132. Two names for one file take one turn
+
+The README and the tools reference both say the same thing: `write` and `edit` on the same file take
+turns. The lock behind that promise is keyed by
+
+```rust
+let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+```
+
+and `canonicalize` needs the file to **exist**. A file about to be created does not, so the key fell
+back to the argument as written — and `write("notes.md")` and `write("sub/../notes.md")` are one file
+and two locks. Creating a file is precisely when two calls naming it are likely: the model asks for
+the same path twice with the second spelled differently, or writes `Notes.md` next to `notes.md` on a
+macOS file system that cannot tell them apart. What was then in flight was two truncating writes to
+one inode.
+
+`lock_key` resolves the longest part of the path that *is* on disk and applies the rest — `..` pops,
+`.` says nothing, a name is appended — and folds the unresolved part to lower case. The asymmetry is
+the reason: a lock held across two files that turn out to be different costs one command waiting for
+the other, and a lock missed on one file costs a write nobody asked for.
+
+Two details the tests found.
+
+**`parent()` and `file_name()` cannot walk a path ending in `..`.** They answer `None` for it, which
+sent the first version of this function straight to the fallback it was replacing — the same wrong
+answer, reached differently. `components()` is the walk that sees `..` as the component it is.
+
+**A `..` that lands in a directory that does not exist yet still says which directory.**
+`sub/deeper/../notes.md` is `sub/notes.md`, not `notes.md`. The test asserts both halves, because
+getting this wrong in the other direction merges locks on files that really are different.
+
+Three tests: the keys of six spellings, an existing file answering exactly what `canonicalize` answers
+(so the case that already worked did not move), and `Arc::ptr_eq` on the locks themselves — the
+promise is about one mutex, not about one string.
+
+Checked: `cargo test --workspace` (1274 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: ask for `write("a.md")` and `write("sub/../a.md")` in one answer and read the two diffs —
+they are for one file, and before this they were two turns taken at once.

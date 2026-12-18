@@ -101,7 +101,8 @@ Run a shell command in the working directory.
 
 When the model asks for several tools in one step, Tau runs them at the same time and hands
 the results back in the order they were asked for. `write` and `edit` on the same file take
-turns.
+turns — the same file, whatever spelling of its path each call was given, and including a file
+neither call has created yet.
 
 ## More tools
 
