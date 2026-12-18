@@ -5467,3 +5467,37 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 133. A test that times a session start measures the start
+
+`a_command_that_prints_nothing_is_not_a_hang` started its clock above `session(..)` and asserted the
+whole thing finished in four seconds. It passed on a quiet machine and failed on a runner with four
+test binaries on it — observed here, once, in a run that had nothing to do with it:
+
+```text
+thread 'tests::a_command_that_prints_nothing_is_not_a_hang' panicked at extensions/background/src/lib.rs:954
+```
+
+What the test is about is the read giving up after `FIRST_OUTPUT_GRACE` (400 ms). What it was measuring
+was that plus building a `CodingSession`: reading the catalog, parsing the configuration, opening a
+session file, and starting a shell. The part under test is a tenth of the time budget and the part
+that varies on a shared runner is the rest.
+
+Two changes, in this order:
+
+- **The clock starts after the fixture.** Same thing measured, three fewer things that can make it
+  late.
+- **The bound is the grace with room, not a bare number of seconds.** A hang here is minutes, so the
+  assertion is not made tight by the slack; and the grace *itself* is timed tightly where it lives,
+  by `a_command_with_nothing_to_say_costs_the_grace_and_no_more` a few lines down, which waits on
+  `wait_for_first_output` directly and bounds it at three times the grace. That test is not affected
+  by a slow machine because there is no process to start and no session to build.
+
+The general shape is worth naming: a timing assertion belongs on the interval the test is about, and
+if the fixture's own setup is inside the measured span, the test is a load detector.
+
+Checked: `cargo test -p tau-ext-background` (22 tests), `cargo test --workspace` (1273 tests),
+`cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all --check`.
+
+Try it: `cargo test -p tau-ext-background -- a_command_that_prints_nothing & cargo test -p tau-coding
+--lib & wait` — before, that race could lose; now the measured span is the read.
