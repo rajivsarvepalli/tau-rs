@@ -154,14 +154,20 @@ pub fn truncate_tail(content: &str, max_lines: usize, max_bytes: usize) -> Trunc
     }
 }
 
-/// `512B`, `1.5KB`, `2.0MB`.
+/// `512B`, `1.5KB`, `2.0MB`, `4.0GB`.
 pub fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
     } else if bytes < 1024 * 1024 {
         format!("{:.1}KB", bytes as f64 / 1024.0)
-    } else {
+    } else if bytes < 1024 * 1024 * 1024 {
         format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        // And no terabyte tier on purpose. The one thing here that can grow without bound is the
+        // sum of the command logs `tau doctor` counts, and by the time that reaches 1024GB the
+        // sentence a person needs is not the size of the pile, it is the path of the directory it
+        // is in -- which is why the doctor row names the directory next to the number.
+        format!("{:.1}GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 }
 
@@ -211,5 +217,12 @@ mod tests {
         assert_eq!(format_size(1536), "1.5KB");
         assert_eq!(format_size(50 * 1024), "50.0KB");
         assert_eq!(format_size(2 * 1024 * 1024), "2.0MB");
+        assert_eq!(format_size(1024 * 1024 * 1024), "1.0GB");
+        assert_eq!(format_size(1024 * 1024 * 1024 - 1), "1024.0MB", "the tier changes at a gigabyte and nowhere else");
+        // The number a person reads is the number of digits they can hold in their head: a file
+        // that is really 256 megabytes is not served by being called 262144 kilobytes, and one
+        // that is really two gigabytes is not served by being called 2048.0MB.
+        assert_eq!(format_size(2 * 1024 * 1024 * 1024), "2.0GB");
+        assert_eq!(format_size(4_768_371_584), "4.4GB");
     }
 }

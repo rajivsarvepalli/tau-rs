@@ -5467,3 +5467,34 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 140. A size of a thousand megabytes is named in gigabytes
+
+`format_size` had three tiers — `512B`, `1.5KB`, `2.0MB` — and the last one had no upper bound.
+Anything at or above a gigabyte was named in megabytes, so the largest numbers Tau prints were the
+worst-shaped:
+
+```text
+big.mp4 is 3072.0MB, too large to read at once
+```
+
+That message is about a file, and a person knows what 3GB is; "3072.0MB" makes them divide by 1024
+to find out whether the file is 3 gigabytes or 30. `read` and `write` print the actual size of
+whatever the disk says, so this was reachable by any large file in any repository — it only needed
+someone to try.
+
+A fourth tier, `4.4GB`, at `1024 * 1024 * 1024`. The values below it are unchanged digit for digit,
+which the test pins from both sides of the boundary: `1024 * 1024 * 1024 - 1` still reads
+`"1024.0MB"`, so the tier changes at a gigabyte and nowhere else.
+
+No terabyte tier, on purpose. The largest thing this can now measure is the sum of the command logs
+`tau doctor` counts, and by the time a pile of them reaches 1024GB the useful sentence is not the
+size of the pile — `1999.0GB` is not a number anyone acts on differently from `2.0TB` — it is the
+path of the directory it is in, which the doctor row prints beside it.
+
+Checked: `cargo test --workspace` (1270 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`. The docs page that pins a size string pins `"5 MB"`, which is
+prose in `docs/reference/tools.md` and not this function's output, so it was left alone.
+
+Try it: `truncate -s 3G /tmp/huge.bin && tau -p "read /tmp/huge.bin" --mode text` — the refusal names
+3.0GB; before, 3072.0MB.
