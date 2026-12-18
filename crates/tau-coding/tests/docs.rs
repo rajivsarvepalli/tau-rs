@@ -628,6 +628,10 @@ fn the_documented_figures_are_the_ones_in_the_code() {
     assert!(tools.contains("2,000 lines or 50 KB"));
     assert_eq!((tau_coding::tools::image::MAX_IMAGE_DIMENSION, tau_coding::tools::image::MAX_IMAGE_BYTES), (2_000, 5 * 1024 * 1024));
     assert!(tools.contains("2,000 pixels on a side or 5 MB"));
+    // The longest wait the `bash` tool will run. It is in its schema, which the parity fixture
+    // holds to the Python version's words, so the reference page is where the number is said.
+    assert_eq!(tau_coding::tools::bash::MAX_TIMEOUT, std::time::Duration::from_secs(86_400));
+    assert!(tools.contains("the most it can ask for is a day"), "the tools reference does not say the bound");
     // How long the session waits for an extension and for a name.
     assert_eq!((tau_coding::session::SETTLED_GRACE.as_secs(), tau_coding::session::NAMING_GRACE.as_secs()), (3, 20));
     assert!(read("docs/guides/extensions.md").contains("An extension has three seconds for `agent_settled`"));

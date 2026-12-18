@@ -66,7 +66,7 @@ Run a shell command in the working directory.
 |---|---|
 | `command` | The command. Required. |
 | `description` | A few words on what it is for, shown to you while it runs. Required. |
-| `timeout` | Seconds after which the command is stopped. Without it, there is no limit. |
+| `timeout` | Seconds after which the command is stopped. Without it, there is no limit; the most it can ask for is a day. |
 | `input` | Text sent to the command's standard input, then the input is closed. Omit it to give the command no input. |
 
 - The command runs with `bash` when it is installed, otherwise with the system shell. `bash` is

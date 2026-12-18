@@ -80,12 +80,17 @@ fn read_text(raw_path: &str, shown: &str, text: &str, offset: Option<u64>, limit
     if total == 0 {
         return Ok(AgentToolResult::text("[File is empty.]").with_details(json!({"path": shown, "totalLines": 0})));
     }
-    let start = offset.unwrap_or(0).saturating_sub(1) as usize;
+    // Both numbers arrive as `u64` from a tool call, and the line list is indexed by `usize`.
+    // `as` would truncate them into each other on a 32-bit target -- an offset of 2^32 + 1 reads
+    // the first line there -- so each is widened with a floor and a ceiling instead. An offset
+    // past the last line is the error below; a limit past the last line is the whole rest of the
+    // file, which is what "at most this many lines" asks for.
+    let start = usize::try_from(offset.unwrap_or(0).saturating_sub(1)).unwrap_or(usize::MAX);
     if start >= total {
         return Err(ToolError::new(format!("Offset {} is beyond end of file ({total} lines total)", offset.unwrap_or(0))));
     }
     let end = match limit {
-        Some(limit) => (start + limit as usize).min(total),
+        Some(limit) => (start as u64).saturating_add(limit).min(total as u64) as usize,
         None => total,
     };
     let selected = lines[start..end].join("\n");
@@ -250,6 +255,31 @@ mod tests {
         let error = run(&tool, json!({"path": "f.txt", "offset": 5})).await.unwrap_err();
         assert_eq!(error.message, "Offset 5 is beyond end of file (4 lines total)");
         assert_eq!(run(&tool, json!({"path": "empty.txt"})).await.unwrap().text_content(), "[File is empty.]");
+    }
+
+    /// `offset` and `limit` are `u64`s from a tool call and the line list is indexed by `usize`.
+    /// Adding them overflowed: a panic in a debug build, and in a release one a wrapped `end`
+    /// below `start`, which is a slice-index panic. Both numbers come from a model, which will
+    /// send `18446744073709551615` for "as many as there are" if it thinks in JSON integers.
+    #[tokio::test]
+    async fn a_window_of_more_lines_than_there_are_is_the_rest_of_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("f.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+        let tool = read_tool(ToolEnv::new(directory.path()));
+
+        let rest = run(&tool, json!({"path": "f.txt", "offset": 2, "limit": u64::MAX})).await.unwrap();
+        assert_eq!(rest.text_content(), "two\nthree\nfour");
+        assert_eq!((rest.details["firstLine"].as_u64(), rest.details["lastLine"].as_u64()), (Some(2), Some(4)));
+        let from_the_front = run(&tool, json!({"path": "f.txt", "limit": u64::MAX})).await.unwrap();
+        assert_eq!(from_the_front.text_content(), "one\ntwo\nthree\nfour");
+
+        // An offset past the end is the same refusal whatever the size of the machine's `usize`.
+        // 2^32 + 1 is the interesting one: as a `usize` on a 32-bit target it is 1, which is a
+        // line that exists.
+        for offset in [5u64, 4_294_967_297, u64::MAX] {
+            let error = run(&tool, json!({"path": "f.txt", "offset": offset})).await.unwrap_err();
+            assert_eq!(error.message, format!("Offset {offset} is beyond end of file (4 lines total)"));
+        }
     }
 
     #[tokio::test]

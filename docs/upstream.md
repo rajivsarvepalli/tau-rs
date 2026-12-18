@@ -15,9 +15,10 @@ describe code that has changed since.
   frontends that only read events. The [design principles](internals/design-principles.md)
   are the Python version's seven.
 - The four tools (`read`, `write`, `edit`, `bash`): their arguments, their limits, and the
-  descriptions the model is given. The argument schemas here also state five bounds (an
+  descriptions the model is given. The argument schemas here also state six bounds (an
   offset of at least 0, a limit of at least 1, at least one edit, a command that is not
-  empty, a timeout above 0), which are checked before the tool runs.
+  empty, a timeout above 0, and a timeout of at most a day), which are checked before the
+  tool runs.
 - The system prompt, except for the paragraph that points to Tau's own documentation: it
   names this version's pages, and is left out when the documentation is not on the machine.
   The instructions of the requests for a compaction summary, a branch summary and a session

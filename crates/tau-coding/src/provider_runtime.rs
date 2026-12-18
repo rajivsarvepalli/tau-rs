@@ -250,12 +250,9 @@ fn http_settings(entry: &ProviderEntry, model: &str, auth: &ResolvedAuth, observ
     }
     let mut settings = HttpSettings::new(&entry.name, &entry.display_name, base_url, &auth.api_key);
     settings.headers = entry.headers_for(model);
-    // `timeout_seconds` and `max_retry_delay_seconds` come from the user's config.toml.
-    // `Duration::from_secs_f64` panics on a negative, non-finite or too-large value (Rust
-    // std); a provider whose settings happen to hold one must not take Tau down with it.
-    if let Some(seconds) = entry.timeout_seconds.filter(|seconds| *seconds > 0.0) {
-        settings.read_timeout = Duration::try_from_secs_f64(seconds).unwrap_or(DEFAULT_READ_TIMEOUT);
-    }
+    // `timeout_seconds` and `max_retry_delay_seconds` come from the user's config.toml, where a
+    // number is only what whoever typed it meant; see [`read_timeout`].
+    settings.read_timeout = read_timeout(entry.timeout_seconds);
     let defaults = RetryPolicy::default();
     settings.retry = RetryPolicy {
         max_retries: entry.max_retries.unwrap_or(defaults.max_retries),
@@ -380,6 +377,18 @@ pub(crate) async fn discover_codex_inventory(
     Ok(Some((account_id, rows)))
 }
 
+/// A `timeout_seconds` written in `config.toml`, as a wait.
+///
+/// `Duration::from_secs_f64` panics on a negative, a non-finite or a too-large value (Rust std),
+/// and these numbers are typed into a file by hand. A provider whose settings happen to hold one
+/// must not take Tau down with it, so an unusable number falls back to the default instead.
+///
+/// Every provider is built through this, because a second place that converts the same setting is
+/// a place that can disagree with the first.
+fn read_timeout(seconds: Option<f64>) -> Duration {
+    seconds.filter(|seconds| *seconds > 0.0).and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()).unwrap_or(DEFAULT_READ_TIMEOUT)
+}
+
 fn bedrock_provider(entry: &ProviderEntry, credentials: &CredentialStore) -> Result<Arc<dyn ModelProvider>, ProviderSetupError> {
     let region = resolve_region(entry.region.as_deref(), entry.aws_profile.as_deref());
     let endpoint = if entry.base_url.is_empty() { default_endpoint(&region) } else { entry.base_url.clone() };
@@ -391,9 +400,7 @@ fn bedrock_provider(entry: &ProviderEntry, credentials: &CredentialStore) -> Res
     };
     let mut http = HttpSettings::new(&entry.name, &entry.display_name, endpoint, "");
     http.headers = entry.headers.clone().into_iter().collect();
-    if let Some(seconds) = entry.timeout_seconds.filter(|seconds| *seconds > 0.0) {
-        http.read_timeout = Duration::from_secs_f64(seconds);
-    }
+    http.read_timeout = read_timeout(entry.timeout_seconds);
     let cache_points = flag(&entry.compat, "supportsCacheControl", true);
     let provider = BedrockProvider::new(BedrockConfig { http, region, auth, cache_points }).map_err(setup_error)?;
     Ok(Arc::new(provider))
@@ -634,6 +641,25 @@ mod tests {
         entry.max_retry_delay_seconds = Some(30.0);
         let settings = http_settings(&entry, "gpt-4o", &auth, None);
         assert_eq!((settings.read_timeout, settings.retry.max_delay), (Duration::from_secs(45), Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn a_bedrock_timeout_too_large_for_a_duration_is_the_default_too() {
+        // The general provider path has been guarded against this number for as long as it has had
+        // a `timeout_seconds` at all. Bedrock's provider is built elsewhere and was not, so the
+        // same line in `config.toml` was a panic for one provider and a default for the rest.
+        let catalog = Catalog::builtin().unwrap();
+        let mut entry = catalog.provider("bedrock").unwrap().clone();
+        // A region of our own, so the test does not read whoever runs it has in `AWS_REGION`.
+        entry.region = Some("us-east-1".to_owned());
+        let (_directory, credentials) = store();
+        for seconds in [1e20, f64::INFINITY, -5.0, f64::NAN, 0.0] {
+            entry.timeout_seconds = Some(seconds);
+            assert!(bedrock_provider(&entry, &credentials).is_ok(), "{seconds:?}: a timeout that cannot be a wait is not a reason to fail");
+        }
+        entry.timeout_seconds = Some(45.0);
+        assert_eq!(read_timeout(entry.timeout_seconds), Duration::from_secs(45), "an ordinary value is still kept exactly");
+        assert_eq!(read_timeout(None), DEFAULT_READ_TIMEOUT);
     }
 
     fn store() -> (tempfile::TempDir, CredentialStore) {
