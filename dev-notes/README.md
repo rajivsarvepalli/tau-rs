@@ -5501,7 +5501,7 @@ message apart at `Use bash: `, hands what is left to the real `bash` tool, and a
 line the message promised. That is the only kind of test for advice: the assertion is that the advice
 works, not that it contains a quote character.
 
-Checked: `cargo test --workspace` (1274 tests), `cargo clippy --workspace --all-targets --locked -- -D
+Checked: `cargo test --workspace` (1272 tests), `cargo clippy --workspace --all-targets --locked -- -D
 warnings`, `cargo fmt --all --check`.
 
 Try it: `mkdir -p t && printf 'x%.0s' {1..60000} > "t/a file.txt" && printf '\nsecond\n' >>
