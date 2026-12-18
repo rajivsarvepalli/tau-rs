@@ -27,6 +27,9 @@ Read a file.
   when they are larger than 2,000 pixels on a side or 5 MB. For other models the result says
   that the image could not be shown.
 - Other binary files are refused with a message, not dumped into the context.
+- A file larger than 256 MB is refused, and the message says how to read part of it with
+  `bash`. The bound is on the bytes actually read, not on the size the file reports for
+  itself: a pipe or a device says it is empty and then answers for as long as you read it.
 
 ## `write`
 
@@ -57,6 +60,8 @@ Replace exact pieces of text in one file.
 - Line endings and a byte-order mark are kept: a file with Windows line endings still has
   them after the edit.
 - The result carries a diff, which frontends show.
+- An edit loads the whole file to change part of it, so the 256 MB ceiling of `read` holds here
+  too: a larger file is refused rather than read twice into memory.
 
 ## `bash`
 

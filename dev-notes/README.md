@@ -5467,3 +5467,43 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 129. The bound on a file is on the bytes read, not on what the file says
+
+`read` asked `metadata.len()` how big the file was and believed it. That is the size of a *regular*
+file. For a FIFO, a character device, and most of `/proc`, `st_size` is 0 — which does not mean
+empty, it means there is no length to report — so the `if size > MAX_TEXT_FILE_BYTES` guard is
+skipped and `tokio::fs::read` reads until the end of the file, and `/dev/zero` has no end. The
+256 MB ceiling was a bound on the files `stat` co-operated with and no bound at all on the ones
+that do not: `read {"path": "/dev/zero"}` grows a `Vec` until the process is killed.
+
+`read_capped` reads at most `limit + 1` bytes, which is how "more than `limit`" is known without
+knowing the size. The refusal then has two shapes, because it has two things to say: a file whose
+`stat` answered is `X is 300.0MB, too large to read at once`, and a file that lied about having no
+length is `X has more than 256.0MB, too large to read at once`. The second one is the honest form —
+the number the file gives is not the number the file has — and quoting `stat` there would have the
+tool say `is 0B` about a file that never stops.
+
+**`edit` had no ceiling at all.** It reads the whole file to change one line of it, normalizes the
+line endings into a *second* copy, then diffs the two — three or four copies of a file whose size
+nothing asked about. The same bound now refuses it, in words that name the alternative (a bash
+command that rewrites the part you need, or `write` to replace the file whole). One constant,
+`MAX_LOADED_FILE_BYTES` in `tools/mod.rs`, because a bound on one of the two file tools and not the
+other is a bound on the tool people happen to use rather than on the memory Tau uses.
+
+`read_prefix` allocated `Vec::with_capacity(limit)` before reading, which was harmless while the only
+caller passed 64 KB for the image sniff. Reusing it as the whole-file path would have made every
+`read` of a two-line file reserve 256 MB up front. The buffer grows as it is filled.
+
+Four tests: `read_capped` on `/dev/zero` stops at one past the bound (Unix, since that is where the
+file that reports no length lives); a sparse file 1 byte over the bound is refused by `read` *with*
+its size and by `edit` with what to do instead, and is left byte for byte as it was — `set_len`
+claims a length without writing it, so both tests cost nothing; and `too_large`'s two shapes in the
+words they produce. The reference says the ceiling in prose and `docs.rs` pins the prose to the
+constant, once in each of the `read` and `edit` sections.
+
+Checked: `cargo test --workspace` (1274 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `python3 -c "open('big.log','wb').truncate(300<<20)"` then `tau -p "edit big.log"` — it is
+refused, named, and pointed at bash. Before this, the same file made `edit` ask for a gigabyte.

@@ -628,6 +628,9 @@ fn the_documented_figures_are_the_ones_in_the_code() {
     assert!(tools.contains("2,000 lines or 50 KB"));
     assert_eq!((tau_coding::tools::image::MAX_IMAGE_DIMENSION, tau_coding::tools::image::MAX_IMAGE_BYTES), (2_000, 5 * 1024 * 1024));
     assert!(tools.contains("2,000 pixels on a side or 5 MB"));
+    // The largest file the file tools load whole, which `read` and `edit` share.
+    assert_eq!(tau_coding::tools::MAX_LOADED_FILE_BYTES, 256 * 1024 * 1024);
+    assert_eq!(tools.matches("256 MB").count(), 2, "`read` and `edit` should each say the ceiling once");
     // How long the session waits for an extension and for a name.
     assert_eq!((tau_coding::session::SETTLED_GRACE.as_secs(), tau_coding::session::NAMING_GRACE.as_secs()), (3, 20));
     assert!(read("docs/guides/extensions.md").contains("An extension has three seconds for `agent_settled`"));
