@@ -892,6 +892,12 @@ fn unreadable_folder(path: &Path) -> Option<String> {
     }
 }
 
+/// The system's temporary directory, which is where the `bash` tool puts the outputs it could not
+/// keep, and which is a different directory on every machine and every test.
+fn temporary_directory() -> PathBuf {
+    std::env::temp_dir()
+}
+
 fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCode, String> {
     let mut problems = 0;
     say!("tau {}", env!("CARGO_PKG_VERSION"));
@@ -1004,6 +1010,20 @@ fn doctor(paths: &TauPaths, extensions: &[Arc<dyn Extension>]) -> Result<ExitCod
     }
     let names: Vec<&str> = extensions.iter().map(|extension| extension.name()).collect();
     say!("Extensions in this build: {}", if names.is_empty() { "none".to_owned() } else { names.join(", ") });
+
+    // The one files-in-a-place-nobody-looks-in problem Tau has. A command that prints more than a
+    // tool result keeps gets its whole output written to the system's temporary directory and never
+    // taken away, which is right -- the result names the path -- and is also how a disk runs out
+    // without anything ever having said where the space went.
+    let (logs, log_bytes) = tau_coding::tools::bash::left_behind_in(&temporary_directory());
+    if logs > 0 {
+        say!(
+            "Command output left behind: {logs} log(s) of {} in {}.",
+            tau_coding::tools::truncate::format_size(log_bytes as usize),
+            temporary_directory().display()
+        );
+        say!("  Tau does not delete these; each is the path a result named. Delete what you have read.");
+    }
 
     // A file that is there and cannot be read is refused by the writers rather than replaced. That
     // is right once, and wrong to leave unsaid: as things stand a person finds out when an install

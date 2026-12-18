@@ -5,7 +5,7 @@
 //! A timeout or a cancel stops everything the command started and not only the shell: the process
 //! group on Unix, the child's whole process tree on Windows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -210,7 +210,7 @@ impl Output {
 
     async fn log_file(&mut self) -> std::io::Result<&mut (tokio::fs::File, PathBuf)> {
         if self.log.is_none() {
-            let path = std::env::temp_dir().join(format!("tau-bash-{}.log", uuid::Uuid::new_v4().simple()));
+            let path = std::env::temp_dir().join(format!("{OUTPUT_LOG_PREFIX}{}.log", uuid::Uuid::new_v4().simple()));
             let mut options = tokio::fs::OpenOptions::new();
             options.create_new(true).write(true);
             #[cfg(unix)]
@@ -353,6 +353,42 @@ pub struct CommandRun {
     /// Where the whole output was saved when it was cut.
     pub full_output_path: Option<String>,
     pub details: Value,
+}
+
+/// The name every truncated-output log starts with, so the two ends of it -- the writing and the
+/// counting -- agree without either quoting the other.
+const OUTPUT_LOG_PREFIX: &str = "tau-bash-";
+
+/// The command outputs that were too long for a tool result, and how much room their logs take.
+///
+/// This is the one kind of file Tau writes and never removes: a command that prints more than a
+/// result keeps gets the whole of it saved beside the system's temporary directory, and the result
+/// names the path so it can be read later. `tau doctor` counts them because nothing else does --
+/// the files are in a directory nobody lists, one truncated `grep -r` at a time, and a disk that
+/// fills up from them fills up without a single message saying where the space went.
+/// The count in a directory of the caller's, which is how a test can know what it should be, and
+/// how `tau doctor` says the truth about the directory it was run in.
+pub fn left_behind_in(directory: &Path) -> (usize, u64) {
+    let Ok(entries) = std::fs::read_dir(directory) else { return (0, 0) };
+    let mut count = 0;
+    let mut bytes = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_name().to_string_lossy().starts_with(OUTPUT_LOG_PREFIX) || !path.extension().is_some_and(|kind| kind == "log") {
+            continue;
+        }
+        // A folder someone named like one of ours is not a log, and `metadata()` of a directory
+        // answers a size on some systems.
+        let Ok(metadata) = entry.metadata() else { continue };
+        if !metadata.is_file() {
+            continue;
+        }
+        // A file that cannot be measured further is still one that is there; only its size is
+        // unknown, and an empty total is more honest than leaving it out.
+        count += 1;
+        bytes += metadata.len();
+    }
+    (count, bytes)
 }
 
 /// A command that could not be started: the shell that was tried, and what it said.
@@ -603,6 +639,47 @@ mod tests {
 
     fn context() -> ToolContext {
         ToolContext::new("call", CancellationToken::new())
+    }
+
+    /// The logs are counted where they are written, and only they are counted: a directory of other
+    /// people's files, or of Tau's own temporaries that are not output logs, is not reported as
+    /// space the tool left behind.
+    #[test]
+    fn the_logs_tau_leaves_are_counted_and_nobody_elses_are() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        assert_eq!(left_behind_in(path), (0, 0), "an empty directory is not a problem to report");
+        std::fs::write(path.join("tau-bash-0123456789abcdef0123456789abcdef.log"), "x".repeat(1_000)).unwrap();
+        std::fs::write(path.join("tau-bash-fedcba9876543210fedcba9876543210.log"), "y".repeat(2_000)).unwrap();
+        // Not a log, not ours, and a folder with our prefix: none of these are command output.
+        std::fs::write(path.join("tau-notes.log"), "z".repeat(4_000)).unwrap();
+        std::fs::write(path.join("other.txt"), "z".repeat(4_000)).unwrap();
+        std::fs::create_dir(path.join("tau-bash-directory.log")).unwrap();
+        let (count, bytes) = left_behind_in(path);
+        assert_eq!((count, bytes), (2, 3_000), "the two command logs, and nothing else");
+    }
+
+    /// A truncated command writes one, which is the only way the count can be wrong: the file is
+    /// named by the result, and the count has to include the file the result just named.
+    #[tokio::test]
+    async fn a_command_whose_output_was_cut_is_counted() {
+        let directory = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = bash_tool(ToolEnv::new(directory.path()));
+        let ran = call(
+            &tool,
+            json!({"command": "for i in $(seq 1 4000); do echo line $i with enough words to be more than fifty kilobytes in total; done", "description": "Printing"}),
+            context(),
+        )
+        .await
+        .unwrap();
+        let saved = ran.details["fullOutputPath"].as_str().unwrap_or_default().to_owned();
+        assert!(!saved.is_empty(), "the result named where it put the whole output: {}", ran.details["truncation"]);
+        let (count, bytes) = left_behind_in(Path::new(&saved).parent().unwrap());
+        assert!(count >= 1, "the log just written is one of them");
+        assert!(bytes > 0, "and it has a size");
+        let _ = std::fs::remove_file(&saved);
+        let _ = scratch;
     }
 
     #[tokio::test]

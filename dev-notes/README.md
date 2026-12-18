@@ -5467,3 +5467,44 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 138. What `tau doctor` counts when nothing else does
+
+A command that prints more than a tool result keeps writes the whole of it to `tau-bash-<id>.log` in
+the system's temporary directory, names the path in the result, and leaves the file there. That is
+the design — a result may point at a log weeks later, so deleting them is not Tau's call — and
+`docs/reference/files.md` said so. It did not say, and nothing else anywhere said, *how many* there
+are, or how much room they take. A directory nobody lists is where a disk runs out without a single
+message saying where the space went, and these files are written by the one tool that runs whatever
+the model asks it to.
+
+`tau doctor` is where Tau already counts what it leaves behind: it reads the session files and names
+the damaged ones, it counts the settings this version does not read, and it lists the files that are
+there and unusable. This was the missing row of the same kind.
+
+```text
+Command output left behind: 2 log(s) of 3.4KB in /var/folders/xr/.../T.
+  Tau does not delete these; each is the path a result named. Delete what you have read.
+```
+
+The count is a report and not a fault, so it does not add to "N thing(s) need attention." and does
+not change the exit code — the test compares the two tallies to make that the case rather than the
+intent. Nothing is said when there are none, which is the rule `doctor_says_nothing_about_files_that_are_simply_not_there`
+already holds the other rows to.
+
+The writing and the counting now agree by way of one `OUTPUT_LOG_PREFIX` constant rather than two
+copies of `"tau-bash-"`. `left_behind_in` takes the directory as an argument, which is what makes the
+count testable — and the first test earns its keep by refusing three things that look like a log:
+another program's `tau-notes.log`, an unrelated file, and a directory named `tau-bash-directory.log`
+whose `metadata()` has a size on macOS.
+
+The directory is read where `doctor` runs, through `temporary_directory()`. That mattered: the first
+version of the row went into the wrong function, because `let resources = detect_protected_resources(...)`
+— my anchor — appears twice in the file, and `trust` got a report about temporary files. The CLI test
+catches it, since it is the row and not the code that is asserted.
+
+Checked: `cargo test --workspace` (1273 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`. `docs/reference/cli.md` and `docs/reference/files.md` both
+describe the row now, since the docs test reads what files.md promises about these logs.
+
+Try it: `mkdir -p /tmp/tau-demo && head -c 3500 /dev/zero > /tmp/tau-demo/tau-bash-demo.log && TMPDIR=/tmp/tau-demo tau doctor | grep left`

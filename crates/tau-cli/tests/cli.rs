@@ -168,6 +168,35 @@ fn doctor_says_when_the_sessions_folder_cannot_be_read_instead_of_counting_none(
     assert!(!report.stdout.contains("0 in this directory"), "the count was not a count: {}", report.stdout);
 }
 
+/// The last line of a doctor report: how many things it says need attention.
+fn tally(report: &str) -> Option<&str> {
+    report.lines().find(|line| line.ends_with("need attention.") || *line == "Everything looks fine.")
+}
+
+/// The truncated command outputs go to the system's temporary directory and stay there -- a
+/// result may name one weeks later, so deleting them is not Tau's call. Nothing else counts them
+/// either, and a directory nobody lists is where a disk runs out quietly.
+#[test]
+fn doctor_counts_the_command_outputs_left_behind() {
+    let sandbox = Sandbox::new();
+    let scratch = tempfile::tempdir().unwrap();
+    std::fs::write(scratch.path().join("tau-bash-aaa.log"), "x".repeat(1_000)).unwrap();
+    std::fs::write(scratch.path().join("tau-bash-bbb.log"), "y".repeat(2_500)).unwrap();
+    let with_logs = sandbox.command(&[], &["doctor"]).env("TMPDIR", scratch.path()).env("TEMP", scratch.path()).env("TMP", scratch.path()).output().unwrap();
+    let stdout = String::from_utf8_lossy(&with_logs.stdout).into_owned();
+    assert!(stdout.contains("Command output left behind: 2 log(s) of 3.4KB"), "both numbers, added up:\n{stdout}");
+    assert!(stdout.contains("Tau does not delete"), "and says what to do about it:\n{stdout}");
+
+    // Nothing there, nothing said: this is a report and not a drum for every row to beat. And the
+    // files being there is not a fault -- leaving them is the design -- so the tally of things
+    // needing attention is the same with them and without them.
+    let empty = tempfile::tempdir().unwrap();
+    let without_logs = sandbox.command(&[], &["doctor"]).env("TMPDIR", empty.path()).env("TEMP", empty.path()).env("TMP", empty.path()).output().unwrap();
+    let quiet = String::from_utf8_lossy(&without_logs.stdout).into_owned();
+    assert!(!quiet.contains("Command output left behind"), "an empty temporary directory is not news: {quiet}");
+    assert_eq!(tally(&stdout), tally(&quiet), "the logs are a report, not a problem");
+}
+
 #[test]
 fn doctor_says_nothing_about_files_that_are_simply_not_there() {
     // A first run has no providers file, no sessions folder and no extensions record. Crying wolf
