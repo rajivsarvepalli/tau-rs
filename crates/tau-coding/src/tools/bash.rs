@@ -380,12 +380,14 @@ impl SpawnError {
     }
 }
 
-/// What `spawn` said, in the words that name what is actually absent. Only a "no such file or
-/// directory" from a directory that really is gone is re-blamed on the directory; every other
-/// failure keeps naming the shell, which is the thing that was not found.
+/// What `spawn` said, in the words that name what is actually absent.
+///
+/// The directory is asked, not the error code: a missing working directory is `NotFound` on Unix
+/// and os error 267, "The directory name is invalid", on Windows, and the two are the same fact.
+/// When the directory is there, the message keeps naming the shell, which is then the thing that
+/// was not found.
 fn spawn_error(cwd: &std::path::Path, program: PathBuf, source: std::io::Error) -> SpawnError {
-    let gone = source.kind() == std::io::ErrorKind::NotFound && !cwd.is_dir();
-    SpawnError { program, source, missing_cwd: gone.then(|| cwd.to_path_buf()) }
+    SpawnError { program, source, missing_cwd: (!cwd.is_dir()).then(|| cwd.to_path_buf()) }
 }
 
 /// A command that is running, and the guard for its process group.
@@ -690,10 +692,11 @@ mod tests {
         assert!(error.message.contains("description: missing required property"), "{}", error.message);
     }
 
-    /// A working directory that is gone and a shell that is gone arrive from `spawn` as the same
-    /// error, and only one of them means "install bash". A session whose directory was deleted
-    /// underneath it -- a scratch folder cleaned up, a worktree removed, a drive unmounted -- read
-    /// as a machine with no shell in it, which is a wilder thing to be told than the truth.
+    /// A working directory that is gone and a shell that is gone arrive from `spawn` as one error
+    /// -- the same message on Unix, and on Windows a different code for the same fact -- and only
+    /// one of them means "install bash". A session whose directory was deleted underneath it (a
+    /// scratch folder cleaned up, a worktree removed, a drive unmounted) read as a machine with no
+    /// shell in it, which is a wilder thing to be told than the truth.
     #[tokio::test]
     async fn a_working_directory_that_is_gone_names_the_directory() {
         let directory = tempfile::tempdir().unwrap();
@@ -703,7 +706,17 @@ mod tests {
         let tool = bash_tool(ToolEnv::new(&gone));
         let error = call(&tool, json!({"command": "true", "description": "Nothing"}), context()).await.unwrap_err();
         assert!(error.message.contains(&gone.display().to_string()), "the message names the directory: {}", error.message);
-        assert!(!error.message.contains("/bin/bash") && !error.message.contains("cmd.exe"), "it does not blame the shell: {}", error.message);
+        assert!(error.message.starts_with("could not run in "), "not the shell: {}", error.message);
+    }
+
+    /// The other half: where the directory is, the shell is what is named. A machine that has
+    /// genuinely lost its `bash` must not be told about a directory that is fine.
+    #[test]
+    fn a_missing_shell_in_a_real_directory_still_names_the_shell() {
+        let error = spawn_error(std::path::Path::new("/"), "no-such-shell-xyz".into(), std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"));
+        assert!(error.to_string().starts_with("could not start no-such-shell-xyz"), "{error}");
+        let error = spawn_error(std::path::Path::new("/nothing/here/at/all"), "bash".into(), std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"));
+        assert!(error.to_string().starts_with("could not run in "), "{error}");
     }
 
     #[tokio::test]

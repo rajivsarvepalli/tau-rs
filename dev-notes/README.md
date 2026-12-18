@@ -5495,9 +5495,12 @@ could not start /bin/bash: No such file or directory (os error 2)
 
 …from a session whose working directory had been deleted underneath it — a scratch folder cleaned
 up, a worktree removed, a drive unmounted. The claim in the message is about a program that is
-exactly where it always was. `SpawnError` carries `missing_cwd` now, and the re-blame happens only
-when the error is `NotFound` *and* the directory really is not there, so a machine that has lost its
-shell is still told about its shell.
+exactly where it always was. `SpawnError` carries `missing_cwd` now, and the directory is *asked*
+rather than the error code read. That last part is a Windows catch: the first version tested
+`source.kind() == NotFound`, which holds on Unix and not there — Windows answers os error 267, "The
+directory name is invalid" — so the test passed on macOS and Linux and failed on the third platform
+the suite runs on. A message that depends on which code a platform chose for "not there" is right by
+accident. Where the directory is, the shell is still what gets named.
 
 The interesting part of the tests is what they do *not* assert. `File not found` is still pinned for
 a missing file and for a dangling link — that wording is load-bearing for a model deciding whether
