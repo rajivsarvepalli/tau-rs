@@ -95,15 +95,108 @@ static FILE_LOCKS: OnceLock<FileLocks> = OnceLock::new();
 
 /// The lock that serializes `write` and `edit` calls on one file within this process.
 pub(crate) fn file_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let locks = FILE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Arc::clone(locks.entry(key).or_default())
+    Arc::clone(locks.entry(lock_key(path)).or_default())
+}
+
+/// One file's name for the lock: the part of the path that exists on disk, resolved, with the
+/// rest of it applied to that.
+///
+/// `canonicalize` answers for a file that exists. A file about to be created does not, and the
+/// fallback was the argument as written -- so `write("notes.md")` and `write("notes/../notes.md")`,
+/// which are one file and are often asked for in the same answer, took two locks and ran at the
+/// same time. Creating a file is exactly when two calls naming it are likely, which is when the
+/// lock that exists to serialize them did not.
+///
+/// The unresolved part is also folded to lower case. On a file system that ignores case -- the
+/// default on macOS, and Windows -- the two spellings *are* one file, and there is nothing to
+/// look up yet to say so. A lock held across two files that turn out to be different costs one
+/// command waiting; a lock missed on one file costs a write nobody asked for.
+fn lock_key(path: &Path) -> PathBuf {
+    // `components`, not `parent` and `file_name`: the latter two answer `None` for a path that ends
+    // in `..`, which is exactly the spelling this is about.
+    let parts: Vec<std::path::Component<'_>> = path.components().collect();
+    let mut depth = parts.len();
+    let mut key = loop {
+        let prefix: PathBuf = parts[..depth].iter().collect();
+        match prefix.canonicalize() {
+            Ok(resolved) => break resolved,
+            Err(_) if depth > 0 => depth -= 1,
+            // Nothing in this path is on disk, so there is nothing to resolve it against. This is
+            // the answer the fallback always gave.
+            Err(_) => return path.to_path_buf(),
+        }
+    };
+    for part in &parts[depth..] {
+        use std::path::Component as C;
+        match part {
+            C::ParentDir => {
+                key.pop();
+            }
+            C::Normal(name) => key.push(name.to_string_lossy().to_lowercase()),
+            // `CurDir` says nothing, and a root or a Windows prefix is already in what was
+            // resolved; anything else this version of `Component` can hold says nothing either.
+            _ => {}
+        }
+    }
+    key
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lock is what makes `write` and `edit` on one file take turns, and it is keyed by path.
+    /// Two spellings of one path are one file, and a file that does not exist yet could not be
+    /// canonicalized -- which is the case the lock most needs to cover, since two calls that
+    /// create the same file are the calls that race.
+    #[test]
+    fn two_names_for_one_file_are_one_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let key = |name: &str| lock_key(&path.join(name));
+
+        assert_eq!(key("notes.md"), key("sub/../notes.md"), "a directory that is not there yet is no reason for two locks");
+        assert_eq!(key("notes.md"), key("./notes.md"));
+        // A `..` that lands inside a directory that is not there yet still says which directory:
+        // this is the same file as `sub/notes.md`, and not the same as `notes.md`.
+        assert_eq!(key("sub/deeper/../notes.md"), key("sub/notes.md"));
+        assert_ne!(key("sub/deeper/../notes.md"), key("notes.md"));
+        assert_eq!(key("a/b/c.txt"), key("a/./b/c.txt"), "a `.` in the middle resolves to nothing new");
+
+        // Once the file exists the answer is the same one `canonicalize` gives, so the resolution
+        // did not change for the case that already worked.
+        std::fs::write(path.join("notes.md"), "x").unwrap();
+        assert_eq!(key("notes.md"), path.join("notes.md").canonicalize().unwrap());
+
+        // A file system that ignores case makes these one file; there is nothing on disk yet to
+        // say so, and a lock shared by two different files costs only a wait.
+        assert_eq!(key("Notes.md"), key("notes.md"));
+        // Different files keep different locks, which is the other half of the promise.
+        assert_ne!(key("one.md"), key("two.md"));
+    }
+
+    /// The lock itself, not the key: what the tools promise is that two calls naming one file take
+    /// turns, and that is only true if they are handed the same mutex.
+    #[test]
+    fn two_spellings_of_a_file_that_does_not_exist_yet_are_the_same_mutex() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let plain = file_lock(&path.join("notes.md"));
+        assert!(Arc::ptr_eq(&plain, &file_lock(&path.join("sub/../notes.md"))), "both names lock one file");
+        assert!(Arc::ptr_eq(&plain, &file_lock(&path.join("./notes.md"))));
+        assert!(!Arc::ptr_eq(&plain, &file_lock(&path.join("other.md"))), "a different file keeps its own turn");
+    }
+
+    /// A path with nothing on disk in it at all has no ancestor to resolve against. The answer is
+    /// not a panic and not every such path sharing one lock.
+    #[test]
+    fn a_path_with_nothing_on_disk_in_it_still_names_a_lock() {
+        let key = lock_key(std::path::Path::new("/no/such/place/at/all/file.txt"));
+        assert!(key.to_string_lossy().ends_with("file.txt"), "{key:?}");
+        assert_eq!(key, lock_key(std::path::Path::new("/no/such/place/at/all/./file.txt")));
+    }
 
     #[test]
     fn paths_resolve_against_the_working_directory() {

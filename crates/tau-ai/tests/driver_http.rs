@@ -31,6 +31,15 @@ fn request() -> StreamRequest {
 }
 
 #[tokio::test]
+async fn probe_redirect() {
+    let server = serve(vec![MockResponse::new(307, "text/html", "<html>moved</html>").header("location", "http://moved.example/v1/chat/completions")]).await;
+    let provider = provider(&server.url, OpenAiApi::ChatCompletions, 0);
+    let events: Vec<_> = provider.stream(request(), CancellationToken::new()).collect().await;
+    println!("PROBE EVENTS: {events:?}");
+    println!("PROBE REQUESTS: {}", server.requests().len());
+}
+
+#[tokio::test]
 async fn retries_a_transient_status_then_streams() {
     let server = serve(vec![
         MockResponse::new(503, "application/json", r#"{"error":{"message":"busy"}}"#).header("retry-after", "0"),
