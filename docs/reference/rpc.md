@@ -23,7 +23,8 @@ anthropic/claude-sonnet-5 --cwd ~/project -c`.
 - Every command gets exactly one response:
   `{"type": "response", "command": <type>, "success": true, "data": ...}` or
   `{"type": "response", "command": <type>, "success": false, "error": "..."}`.
-  A line that is not a JSON object gets a response with `"command": "parse"`.
+  A line that is not a JSON object gets a response with `"command": "parse"`, and so does a line
+  that is not UTF-8 or is longer than 16 MB; neither ends the session.
 - Everything else Tau writes is an [event](events.md), as it happens.
 - Commands run one at a time, in the order they arrive. `abort`, `abort_bash`, `steer`,
   `follow_up` and `extension_ui_response` are handled at once, also while another command is

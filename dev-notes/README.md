@@ -5467,3 +5467,45 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 137. A byte the client sent is not a reason to stop listening
+
+`serve` read the client's lines with `AsyncBufReadExt::lines()`. That iterator returns
+`Err(invalid utf-8 sequence)` for a line that is not UTF-8, and `serve` had one `?` next to it — so
+one stray byte from a client ended the RPC session:
+
+```text
+Error: invalid utf-8 sequence of 1 bytes from index 0
+```
+
+not an answer, not a closed session, and not the `session_shutdown` event the protocol says is the
+last line Tau writes. Everything after the byte was lost: the command that was already on its way,
+the run's end, the file's last entries. The client's next write got a broken pipe. A terminal that
+sent a control character into a piped session, or a script that handed Tau a file it had not
+checked, was enough — and of all the malformed input this server handles, only this one was fatal.
+`dispatch` already answers "not a JSON object", "could not parse", and "invalid command"; a line that
+is not text is the same category of thing.
+
+**The other thing the bound did not bound.** `MAX_RECORD_BYTES` was compared after
+`next_line()` returned, so a client that sends bytes without a newline is buffered in full before
+anything can say it is too long. The limit on a command was a limit on how much memory a client could
+ask Tau to hold.
+
+`read_line` reads with `fill_buf`/`consume` instead: it copies at most `limit` bytes of a line,
+discards the rest of that line rather than the newline that ends it, and returns one of four answers.
+Discarding the rest *matters* — refuse-and-stop would leave every later command unread, so one bad
+line would end the session by other means. `Received::TooLong` and `Received::NotUtf8` are kept apart
+because they are different sentences to different people: one is "I cannot read what you sent" (a
+client bug), the other is "I read it and it is wrong" (a typo in a script).
+
+Six assertions on the reader itself cover the shapes that are easy to get wrong and impossible to see
+in a happy-path test: a line over the bound followed by one that is fine; the bound counting one line
+rather than the stream; exactly at the bound not being over it; a last line with no newline after it,
+which was still sent to be read; and empty input answering `End` twice rather than hanging.
+
+Checked: `cargo test --workspace` (1273 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`. The reference page's protocol section now says what happens to
+those two kinds of line.
+
+Try it: `printf '\\xff\\xfe\\n{"type":"get_session_stats","id":"x"}\\n' | tau --mode rpc` — before,
+the second line was never answered and the exit was an error.
