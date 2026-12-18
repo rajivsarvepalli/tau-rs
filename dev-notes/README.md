@@ -5467,3 +5467,49 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 139. Two doc comments were left on the wrong item
+
+Two commits added an item at the same line of `harness/library/mod.rs` where another had already put a
+doc comment. Git merged those silently — an added item after an unchanged `///` line is not a conflict —
+and the result was a file where one item's documentation began with a sentence about something else, and
+the something else had lost its own:
+
+```rust
+/// The index lines, best first: held-and-used entries, then the rest, each group alphabetical.
+/// What one edit in a step did, as the reflector judged it from the trajectories.
+pub enum Verdict { ... }
+
+/// What a step did to the library: an entry that was cited and whose successor delivered counts as held.
+/// The slugs that are not in the library, which the caller reports rather than dying on ...
+pub fn unknown(&self, cited: &[String]) -> Vec<String> { ... }
+
+pub fn reinforce(&self, cited: &[String], delivered: bool) -> ... { ... }   // no doc at all
+```
+
+`cargo doc` renders that as written, so `Verdict`'s page opens with a sentence about index lines and
+`unknown`'s page answers a question nobody asked it. Nothing compiles differently and no test can see
+it, which is how it survived four merges. Checked against the rendered pages rather than by reading, on
+both sides:
+
+```text
+BEFORE unknown:   What a step did to the library: an entry that was cited and whose successor ...
+AFTER  unknown:   The slugs that are not in the library, which the caller reports rather than ...
+BEFORE reinforce: (nothing)
+AFTER  reinforce: What a step did to the library: an entry that was cited and whose successor ...
+```
+
+The sentences are the originals, unmoved; each was put back above the item it describes. No wording was
+rewritten, because the prose was never the problem — one of those two paragraphs is the clearest
+statement in the module of why a cited entry whose successor produced nothing is left alone rather than
+punished, and it was attached to a function that has nothing to do with it.
+
+Swept the rest of the harness tree for the same signature — a doc paragraph that names another item in
+its own file as its subject — and found nothing: the four hits there (`guard::refuse_grading_material`,
+`improve::code`, `stage::run_stage_with_tools`, `library::index_text`) are deliberate cross-references
+that read correctly in both directions.
+
+Checked: `cargo test --workspace` (1270 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`, and `cargo doc -p tau-coding --no-deps` compared before and after.
+
+Try it: `cargo doc -p tau-coding --no-deps && open target/doc/tau_coding/harness/library/enum.Verdict.html`

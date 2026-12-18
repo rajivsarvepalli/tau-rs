@@ -650,10 +650,6 @@ impl Library {
         out
     }
 
-    /// What a step did to the library: an entry that was cited and whose successor delivered counts
-    /// as held. A cited entry whose successor produced nothing is left untouched rather than
-    /// punished — one bad task is not a refutation, which is the same standard the step applies to a
-    /// proposal.
     /// The slugs that are not in the library, which the caller reports rather than dying on: a step
     /// that ran and cited a name it invented has still run, and the invention is a fact about the
     /// step rather than a reason to lose it.
@@ -661,6 +657,10 @@ impl Library {
         cited.iter().filter(|slug| self.get(slug).is_none()).cloned().collect()
     }
 
+    /// What a step did to the library: an entry that was cited and whose successor delivered counts
+    /// as held. A cited entry whose successor produced nothing is left untouched rather than
+    /// punished — one bad task is not a refutation, which is the same standard the step applies to a
+    /// proposal.
     pub fn reinforce(&self, cited: &[String], delivered: bool) -> Result<Vec<String>, String> {
         if cited.is_empty() {
             return Ok(Vec::new());
@@ -697,7 +697,6 @@ pub fn cited_in(notes: &[String]) -> Vec<String> {
     seen
 }
 
-/// The index lines, best first: held-and-used entries, then the rest, each group alphabetical.
 /// What one edit in a step did, as the reflector judged it from the trajectories.
 ///
 /// Prompt 6 makes this a first-class artifact, beside the experience entry and for a reason: the adopted
@@ -905,6 +904,7 @@ fn cue(text: &str) -> Option<String> {
     None
 }
 
+/// The index lines, best first: held-and-used entries, then the rest, each group alphabetical.
 fn index_lines(entries: &[(Entry, bool)]) -> Vec<String> {
     let mut by: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     let mut sorted: Vec<&(Entry, bool)> = entries.iter().collect();
