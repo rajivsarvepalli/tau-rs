@@ -27,6 +27,13 @@ pub enum ImageSupport {
     Unsupported,
 }
 
+/// The largest file the file tools will hold in memory at once.
+///
+/// `read` refuses anything over it and `edit` refuses it too, because an edit loads the whole file
+/// to change a line of it and then writes the whole file back. A bound on one without a bound on the
+/// other is a bound on the tool people happen to use and not on the memory Tau uses.
+pub const MAX_LOADED_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// What the tools work against. Shared by the tools of one session and updated by it, so a
 /// model switch changes how `read` treats images without rebuilding the tools.
 #[derive(Debug, Clone)]

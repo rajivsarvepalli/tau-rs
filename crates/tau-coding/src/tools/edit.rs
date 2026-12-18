@@ -6,7 +6,8 @@ use similar::{ChangeTag, TextDiff};
 use tau_agent::{AgentTool, AgentToolResult, ToolContext, ToolError};
 use tau_ai::JsonObject;
 
-use crate::tools::{ToolEnv, file_lock};
+use crate::tools::truncate::format_size;
+use crate::tools::{MAX_LOADED_FILE_BYTES, ToolEnv, file_lock};
 
 const BOM: char = '\u{feff}';
 /// Unchanged lines shown around each change in the display diff.
@@ -307,6 +308,21 @@ pub fn edit_tool(env: ToolEnv) -> AgentTool {
                 if path.is_dir() {
                     return Err(ToolError::new(format!("Could not edit file: {shown}. Path is a directory.")));
                 }
+                // An edit reads the whole file, changes a piece of it and writes the whole file
+                // back, so it holds the same ceiling `read` does. Without one, editing a log that
+                // grew past the machine costs the machine.
+                if let Ok(metadata) = tokio::fs::metadata(&path).await {
+                    let size = metadata.len();
+                    if size > MAX_LOADED_FILE_BYTES {
+                        return Err(ToolError::new(format!(
+                            "Could not edit file: {shown}. It is {}, which is more than the {} an edit loads into memory to \
+                             change part of it. Change it with a bash command that rewrites the part you need, or replace \
+                             the file whole with write.",
+                            format_size(size as usize),
+                            format_size(MAX_LOADED_FILE_BYTES as usize)
+                        )));
+                    }
+                }
                 let lock = file_lock(&path);
                 let _guard = lock.lock().await;
                 let bytes = tokio::fs::read(&path)
@@ -577,5 +593,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "A\nB\n");
         let error = run(&tool, json!({"path": "missing.txt", "edits": [{"oldText": "a", "newText": "b"}]})).await.unwrap_err();
         assert!(error.message.ends_with("File not found."), "{}", error.message);
+    }
+
+    /// `read` will not load a file past the bound and `edit` had no bound at all, so the tool that
+    /// loads the whole file *twice* -- once to change it, once to diff it -- was the one that would
+    /// try. An edit of a log that grew past the machine costs the machine.
+    #[tokio::test]
+    async fn a_file_bigger_than_the_bound_is_not_edited_and_says_why() {
+        let directory = tempfile::tempdir().unwrap();
+        // Sparse, so the test claims a size without writing it.
+        let path = directory.path().join("huge.log");
+        std::fs::File::create(&path).unwrap().set_len(MAX_LOADED_FILE_BYTES + 1).unwrap();
+        let tool = edit_tool(ToolEnv::new(directory.path()));
+        let error = run(&tool, json!({"path": "huge.log", "edits": [{"oldText": "x", "newText": "y"}]})).await.unwrap_err();
+        assert!(error.message.contains("256.0MB"), "{}", error.message);
+        assert!(error.message.contains("replace"), "it says what to do instead: {}", error.message);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_LOADED_FILE_BYTES + 1, "nothing was written");
     }
 }

@@ -8,12 +8,10 @@ use tau_ai::ContentBlock;
 
 use crate::tools::image::{MAX_SOURCE_IMAGE_BYTES, image_family, process_image, supported_mime, unsupported_reason};
 use crate::tools::truncate::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_OUTPUT_LINES, TruncatedBy, format_size, split_lines, truncate_head};
-use crate::tools::{ImageSupport, ToolEnv};
+use crate::tools::{ImageSupport, MAX_LOADED_FILE_BYTES, ToolEnv};
 
 /// Bytes read to recognize an oversized image without loading it.
 const IMAGE_SNIFF_BYTES: usize = 64 * 1024;
-/// Larger text files are not loaded; the model is told to read a part with the shell.
-const MAX_TEXT_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct ReadArgs {
@@ -29,10 +27,32 @@ fn omitted_image(path: &str, mime_type: &str, bytes: u64, reason: &str) -> Agent
         .with_details(json!({"path": path, "sourceMimeType": mime_type, "bytes": bytes}))
 }
 
-async fn read_prefix(path: &std::path::Path, limit: usize) -> std::io::Result<Vec<u8>> {
+/// The refusal for a file with more bytes in it than the tools will hold.
+///
+/// `bytes` is what `stat` reported, when it had a number to report. A file that reported none is
+/// named without a size, because the size it reports is not the size it has.
+fn too_large(shown: &str, requested: &str, bytes: Option<usize>) -> ToolError {
+    let measured = match bytes {
+        Some(bytes) => format!("{shown} is {}", format_size(bytes)),
+        None => format!("{shown} has more than {}", format_size(MAX_LOADED_FILE_BYTES as usize)),
+    };
+    ToolError::new(format!("{measured}, too large to read at once. Use bash to read part of it, for example: sed -n '1,200p' {requested}"))
+}
+
+/// At most `limit + 1` bytes of a file, so that "it has more than `limit`" is seen without
+/// trusting the size the file reports for itself.
+///
+/// `metadata.len()` is the length of a *regular* file. For a FIFO, a character device, or most of
+/// `/proc` it is 0, which does not mean empty: it means there is no length to report. `/dev/zero`
+/// answers a read with as many bytes as are asked for and never reaches the end, so a bound taken
+/// from `stat` is no bound at all there, and `tokio::fs::read` would go on until the process was
+/// out of memory. The bound belongs on the read.
+async fn read_capped(path: &std::path::Path, limit: usize) -> std::io::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
-    let mut buffer = Vec::with_capacity(limit);
-    tokio::fs::File::open(path).await?.take(limit as u64).read_to_end(&mut buffer).await?;
+    // Not `with_capacity(limit)`: the limit is the largest file Tau will hold, and a two-line file
+    // would reserve all of it.
+    let mut buffer = Vec::new();
+    tokio::fs::File::open(path).await?.take((limit as u64) + 1).read_to_end(&mut buffer).await?;
     Ok(buffer)
 }
 
@@ -150,26 +170,30 @@ pub fn read_tool(env: ToolEnv) -> AgentTool {
                 }
                 let size = metadata.len();
                 if size > MAX_SOURCE_IMAGE_BYTES as u64 {
-                    let prefix = read_prefix(&path, IMAGE_SNIFF_BYTES).await?;
+                    let prefix = read_capped(&path, IMAGE_SNIFF_BYTES).await?;
                     if let Some(family) = image_family(&prefix) {
                         let reason = unsupported_reason(&prefix).map(str::to_owned).unwrap_or_else(|| {
                             format!("source is {}, exceeding the {} processing limit", format_size(size as usize), format_size(MAX_SOURCE_IMAGE_BYTES))
                         });
                         return Ok(omitted_image(&shown, family, size, &reason));
                     }
-                    if size > MAX_TEXT_FILE_BYTES {
-                        return Err(ToolError::new(format!(
-                            "{shown} is {}, too large to read at once. Use bash to read part of it, for example: \
-                             sed -n '1,200p' {}",
-                            format_size(size as usize),
-                            arguments.path
-                        )));
+                    if size > MAX_LOADED_FILE_BYTES {
+                        return Err(too_large(&shown, &arguments.path, Some(size as usize)));
                     }
                 }
-                let data = tokio::fs::read(&path).await.map_err(|error| ToolError::new(format!("Could not read {shown}: {error}")))?;
+                let data =
+                    read_capped(&path, MAX_LOADED_FILE_BYTES as usize).await.map_err(|error| ToolError::new(format!("Could not read {shown}: {error}")))?;
+                // What was actually loaded, which is the only size worth quoting for a file whose
+                // `stat` reported none.
+                let loaded = data.len() as u64;
+                if data.len() as u64 > MAX_LOADED_FILE_BYTES {
+                    // Either a file genuinely bigger than the bound, which `stat` may have reported
+                    // already, or one that reported nothing and went on for as long as it was read.
+                    return Err(too_large(&shown, &arguments.path, None));
+                }
                 if let Some(reason) = unsupported_reason(&data) {
                     let family = image_family(&data).unwrap_or("image");
-                    return Ok(omitted_image(&shown, family, size, reason));
+                    return Ok(omitted_image(&shown, family, size.max(loaded), reason));
                 }
                 if let Some(mime_type) = supported_mime(&data) {
                     return Ok(read_image(&env, &shown, data, mime_type).await);
@@ -178,7 +202,7 @@ pub fn read_tool(env: ToolEnv) -> AgentTool {
                     ToolError::new(format!(
                         "{shown} is neither UTF-8 text nor a supported image ({}). Use bash to inspect it, for example: \
                          file {}",
-                        format_size(size as usize),
+                        format_size(size.max(loaded) as usize),
                         arguments.path
                     ))
                 })?;
@@ -300,5 +324,41 @@ mod tests {
         let result = run(&tool, json!({"path": "shot.dat"})).await.unwrap();
         assert_eq!(result.content.len(), 1, "no image block for a text-only model");
         assert!(result.text_content().contains("[Image omitted: current model does not support image input."));
+    }
+
+    /// The bound is on the bytes read, not on what the file says about itself: `metadata.len()` is
+    /// 0 for a FIFO, a character device and most of `/proc`, and `/dev/zero` goes on for as long as
+    /// anything asks it for more. This is the call `read` makes, at the size of the bound rather
+    /// than at 256 MB.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_reports_no_size_is_still_read_only_so_far() {
+        let bytes = read_capped(std::path::Path::new("/dev/zero"), 4096).await.unwrap();
+        assert_eq!(bytes.len(), 4097, "one past the bound is how past the bound is known");
+        assert!(bytes.iter().all(|byte| *byte == 0));
+    }
+
+    /// A file whose `stat` reports the truth is refused before it is loaded, and says how big it is.
+    #[tokio::test]
+    async fn a_file_bigger_than_the_bound_is_refused_and_says_its_size() {
+        let directory = tempfile::tempdir().unwrap();
+        // Sparse: `set_len` claims the length without writing the bytes, so the test costs nothing.
+        let file = std::fs::File::create(directory.path().join("huge.txt")).unwrap();
+        file.set_len(MAX_LOADED_FILE_BYTES + 1).unwrap();
+        let tool = read_tool(ToolEnv::new(directory.path()));
+        let error = run(&tool, json!({"path": "huge.txt"})).await.unwrap_err();
+        assert!(error.message.contains("too large to read at once"), "{}", error.message);
+        assert!(error.message.contains("256.0MB"), "{}", error.message);
+        assert!(error.message.contains("sed -n '1,200p' huge.txt"), "it says what to do instead: {}", error.message);
+    }
+
+    #[test]
+    fn the_refusal_names_a_size_only_when_the_file_had_one() {
+        // The refusal cannot say "it is 0B", which is what `stat` reported, when the file went on
+        // for longer than the bound: the number it gives is not the number it has.
+        let shown = too_large("/dev/zero", "/dev/zero", None).message;
+        assert!(shown.contains("has more than 256.0MB, too large to read at once"), "{shown}");
+        let shown = too_large("big.log", "big.log", Some(300 * 1024 * 1024)).message;
+        assert!(shown.contains("big.log is 300.0MB, too large to read at once"), "{shown}");
     }
 }
