@@ -136,8 +136,11 @@ serving route, the driver reroutes the repeat to another one and says so in the 
 Two framings, chosen per provider:
 
 - **Server-sent events.** The format as written — `event` and `data` fields, a blank line dispatches,
-  `:` comments, LF or CRLF — with two tolerances real servers need: empty or blank data frames are
-  dropped, and a server that forgets the blank line between two JSON events still yields two events.
+  `:` comments, a line ending of CRLF, LF or a bare CR, and a byte-order mark at the head of the
+  stream ignored — with two tolerances real servers need: empty or blank data frames are dropped, and
+  a server that forgets the blank line between two JSON events still yields two events. A line longer
+  than 16 MB, or one event that never gets its blank line, is refused rather than buffered: the
+  server chooses how much to send before either, and the alternative is to hold it.
 - **AWS event-stream frames**, for Bedrock: total length, headers length, a CRC32 of those eight
   bytes, the headers, the payload, and a CRC32 of everything before it, all big-endian. A frame
   larger than 16 MB is refused rather than buffered.

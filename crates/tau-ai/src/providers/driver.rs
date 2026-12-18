@@ -215,6 +215,7 @@ fn run_inner<P: StreamParser + 'static>(call: Call<P>, signal: CancellationToken
                                         SseNext::Failed(message) => {
                                             break Outcome::retryable(format!("Provider stream interrupted: {message}"));
                                         }
+                                        SseNext::Malformed(message) => break Outcome::failed(message),
                                         SseNext::Cancelled => {
                                             builder.abort(&mut out);
                                             for event in out { yield event; }

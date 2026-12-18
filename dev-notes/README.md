@@ -5467,3 +5467,54 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 131. A line the server never ends is refused, not held
+
+`SseDecoder::feed` appended every chunk to `self.buffer` and trimmed only at a `\n`. Nothing bounded
+`self.buffer`, and nothing bounded `self.data` either, so how much memory Tau holds for one
+in-flight model request was decided by whoever answered the request. The AWS event-stream decoder
+eight files away has had a 16 MB frame ceiling from the beginning, with the sentence "a frame larger
+than 16 MB is refused rather than buffered" in the internals page. SSE had the same shape of buffer
+and no ceiling at all.
+
+Two ways to reach it, both from the *format* rather than from anything hostile:
+
+- **A body with no newline in it.** A provider, a proxy or a `tau login local --url` endpoint that
+  sends `data: {` and then dribbles, or that ends its lines with a bare `\r` — which the SSE grammar
+  allows and this decoder never split on. `DEFAULT_READ_TIMEOUT` bounds *silence*, not volume, so a
+  server sending one byte a second grows the buffer for as long as it likes and nothing is ever
+  dispatched, because dispatching needs a line ending.
+- **A stream of `data:` lines that never parse.** `pending_is_complete_json` re-joined and
+  re-parsed every pending line for every line that arrived, which is quadratic in a buffer that was
+  itself unbounded.
+
+Three things changed, in one file:
+
+**The two holds have a ceiling**, 16 MB each — the same number as the AWS framing, because it is the
+same promise. Passing it is `SseLimit::Line` or `SseLimit::Event` and arrives at the driver as
+`SseNext::Malformed`, which is **not retried**: `Outcome::failed`, not `Outcome::retryable`. A stream
+that produced a 16 MB line will produce it again, and the retry budget is not the place to discover
+that. The end-to-end test asserts both halves — the message and `requests().len() == 1`.
+
+**A bare CR ends a line.** `feed` now splits on CRLF, LF *or* CR, which is the grammar; and a CR that
+is the last byte of a chunk is held, because the next byte decides whether it is a line ending or the
+front of a CRLF. Reading a CR-only stream as one endless line and reading it as a stream of lines are
+different programs, and the tests say so: `["data: one\r", "\ndata: two…"]` is still *one* event with
+two data lines, exactly as the LF stream that means the same thing.
+
+**A byte-order mark at the head of the stream is not a field name.** Kept, the first line's field is
+`data` rather than `data`, so that line is dropped — and for a stream whose only event is
+`data: [DONE]`, that is an answer that never came, retried, then reported as a truncated stream. The
+mark can arrive in three pieces across three chunks, which is why `at_start` waits for all three
+bytes before deciding, and gives up the moment what arrived cannot be them.
+
+The re-parse is guarded by the cheapest test that is also correct: a JSON object or array ends with
+`}` or `]`, so a line that ends neither cannot have *completed* what is pending, and nothing is
+parsed. 2,000 `data:` lines that will never parse used to parse the whole of what was held, 2,000
+times.
+
+Checked: `cargo test --workspace` (1277 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `printf 'data: {'` forever on a local port and point a local provider at it — before, `tau`
+grew; now the run ends with "16777216 bytes of one line without an end, past the 16.0MB limit".
