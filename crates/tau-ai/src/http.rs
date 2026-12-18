@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -128,6 +128,11 @@ pub enum Sent {
     Cancelled,
 }
 
+/// The most of a failed response is kept. An error page from whatever is between here and the
+/// provider can be any size the person who configured it chose, and the whole of it is read before
+/// the first thousand characters of it are shown.
+const MAX_FAILURE_BODY_BYTES: usize = 1024 * 1024;
+
 /// Send a request, stopping early when `signal` is cancelled.
 pub async fn send(request: reqwest::RequestBuilder, signal: &CancellationToken) -> Sent {
     let response = tokio::select! {
@@ -139,18 +144,67 @@ pub async fn send(request: reqwest::RequestBuilder, signal: &CancellationToken) 
         Ok(response) => response,
         Err(error) => return Sent::Transport(transport_message(error)),
     };
-    let status = response.status().as_u16();
-    if status < 400 {
+    let status = response.status();
+    // Not "anything under 400". A redirect this client was told not to follow, and a 204 that
+    // carries nothing, are both responses with no answer in them, and reading one as the start of
+    // an event stream ends with "the stream ended before the response completed" -- after the same
+    // request was sent again, because a cut-short stream is worth retrying and a redirect is not.
+    if status.is_success() {
         return Sent::Ok(response);
     }
+    let status = status.as_u16();
     let headers = response.headers().clone();
     let retry_after = headers.get(RETRY_AFTER).and_then(|value| value.to_str().ok()).and_then(parse_retry_after);
-    let body = tokio::select! {
-        biased;
-        () = signal.cancelled() => return Sent::Cancelled,
-        body = response.text() => body.unwrap_or_default(),
+    let body = match redirect_note(status, &headers) {
+        Some(note) => note,
+        None => read_failure_body(response, signal).await,
     };
     Sent::Status(HttpFailure { status, body, retry_after, headers })
+}
+
+/// Where a redirect wanted to go, which is the whole of what is worth saying about one. The page
+/// that comes with it says nothing nobody can act on, and it is not an event stream, which is what
+/// the reader would otherwise go on to try to decode. `None` when this is not a redirect, or is one
+/// with no destination to name.
+fn redirect_note(status: u16, headers: &HeaderMap) -> Option<String> {
+    if !(300..400).contains(&status) {
+        return None;
+    }
+    Some(match headers.get(LOCATION).and_then(|value| value.to_str().ok()) {
+        Some(location) => format!("redirected to {location}"),
+        None => "redirected with no destination to name".to_owned(),
+    })
+}
+
+/// The body of a failed response, to a bound, in the words that say whether it arrived.
+///
+/// A body that could not be read is not an empty one: an empty `429` has nothing to say and looks
+/// the same here as one whose `quota exceeded` was lost on the way, and the second one is a
+/// permanent error the first reading will retry.
+async fn read_failure_body(response: reqwest::Response, signal: &CancellationToken) -> String {
+    let mut body = Body::new(response);
+    let mut kept: Vec<u8> = Vec::new();
+    let mut lost = None;
+    loop {
+        if kept.len() >= MAX_FAILURE_BODY_BYTES {
+            break;
+        }
+        match body.next(signal).await {
+            Chunk::Data(bytes) => kept.extend_from_slice(&bytes),
+            Chunk::End => break,
+            Chunk::Failed(message) => {
+                lost = Some(message);
+                break;
+            }
+            Chunk::Cancelled => break,
+        }
+    }
+    let mut text = String::from_utf8_lossy(&kept).into_owned();
+    if let Some(message) = lost {
+        // Kept apart from a body that simply was not there, so the reader can tell the two apart.
+        text.push_str(&format!("{}(the response body did not arrive: {message})", if text.is_empty() { "" } else { "\n" }));
+    }
+    text
 }
 
 /// Describe a transport failure without the request URL, which can carry secrets in its query.
@@ -356,6 +410,20 @@ mod tests {
         assert_eq!(normalize_proxy_url("socks://127.0.0.1:1080"), "socks5://127.0.0.1:1080");
         assert_eq!(normalize_proxy_url("SOCKS://h:1"), "socks5://h:1");
         assert_eq!(normalize_proxy_url("socks5h://h:1"), "socks5h://h:1");
+    }
+
+    #[test]
+    fn a_redirect_is_named_by_where_it_pointed() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(redirect_note(200, &headers), None, "an answer is not a redirect");
+        assert_eq!(redirect_note(500, &headers), None, "and neither is a failure with a body to read");
+        assert_eq!(redirect_note(307, &headers).as_deref(), Some("redirected with no destination to name"));
+        headers.insert(LOCATION, HeaderValue::from_static("https://moved.example/v1"));
+        assert_eq!(redirect_note(301, &headers).as_deref(), Some("redirected to https://moved.example/v1"));
+        // A destination that is not UTF-8 is not worth putting in a message; the status is.
+        let mut odd = HeaderMap::new();
+        odd.insert(LOCATION, HeaderValue::from_bytes(&[0xF0, 0x28, 0x8C, 0x28]).unwrap());
+        assert_eq!(redirect_note(302, &odd).as_deref(), Some("redirected with no destination to name"));
     }
 
     #[tokio::test]

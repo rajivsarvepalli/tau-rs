@@ -30,6 +30,38 @@ fn request() -> StreamRequest {
     StreamRequest { model: "m1".into(), system: "be brief".into(), messages: vec![UserMessage::new("hi").into()], ..Default::default() }
 }
 
+/// A redirect is not an answer. Reading one as the start of an event stream said so as "the stream
+/// ended before the response completed" -- and then asked for the same bytes again, because a
+/// cut-short stream is worth retrying and a redirect is not. The status and the place it pointed at
+/// are the whole of what is worth saying, and neither reached the reader.
+#[tokio::test]
+async fn a_redirect_says_it_was_a_redirect_and_is_not_asked_for_again() {
+    // With a `location` this client would follow the redirect itself, as it is configured to; one
+    // with no destination is a response that has to be answered here.
+    let server = serve(vec![MockResponse::new(307, "text/html", "<html>moved</html>")]).await;
+    let provider = provider(&server.url, OpenAiApi::ChatCompletions, 2);
+    let events: Vec<_> = provider.stream(request(), CancellationToken::new()).collect().await;
+    let Some(AssistantMessageEvent::Error { error, .. }) = events.last() else { panic!("{events:?}") };
+    let message = error.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("status 307"), "{message}");
+    assert!(message.contains("redirected"), "it says what it was: {message}");
+    assert!(!message.contains("ended before"), "and does not blame the stream: {message}");
+    assert_eq!(server.requests().len(), 1, "a redirect is not a reason to ask again");
+}
+
+/// A body that stops arriving is not a body that was empty. An empty `429` has nothing to say and a
+/// `429` whose `quota exceeded` was lost on the way look the same to whoever reads the message --
+/// and the second is permanent, so retrying it is a waste of the run.
+#[tokio::test]
+async fn an_error_body_that_stops_arriving_says_that_it_did() {
+    let server = serve(vec![MockResponse::new(429, "application/json", r#"{"error":{"message":"slow down"#).cut_short()]).await;
+    let provider = provider(&server.url, OpenAiApi::ChatCompletions, 0);
+    let events: Vec<_> = provider.stream(request(), CancellationToken::new()).collect().await;
+    let Some(AssistantMessageEvent::Error { error, .. }) = events.last() else { panic!("{events:?}") };
+    let message = error.error_message.as_deref().unwrap_or_default();
+    assert!(message.contains("did not arrive"), "the reader is told the body was lost: {message}");
+}
+
 #[tokio::test]
 async fn retries_a_transient_status_then_streams() {
     let server = serve(vec![
