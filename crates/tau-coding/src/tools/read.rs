@@ -8,7 +8,7 @@ use tau_ai::ContentBlock;
 
 use crate::tools::image::{MAX_SOURCE_IMAGE_BYTES, image_family, process_image, supported_mime, unsupported_reason};
 use crate::tools::truncate::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_OUTPUT_LINES, TruncatedBy, format_size, split_lines, truncate_head};
-use crate::tools::{ImageSupport, ToolEnv};
+use crate::tools::{ImageSupport, ToolEnv, shell_word};
 
 /// Bytes read to recognize an oversized image without loading it.
 const IMAGE_SNIFF_BYTES: usize = 64 * 1024;
@@ -94,9 +94,10 @@ fn read_text(raw_path: &str, shown: &str, text: &str, offset: Option<u64>, limit
 
     let output = if truncation.first_line_exceeds_limit {
         format!(
-            "[Line {first} is {}, exceeds {} limit. Use bash: sed -n '{first}p' {raw_path} | head -c {DEFAULT_MAX_OUTPUT_BYTES}]",
+            "[Line {first} is {}, exceeds {} limit. Use bash: sed -n '{first}p' {} | head -c {DEFAULT_MAX_OUTPUT_BYTES}]",
             format_size(lines[start].len()),
-            format_size(DEFAULT_MAX_OUTPUT_BYTES)
+            format_size(DEFAULT_MAX_OUTPUT_BYTES),
+            shell_word(raw_path)
         )
     } else if truncation.truncated {
         let last = first + truncation.output_lines - 1;
@@ -162,7 +163,7 @@ pub fn read_tool(env: ToolEnv) -> AgentTool {
                             "{shown} is {}, too large to read at once. Use bash to read part of it, for example: \
                              sed -n '1,200p' {}",
                             format_size(size as usize),
-                            arguments.path
+                            shell_word(&arguments.path)
                         )));
                     }
                 }
@@ -179,7 +180,7 @@ pub fn read_tool(env: ToolEnv) -> AgentTool {
                         "{shown} is neither UTF-8 text nor a supported image ({}). Use bash to inspect it, for example: \
                          file {}",
                         format_size(size as usize),
-                        arguments.path
+                        shell_word(&arguments.path)
                     ))
                 })?;
                 read_text(&arguments.path, &shown, &text, arguments.offset, arguments.limit)
@@ -250,6 +251,29 @@ mod tests {
         let error = run(&tool, json!({"path": "f.txt", "offset": 5})).await.unwrap_err();
         assert_eq!(error.message, "Offset 5 is beyond end of file (4 lines total)");
         assert_eq!(run(&tool, json!({"path": "empty.txt"})).await.unwrap().text_content(), "[File is empty.]");
+    }
+
+    /// The message names a command. That is the whole point of it, so the command has to be the one
+    /// that works -- which it was not for a file whose name contains a space.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_command_a_refusal_suggests_is_a_command_that_works() {
+        use crate::tools::bash::bash_tool;
+        let directory = tempfile::tempdir().unwrap();
+        let name = "a file.txt";
+        std::fs::write(directory.path().join(name), format!("{}\nsecond\n", "x".repeat(60 * 1024))).unwrap();
+        let reader = read_tool(ToolEnv::new(directory.path()));
+        let message = run(&reader, json!({"path": name})).await.unwrap().text_content();
+        // The whole message is one bracketed aside, so the command is what is between the
+        // invitation and the closing bracket.
+        let suggested = message.rsplit("Use bash: ").next().unwrap().trim_end_matches(']').to_owned();
+        assert!(suggested.contains("'a file.txt'"), "the path is one word: {suggested}");
+
+        let basher = bash_tool(ToolEnv::new(directory.path()));
+        let arguments: JsonObject = json!({"command": suggested, "description": "Running what read suggested"}).as_object().cloned().unwrap();
+        let ran = basher.execute(basher.check_arguments(&arguments).unwrap(), ToolContext::new("call", CancellationToken::new())).await;
+        let ran = ran.unwrap_or_else(|error| panic!("the suggested `{suggested}` failed: {}", error.message));
+        assert_eq!(ran.text_content().trim(), "x".repeat(50 * 1024), "the suggestion reads the line it names");
     }
 
     #[tokio::test]

@@ -5467,3 +5467,42 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 136. A suggested command names a path the shell can read
+
+`read` refuses a line too wide to show and says what to run instead. What it said, for
+`a file.txt`:
+
+```text
+Use bash: sed -n '1p' a file.txt | head -c 51200
+```
+
+`sed` takes that as two files: it reads `a`, fails with "No such file or directory", then reads
+`file.txt`, which does not exist either. The message is advice the model follows — it is the *only*
+way the tool offers to see that line — so every wide first line of every path with a space in it cost
+a failed `bash` call and a detour. Same for the two other messages that name a command: the
+too-large one (`sed -n '1,200p' big log.txt`) and the binary one (`file My Report.txt`).
+
+`shell_word` in `tools/mod.rs` quotes a path the POSIX way — close the quote, escape a quote, reopen
+it — but **only when it has to**. A path made of characters a shell does not treat specially is left
+exactly as it was, because that is nearly every path, the message is read often, and
+`sed -n '1p' 'src/main.rs'` is noise nobody asked for. The existing test that pins the plain form of
+the message still passes, unchanged, which is the point of that rule.
+
+The three characters that decide the set are worth naming, because the safe set is not "alphanumeric
+and slash": `-`, `.` and `_` appear in almost every filename (`Cargo.toml`, `main.rs`, `.gitignore`),
+and `+`, `@`, `%`, `=` appear in real ones and are not special to a shell. Everything else — space,
+tab, quote, `$`, backtick, `(`, `)`, `&`, `;`, `|`, `*`, `?`, `!`, `~`, `#`, non-ASCII — goes through
+the quoting. Non-ASCII needs it for no shell reason at all, but a path in a message is also something
+a person copies, and the quoted form is the one that survives.
+
+The test runs the suggestion. `the_command_a_refusal_suggests_is_a_command_that_works` takes the
+message apart at `Use bash: `, hands what is left to the real `bash` tool, and asserts it prints the
+line the message promised. That is the only kind of test for advice: the assertion is that the advice
+works, not that it contains a quote character.
+
+Checked: `cargo test --workspace` (1272 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `mkdir -p t && printf 'x%.0s' {1..60000} > "t/a file.txt" && printf '\nsecond\n' >>
+"t/a file.txt"`, then `tau -p "read t/a file.txt"` and run what it tells you to.

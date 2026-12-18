@@ -19,6 +19,25 @@ use tau_agent::AgentTool;
 
 use crate::paths::expand_user;
 
+/// The path as one word of a shell command.
+///
+/// Three of `read`'s refusals name a command to run instead, and a path with a space in it turned
+/// that advice into two arguments: `sed -n '1p' a file.txt` reads a file called `a` and then a file
+/// called `file.txt`. The model follows the suggestion, the command fails, and what was meant to be
+/// a way forward is a wrong turn with a message about it.
+///
+/// A path made of characters a shell does not treat specially is left exactly as it was, because
+/// that is nearly every path and the message is read a lot.
+pub(crate) fn shell_word(path: &str) -> String {
+    let plain = |byte: u8| matches!(byte, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'/' | b'+' | b'@' | b'%' | b'=');
+    if !path.is_empty() && path.bytes().all(plain) {
+        return path.to_owned();
+    }
+    // POSIX quoting. A single quote inside the word closes it, escapes itself, and reopens it --
+    // the one spelling that works in every shell this tool runs under.
+    format!("'{}'", path.replace('\'', r#"'\''"#))
+}
+
 /// Whether the active model can see images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageSupport {
@@ -104,6 +123,24 @@ pub(crate) fn file_lock(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_that_a_shell_would_split_is_quoted() {
+        // The common case, unchanged: the message stays as short as it was.
+        assert_eq!(shell_word("src/main.rs"), "src/main.rs");
+        assert_eq!(shell_word("docs/reference/tools.md"), "docs/reference/tools.md");
+        assert_eq!(shell_word("-dash.txt"), "-dash.txt");
+        // The case that was broken.
+        assert_eq!(shell_word("a file.txt"), "'a file.txt'");
+        assert_eq!(shell_word("report (final).md"), "'report (final).md'");
+        assert_eq!(shell_word("tabs\there"), r"'tabs<TAB>here'".replace("<TAB>", "\t"));
+        assert_eq!(shell_word("$HOME/x"), r"'$HOME/x'");
+        assert_eq!(shell_word(""), "''");
+        // A single quote inside: close, escape, reopen.
+        assert_eq!(shell_word("it's.txt"), r#"'it'\''s.txt'"#);
+        // Not a shell word, but not a shell problem either.
+        assert_eq!(shell_word("日本語/ファイル"), "'日本語/ファイル'");
+    }
 
     #[test]
     fn paths_resolve_against_the_working_directory() {
