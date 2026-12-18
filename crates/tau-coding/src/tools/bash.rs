@@ -356,11 +356,36 @@ pub struct CommandRun {
 }
 
 /// A command that could not be started: the shell that was tried, and what it said.
+///
+/// `missing_cwd` is set when the thing that is missing is the working directory rather than the
+/// shell. `spawn` reports the two identically -- "could not start /bin/bash: No such file or
+/// directory" -- because that is the call that failed, not because it knows what is absent. A
+/// session whose directory was deleted underneath it (`rm` of the scratch folder, a worktree
+/// removed, an unmounted drive) then reads as "bash is not installed", and the person goes looking
+/// for a shell that is where it always was.
 #[derive(Debug, thiserror::Error)]
-#[error("could not start {}: {source}", program.display())]
+#[error("{}", self.describe())]
 pub struct SpawnError {
     pub program: PathBuf,
     pub source: std::io::Error,
+    pub missing_cwd: Option<PathBuf>,
+}
+
+impl SpawnError {
+    fn describe(&self) -> String {
+        match &self.missing_cwd {
+            Some(cwd) => format!("could not run in {}: {}", cwd.display(), self.source),
+            None => format!("could not start {}: {}", self.program.display(), self.source),
+        }
+    }
+}
+
+/// What `spawn` said, in the words that name what is actually absent. Only a "no such file or
+/// directory" from a directory that really is gone is re-blamed on the directory; every other
+/// failure keeps naming the shell, which is the thing that was not found.
+fn spawn_error(cwd: &std::path::Path, program: PathBuf, source: std::io::Error) -> SpawnError {
+    let gone = source.kind() == std::io::ErrorKind::NotFound && !cwd.is_dir();
+    SpawnError { program, source, missing_cwd: gone.then(|| cwd.to_path_buf()) }
 }
 
 /// A command that is running, and the guard for its process group.
@@ -415,7 +440,7 @@ pub fn start_command(env: &ToolEnv, command: &str, input: Option<&str>) -> Resul
     set_non_interactive_env(&mut process);
     #[cfg(unix)]
     process.process_group(0);
-    let mut child = process.spawn().map_err(|source| SpawnError { program: program.clone(), source })?;
+    let mut child = process.spawn().map_err(|source| spawn_error(&env.cwd, program.clone(), source))?;
     if let (Some(feed), Some(mut stdin)) = (input.map(str::to_owned), child.stdin.take()) {
         tokio::spawn(async move {
             let _ = stdin.write_all(feed.as_bytes()).await;
@@ -663,6 +688,22 @@ mod tests {
         assert_eq!(quiet.text_content(), "(no output)");
         let error = call(&tool, json!({"command": "true"}), context()).await.unwrap_err();
         assert!(error.message.contains("description: missing required property"), "{}", error.message);
+    }
+
+    /// A working directory that is gone and a shell that is gone arrive from `spawn` as the same
+    /// error, and only one of them means "install bash". A session whose directory was deleted
+    /// underneath it -- a scratch folder cleaned up, a worktree removed, a drive unmounted -- read
+    /// as a machine with no shell in it, which is a wilder thing to be told than the truth.
+    #[tokio::test]
+    async fn a_working_directory_that_is_gone_names_the_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let gone = directory.path().join("was-here");
+        std::fs::create_dir(&gone).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let tool = bash_tool(ToolEnv::new(&gone));
+        let error = call(&tool, json!({"command": "true", "description": "Nothing"}), context()).await.unwrap_err();
+        assert!(error.message.contains(&gone.display().to_string()), "the message names the directory: {}", error.message);
+        assert!(!error.message.contains("/bin/bash") && !error.message.contains("cmd.exe"), "it does not blame the shell: {}", error.message);
     }
 
     #[tokio::test]

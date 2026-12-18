@@ -8,7 +8,7 @@ use tau_ai::ContentBlock;
 
 use crate::tools::image::{MAX_SOURCE_IMAGE_BYTES, image_family, process_image, supported_mime, unsupported_reason};
 use crate::tools::truncate::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_OUTPUT_LINES, TruncatedBy, format_size, split_lines, truncate_head};
-use crate::tools::{ImageSupport, ToolEnv};
+use crate::tools::{ImageSupport, ToolEnv, open_failure};
 
 /// Bytes read to recognize an oversized image without loading it.
 const IMAGE_SNIFF_BYTES: usize = 64 * 1024;
@@ -144,7 +144,7 @@ pub fn read_tool(env: ToolEnv) -> AgentTool {
             async move {
                 let path = env.resolve(&arguments.path);
                 let shown = path.display().to_string();
-                let metadata = tokio::fs::metadata(&path).await.map_err(|_| ToolError::new(format!("File not found: {shown}")))?;
+                let metadata = tokio::fs::metadata(&path).await.map_err(|error| open_failure(&shown, &error))?;
                 if metadata.is_dir() {
                     return Err(ToolError::new(format!("Path is a directory: {shown}. Use bash (ls) to list it.")));
                 }
@@ -280,6 +280,33 @@ mod tests {
         assert!(error.message.contains("neither UTF-8 text nor a supported image"), "{}", error.message);
         let error = run(&tool, json!({"path": "blob.bin", "limit": 0})).await.unwrap_err();
         assert!(error.message.contains("limit: must be at least 1"), "{}", error.message);
+    }
+
+    /// A file that could not be looked at is not a file that is not there. `metadata` failing for
+    /// any other reason than `NotFound` was reported as "File not found", and a model that believes
+    /// that writes a new file at the path -- which is how a file that is merely unreadable is
+    /// replaced by a wrong one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_that_cannot_be_opened_says_why() {
+        let directory = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("loop", directory.path().join("loop")).unwrap();
+        std::fs::write(directory.path().join("file.txt"), "one\n").unwrap();
+        std::os::unix::fs::symlink("nowhere", directory.path().join("dangling")).unwrap();
+        let tool = read_tool(ToolEnv::new(directory.path()));
+
+        let error = run(&tool, json!({"path": "loop"})).await.unwrap_err();
+        assert!(!error.message.starts_with("File not found"), "a link that names itself is not absent: {}", error.message);
+        assert!(error.message.starts_with("Could not open"), "{}", error.message);
+
+        // A path with a file in the middle of it, which is a different wrong and still not absent.
+        let error = run(&tool, json!({"path": "file.txt/next"})).await.unwrap_err();
+        assert!(!error.message.starts_with("File not found"), "{}", error.message);
+
+        // A dangling link really is the end of the line for this path: nothing is there to open,
+        // and "File not found" is the right answer and the one the model acts on.
+        let error = run(&tool, json!({"path": "dangling"})).await.unwrap_err();
+        assert_eq!(error.message, format!("File not found: {}/dangling", directory.path().display()));
     }
 
     #[tokio::test]
