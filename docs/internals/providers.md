@@ -147,6 +147,13 @@ cancellation token fires, and error text with no secrets in it. The connect time
 read timeout 120 s, meaning the longest tolerated *silence* while a response streams rather than a
 total limit; `timeout_seconds` per provider changes the second.
 
+What a response *is* decides what happens next. Only a 2xx is an answer: a redirect — which the
+router client is built not to follow, on purpose — is named by its status and its `location`, and is
+not retried, because asking again gets the same redirect. The body of a failure is read to 1 MB, and
+a body that stops arriving says so in the message rather than arriving empty: an empty `429` has
+nothing to say, and a `429` whose `quota exceeded` was lost on the way is a permanent error that must
+not be retried.
+
 `tau-ai` prints nothing and writes no log of its own. It returns events; the layers above decide what
 is shown, what is kept in the session, and what goes to `logs/provider-errors.jsonl`.
 

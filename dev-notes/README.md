@@ -5467,3 +5467,45 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 134. A response that is not an answer says what it was
+
+`send` answered `Sent::Ok` for anything under 400. A 3xx is under 400 — and for the one client that
+is built with `Policy::none()` on purpose, the Hugging Face router, that is a response with no answer
+in it arriving as if it were one. The driver looked at its content type, found it was not
+`application/json`, and started decoding `<html>moved permanently</html>` as an event stream. No
+`data:` lines, so the body ended with nothing said, which is `ended_early()` — **retryable**, so the
+identical request was sent `max_retries` more times, and what the run reported was:
+
+```text
+Provider stream ended before the response completed
+```
+
+The status was never shown and neither was the `location`. A cut-short stream *is* worth retrying and
+a redirect is not, and the one number that distinguishes them was thrown away before anything could
+read it.
+
+`is_success()` instead of `status < 400`, and a redirect is named by where it pointed — the page that
+comes with one says nothing anybody can act on, and it is not an event stream. With no `location` to
+name, it says that. The `HttpFailure` still carries the headers, so a caller that wants to follow one
+itself can.
+
+**A body that stops arriving is not a body that was empty.** The other line in the same function read
+`body.unwrap_or_default()`, which turns "the connection was cut mid-reply" into `""`. That is not
+cosmetic: `should_retry_status(429, body)` asks whether the body says quota, and an empty one says
+nothing, so a `429 quota exceeded` whose body was lost on the way is retried until the budget runs
+out. The read is now a real read: bounded, cancellable, and it says in the message what happened to
+the bytes. The bound is 1 MB because an error page from a proxy is whatever size whoever configured
+it chose, and only the first thousand characters of it are ever shown.
+
+Three tests: `redirect_note`'s four shapes as a unit test — including a `location` that is not UTF-8,
+which is a header a server can send and not a reason to put bytes in a message; the redirect end to
+end over HTTP, asserting the message names the status, does not blame the stream, and that
+**`requests().len() == 1`**; and a `429` whose body stops arriving, asserting the reader is told the
+body was lost rather than being handed an empty one.
+
+Checked: `cargo test --workspace` (1277 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `tau models --probe` at an address that answers `301` and nothing else, and read what comes
+back.

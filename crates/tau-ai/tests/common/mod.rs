@@ -18,11 +18,13 @@ pub struct MockResponse {
     pub chunks: Vec<(Duration, Vec<u8>)>,
     /// Keep the connection open after the last chunk until the client goes away.
     pub hang: bool,
+    /// End the connection without the terminating chunk, so the body stops arriving.
+    pub cut: bool,
 }
 
 impl MockResponse {
     pub fn new(status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
-        Self { status, headers: vec![("content-type".into(), content_type.into())], chunks: vec![(Duration::ZERO, body.into())], hang: false }
+        Self { status, headers: vec![("content-type".into(), content_type.into())], chunks: vec![(Duration::ZERO, body.into())], hang: false, cut: false }
     }
 
     /// An SSE response with one `data:` line per payload, then a blank line.
@@ -38,6 +40,14 @@ impl MockResponse {
 
     pub fn hanging(mut self) -> Self {
         self.hang = true;
+        self
+    }
+
+    /// Send the chunks it was given and then hang up, leaving the body unfinished. A proxy killed
+    /// mid-reply does this, and a failed response whose body never arrived is not the same fact as
+    /// one whose body was empty.
+    pub fn cut_short(mut self) -> Self {
+        self.cut = true;
         self
     }
 }
@@ -151,6 +161,10 @@ async fn handle(mut stream: TcpStream, recorded: Arc<Mutex<Vec<RecordedRequest>>
     }
     if response.hang {
         tokio::time::sleep(Duration::from_secs(30)).await;
+        return;
+    }
+    if response.cut {
+        let _ = stream.shutdown().await;
         return;
     }
     let _ = stream.write_all(b"0\r\n\r\n").await;
