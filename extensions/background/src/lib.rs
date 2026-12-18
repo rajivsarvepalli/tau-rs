@@ -940,19 +940,27 @@ mod tests {
     #[tokio::test]
     async fn a_command_that_prints_nothing_is_not_a_hang() -> Result<(), Box<dyn std::error::Error>> {
         // The other side of the same wait: a command with nothing to say must cost the grace and no
-        // more. Asserted on elapsed time because the whole point is that the read gives up.
-        let started = Instant::now();
+        // more. Asserted on elapsed time because the whole point is that the read gives up -- but
+        // timed from the answer, not from the fixture. Building the session reads the catalog,
+        // parses the configuration and opens a session file, and on a runner with four test
+        // binaries sharing it that is the slow part of this test. The first version started the
+        // clock above `session(..)` and failed on load alone.
         let scripted = session(vec![
             FakeTurn::tool_call("bg_start", json!({"command": "true"})),
             FakeTurn::tool_call("bg_output", json!({"id": 1})),
             FakeTurn::text("read"),
         ])
         .await?;
+        let started = Instant::now();
         scripted.ask("start it and read").await?;
         let elapsed = started.elapsed();
+        // What is under test is the grace, and the span measured also contains starting a shell.
+        // The bound is therefore the grace with room for that, rather than the grace doubled: a
+        // hang here is minutes, not seconds, and the direct test of `wait_for_first_output` is
+        // where the grace itself is timed tightly.
+        assert!(elapsed < FIRST_OUTPUT_GRACE * 5 + Duration::from_secs(3), "the read waited {elapsed:?}; the grace is a moment, not a hang");
         let results = scripted.tool_results();
         assert!(results[1].0.contains("nothing"), "a silent command did not say so: {}", results[1].0);
-        assert!(elapsed < Duration::from_secs(4), "the read waited {elapsed:?}; the grace is a moment, not a hang");
         Ok(())
     }
 
