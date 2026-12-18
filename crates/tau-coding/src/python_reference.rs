@@ -260,15 +260,28 @@ fn the_four_tools_read_to_the_model_as_the_python_versions_do() {
     bounds.sort();
     assert_eq!(
         bounds,
-        ["bash command minLength=1", "bash timeout exclusiveMinimum=0", "edit edits minItems=1", "read limit minimum=1", "read offset minimum=0"]
+        [
+            "bash command minLength=1",
+            "bash timeout exclusiveMinimum=0",
+            "bash timeout maximum=86400",
+            "edit edits minItems=1",
+            "read limit minimum=1",
+            "read offset minimum=0"
+        ]
     );
     added_arguments.sort();
     assert_eq!(added_arguments, ["bash adds input"]);
     // The page as running text: a sentence may be broken over two lines there.
     let page = include_str!("../../../docs/upstream.md").split_whitespace().collect::<Vec<_>>().join(" ");
-    for said in
-        ["an offset of at least 0", "a limit of at least 1", "at least one edit", "a command that is not empty", "a timeout above 0", "an input argument"]
-    {
+    for said in [
+        "an offset of at least 0",
+        "a limit of at least 1",
+        "at least one edit",
+        "a command that is not empty",
+        "a timeout above 0",
+        "a timeout of at most a day",
+        "an input argument",
+    ] {
         assert!(page.contains(said), "docs/upstream.md does not list the bound: {said}");
     }
 }

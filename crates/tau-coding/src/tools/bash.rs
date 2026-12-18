@@ -339,6 +339,28 @@ fn seconds(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// The longest wait the `bash` tool's `timeout` can ask for: a day.
+///
+/// The number a model puts in `timeout` is not a number anyone has read. `Duration::from_secs_f64`
+/// panics on a negative, a non-finite or a too-large value, and `Instant + Duration` overflows
+/// below the largest of them, so both conversions go through [`timeout_after`] and the schema says
+/// where the top is. A day is arbitrary in itself and not in its effect: it is long enough that no
+/// command worth waiting for in the foreground is refused, and short enough that the arithmetic
+/// after it is ordinary. It is the same bound [`crate::oauth`] puts on a wait a server asks for,
+/// and for the same reason: the number is not the program's own.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(86_400);
+
+/// A requested timeout as a wait, or `None` for "no limit": never a panic, and never a wait that
+/// cannot be added to an `Instant`. A number that is not a finite, non-negative count of seconds
+/// is no limit at all, and a number over [`MAX_TIMEOUT`] is that one day rather than the refusal it
+/// is as a tool call: `run_command` is also the engine of the user's own `!command` and of
+/// extensions, which have no schema in front of their number. The `bash` tool's own schema refuses
+/// the same value, so that the model is told what to write instead.
+fn timeout_after(requested: Option<f64>) -> Option<Duration> {
+    let seconds = requested.filter(|seconds| seconds.is_finite() && *seconds >= 0.0)?.min(MAX_TIMEOUT.as_secs_f64());
+    Some(Duration::try_from_secs_f64(seconds).unwrap_or(MAX_TIMEOUT))
+}
+
 /// A finished shell command.
 #[derive(Debug, Clone)]
 pub struct CommandRun {
@@ -442,7 +464,7 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
 
-    let deadline = timeout.map(|timeout| started + Duration::from_secs_f64(timeout));
+    let deadline = timeout_after(timeout).map(|wait| started + wait);
     let mut output = Output::new();
     let mut stdout_buffer = vec![0u8; 16 * 1024];
     let mut stderr_buffer = vec![0u8; 16 * 1024];
@@ -526,7 +548,10 @@ pub async fn run_command(env: &ToolEnv, command: &str, timeout: Option<f64>, inp
 
     let exit_code = status.and_then(|status| status.code());
     let failure = if timed_out {
-        Some(format!("Command timed out after {} seconds", seconds(timeout.unwrap_or_default())))
+        // The wait that fired, which is the clamped one, not the number that was asked for: a
+        // model that asked for a year is told what it actually got.
+        let waited = timeout_after(timeout).unwrap_or_default();
+        Some(format!("Command timed out after {} seconds", seconds(waited.as_secs_f64())))
     } else if cancelled {
         Some("Command cancelled".to_owned())
     } else {
@@ -574,7 +599,7 @@ pub fn bash_tool(env: ToolEnv) -> AgentTool {
                     "type": "string",
                     "description": "Brief present-participle summary of the command's purpose, such as 'Running tests' or 'Validating and committing changes'",
                 },
-                "timeout": {"type": "number", "exclusiveMinimum": 0, "description": "Timeout in seconds (optional, no default timeout)"},
+                "timeout": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_TIMEOUT.as_secs(), "description": "Timeout in seconds (optional, no default timeout)"},
                 "input": {"type": "string", "description": "Text to send to the command's standard input, then close it. Use it to answer a prompt (a password, a y/n); omit it so the command cannot wait on the terminal."},
             },
             "required": ["command", "description"],
@@ -663,6 +688,45 @@ mod tests {
         assert_eq!(quiet.text_content(), "(no output)");
         let error = call(&tool, json!({"command": "true"}), context()).await.unwrap_err();
         assert!(error.message.contains("description: missing required property"), "{}", error.message);
+    }
+
+    /// A `timeout` is a number the model chose, and `Duration::from_secs_f64` panics on a value
+    /// too large to hold (Rust std) -- after the shell has already been started, so the panic
+    /// also leaves a command running behind a tool call that never answers. The schema refuses
+    /// one up front and says what to write instead; the conversion underneath does not care who
+    /// forgot to check.
+    #[tokio::test]
+    async fn a_timeout_too_large_for_a_duration_is_refused_and_not_a_panic() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = tool(directory.path());
+        for timeout in [1e300, f64::MAX, 1.8e19] {
+            let error = call(&tool, json!({"command": "echo hi", "description": "Nothing", "timeout": timeout}), context()).await.unwrap_err();
+            assert!(error.message.contains("timeout: must be at most 86400"), "{timeout:?}: {error:?}");
+        }
+        // Nothing was spawned for a value the schema refused, so there is no command left running
+        // behind the answer.
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        // A limit inside the range is honoured exactly as it was.
+        let error = call(&tool, json!({"command": "sleep 30", "description": "Sleeping", "timeout": 1.5}), context()).await.unwrap_err();
+        assert!(error.message.ends_with("Command timed out after 1.5 seconds"), "{error:?}");
+    }
+
+    #[test]
+    fn a_wait_that_no_instant_can_hold_is_bounded_rather_than_a_panic() {
+        // `run_command` is public: the user's own `!command` and extensions reach it with no
+        // schema between their number and the arithmetic. None of them may panic.
+        assert_eq!(timeout_after(None), None);
+        assert_eq!(timeout_after(Some(1.5)), Some(Duration::from_secs_f64(1.5)));
+        assert_eq!(timeout_after(Some(0.0)), Some(Duration::ZERO), "no time at all stops the command at once; it is not the same as no limit");
+        assert_eq!(timeout_after(Some(-3.0)), None, "a negative is not a wait");
+        assert_eq!(timeout_after(Some(f64::NAN)), None, "not a number is not a wait");
+        assert_eq!(timeout_after(Some(f64::INFINITY)), None);
+        assert_eq!(timeout_after(Some(1e300)), Some(MAX_TIMEOUT));
+        for requested in [1e300, f64::MAX, 1.8e19] {
+            // The thing that actually overflowed: an `Instant` plus a `Duration` too big for one.
+            let wait = timeout_after(Some(requested)).expect("a positive number gives a wait");
+            assert!(Instant::now().checked_add(wait).is_some(), "{requested:?} must not overflow an Instant");
+        }
     }
 
     #[tokio::test]

@@ -5467,3 +5467,54 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 128. A number that cannot be a wait, or an index, is neither
+
+Three places took a number that did not come from Tau's own code and put it through arithmetic
+that panics. Two of them are guarded against exactly this somewhere else in the same file, which is
+how they were found: `provider_runtime.rs` carries the sentence "`Duration::from_secs_f64` panics on
+a negative, non-finite or too-large value (Rust std); a provider whose settings happen to hold one
+must not take Tau down with it" above the guard, and `bedrock_provider`, sixty lines further down,
+built the same setting with the panicking call. `oauth.rs` has `bounded_secs` for the same reason.
+
+- **`timeout` on the `bash` tool.** `{"command": "true", "timeout": 1e300}` was
+  `cannot convert float seconds to Duration: value is either too big or NaN`, and `1.8e19` was
+  `overflow when adding duration to instant` — both *after* the shell had been started, so the panic
+  arrives with a command running behind a tool call that will never answer. `ProcessGroup`'s `Drop`
+  reaps it, so this is a bad result rather than a leak. `run_command` is public — the user's own
+  `!command` and extensions call it with no schema in front of their number — so the conversion
+  cannot panic at all, and the schema also says `maximum: 86400` now, because the model is told what
+  to write instead of being silently clamped. A day, which is the ceiling `oauth::bounded_secs`
+  already puts on a wait a *server* asks for.
+- **`offset` and `limit` on `read`.** `(start + limit as usize).min(total)` overflowed at
+  `{"offset": 2, "limit": 18446744073709551615}`: a panic in a debug build, and in a release one a
+  wrapped `end` below `start`, which is a slice-index panic. There is no sensible refusal here — a
+  limit past the last line *means* the rest of the file — so it clamps. The same two numbers are
+  `u64` and the line list is indexed by `usize`; `as` between them truncates on a 32-bit target, so
+  an offset of 2^32 + 1 read the first line there instead of being the beyond-the-end error it is
+  here. `usize::try_from` with a floor of `usize::MAX` makes the answer the same on both.
+- **`timeout_seconds` for a Bedrock provider.** One line in `config.toml`, and every other provider
+  read it as the default while Bedrock panicked. Both now call one `read_timeout`, so the two cannot
+  drift again; that is the part worth the change on its own.
+
+The parity fixture is why the tool's own words did not change: `the_four_tools_read_to_the_model_as
+_the_python_versions_do` compares the schema with the Python version's after stripping the bounds
+this version adds, so a bound joins the list of six and the description stays word for word what it
+was. A `maximum` in the schema is the machine-readable statement of the bound, which is where a bound
+belongs; the reference page says it in prose and `docs.rs` pins the prose to the constant.
+
+Five tests: two in `bash.rs` (the tool refuses and names 86400, and `timeout_after` on a negative, a
+non-finite, zero, an ordinary value and one over the top), one in `read.rs` (a window of more lines
+than there are, and three offsets past the end including 2^32 + 1), one in `provider_runtime.rs`
+(a Bedrock provider built with five unusable timeouts, and one ordinary value kept exactly), and the
+bound added to the parity fixture's list.
+
+Checked: `cargo test --workspace` (1274 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Reproducing them needs a number a person would not type, so they are pinned by tests rather than by
+a command line: `cargo test -p tau-coding --lib -- tools::bash::tests::a_timeout tools::read::tests::a_window`
+is two of the three, and the third is `provider_runtime::tests::a_bedrock_timeout_too_large_for_a_duration_is_the_default_too`
+(`git stash` the change to `provider_runtime.rs` and that one panics). What a user sees instead: a
+`bash` call with `"timeout": 1e300` answers `timeout: must be at most 86400`, and
+`read` of `{"offset": 2, "limit": 18446744073709551615}` reads to the end of the file.
