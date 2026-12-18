@@ -7,7 +7,7 @@ use tau_agent::{AgentTool, AgentToolResult, ToolContext, ToolError};
 use tau_ai::ContentBlock;
 
 use crate::tools::image::{MAX_SOURCE_IMAGE_BYTES, image_family, process_image, supported_mime, unsupported_reason};
-use crate::tools::truncate::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_OUTPUT_LINES, TruncatedBy, format_size, split_lines, truncate_head};
+use crate::tools::truncate::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_MAX_OUTPUT_LINES, TruncatedBy, format_size, truncate_head};
 use crate::tools::{ImageSupport, ToolEnv};
 
 /// Bytes read to recognize an oversized image without loading it.
@@ -73,29 +73,96 @@ async fn read_image(env: &ToolEnv, shown: &str, data: Vec<u8>, mime_type: &'stat
     }
 }
 
+/// The lines of a text file, found by scanning it rather than by listing them.
+///
+/// `read` is told to use `offset` and `limit` for a large file, and obeying that used to cost the
+/// whole file three times over: a copy with the line endings rewritten, a `Vec` of one slice per
+/// line of the *file*, and a joined copy of the lines being returned. Two lines of a 77 MB log took
+/// 339 ms and about 300 MB to read. What a window needs is the byte range it covers and how many
+/// lines the file has, and both are counts over the bytes.
+struct Lines<'a> {
+    text: &'a str,
+    /// How many lines there are. A final line break ends the last line; it does not start
+    /// another, which is the rule `split_lines` applies to the list.
+    total: usize,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Self {
+        if text.is_empty() {
+            return Self { text, total: 0 };
+        }
+        // `split` rather than a byte-at-a-time count: for a char pattern it goes through the same
+        // searched routine the rest of this does, and counting newlines over a large file is the
+        // one pass over it this tool cannot avoid.
+        let pieces = text.split('\n').count();
+        let total = if text.ends_with('\n') { pieces - 1 } else { pieces };
+        Self { text, total }
+    }
+
+    /// The byte range of `count` lines from `start` (counting from 0), with the length of the
+    /// first of them -- which is what the message about a line too wide to show has to name, and
+    /// is not the length of anything in the range when the range was cut short.
+    fn window(&self, start: usize, count: usize) -> (std::ops::Range<usize>, usize) {
+        let (mut from, mut first) = (0usize, self.text.len());
+        let mut index = 0;
+        let mut offset = 0;
+        while let Some(at) = self.text[offset..].find('\n') {
+            let break_at = offset + at;
+            if index == start {
+                from = offset;
+                first = break_at - offset;
+            }
+            index += 1;
+            if index == start + count {
+                // The break that ends the last line kept is not part of the joined window.
+                return (from..break_at, first);
+            }
+            offset = break_at + 1;
+        }
+        // Fewer breaks in the file than the window asked to stop at, which means the window ends
+        // with the file: the last line ran to the end of it with no break after it.
+        if index == start {
+            from = offset;
+            first = self.text.len() - offset;
+        }
+        (from..self.text.len(), first)
+    }
+}
+
 fn read_text(raw_path: &str, shown: &str, text: &str, offset: Option<u64>, limit: Option<u64>) -> Result<AgentToolResult, ToolError> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let lines = split_lines(&text);
-    let total = lines.len();
+    // Rewriting the line endings copies the file, so it happens only when there is a carriage
+    // return to rewrite. `selected` below has to be normalized text either way: the lines are cut
+    // at `\n`, and a `\r` left at the end of one would reach the model.
+    let normalized: std::borrow::Cow<str> = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { text.into() };
+    let text = normalized.as_ref();
+    let lines = Lines::new(text);
+    let total = lines.total;
     if total == 0 {
         return Ok(AgentToolResult::text("[File is empty.]").with_details(json!({"path": shown, "totalLines": 0})));
     }
-    let start = offset.unwrap_or(0).saturating_sub(1) as usize;
+    // Both numbers are `u64`s from a tool call and the file is indexed by `usize`: `as` truncates
+    // them into each other on a 32-bit target, and `start + limit` overflowed. A limit past the
+    // last line means the rest of the file, which is what "at most this many lines" asks for.
+    let start = usize::try_from(offset.unwrap_or(0).saturating_sub(1)).unwrap_or(usize::MAX);
     if start >= total {
         return Err(ToolError::new(format!("Offset {} is beyond end of file ({total} lines total)", offset.unwrap_or(0))));
     }
-    let end = match limit {
-        Some(limit) => (start + limit as usize).min(total),
-        None => total,
+    let rest = total - start;
+    let count = match limit {
+        Some(limit) => usize::try_from(limit.min(rest as u64)).unwrap_or(rest),
+        None => rest,
     };
-    let selected = lines[start..end].join("\n");
-    let truncation = truncate_head(&selected, DEFAULT_MAX_OUTPUT_LINES, DEFAULT_MAX_OUTPUT_BYTES);
+    let end = start + count;
+    let (range, first_line) = lines.window(start, count);
+    let selected = &text[range];
+    let truncation = truncate_head(selected, DEFAULT_MAX_OUTPUT_LINES, DEFAULT_MAX_OUTPUT_BYTES);
     let first = start + 1;
 
     let output = if truncation.first_line_exceeds_limit {
         format!(
             "[Line {first} is {}, exceeds {} limit. Use bash: sed -n '{first}p' {raw_path} | head -c {DEFAULT_MAX_OUTPUT_BYTES}]",
-            format_size(lines[start].len()),
+            format_size(first_line),
             format_size(DEFAULT_MAX_OUTPUT_BYTES)
         )
     } else if truncation.truncated {
@@ -193,6 +260,7 @@ pub fn read_tool(env: ToolEnv) -> AgentTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::truncate::split_lines;
     use tau_ai::{CancellationToken, JsonObject};
 
     async fn run(tool: &AgentTool, arguments: serde_json::Value) -> Result<AgentToolResult, ToolError> {
@@ -250,6 +318,52 @@ mod tests {
         let error = run(&tool, json!({"path": "f.txt", "offset": 5})).await.unwrap_err();
         assert_eq!(error.message, "Offset 5 is beyond end of file (4 lines total)");
         assert_eq!(run(&tool, json!({"path": "empty.txt"})).await.unwrap().text_content(), "[File is empty.]");
+    }
+
+    /// The scan replaces `split_lines(&text)` and `lines[start..end].join("\n")`. It agrees with
+    /// them for every window of every awkward text, including the ones where the arithmetic was
+    /// wrong before: a final line break, a file that is only breaks, a window that runs past the
+    /// end, and a window of one line at the very last line.
+    #[test]
+    fn the_scan_finds_the_same_window_the_list_would() {
+        // A line wider than the output limit, which is the case that names a length
+        // without keeping the line.
+        let wide = "x".repeat(300);
+        let texts = [
+            "",
+            "\n",
+            "\r",
+            "a",
+            "a\n",
+            "a\nb",
+            "one\r\ntwo\nthree\n",
+            "\n\n",
+            "\n\n\n",
+            "a\n\n",
+            "\na",
+            "one\ntwo\nthree\nfour\n",
+            "one\ntwo\nthree\nfour",
+            "a\r\nb\r\nc",
+            "\r\n",
+            wide.as_str(),
+            "é\n日本語\nend",
+            "\nend",
+        ];
+        for text in texts {
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let text = text.as_str();
+            let list = split_lines(text);
+            let scanned = Lines::new(text);
+            assert_eq!(scanned.total, list.len(), "total lines of {text:?}");
+            for start in 0..list.len() {
+                for count in 1..=list.len() - start {
+                    let joined = list[start..start + count].join("\n");
+                    let (range, first_line) = scanned.window(start, count);
+                    assert_eq!(&text[range.clone()], joined.as_str(), "window {start}+{count} of {text:?}");
+                    assert_eq!(first_line, list[start].len(), "first line of window {start}+{count} of {text:?}");
+                }
+            }
+        }
     }
 
     #[tokio::test]

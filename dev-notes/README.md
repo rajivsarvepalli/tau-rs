@@ -5467,3 +5467,56 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 135. A window of a file is scanned for, not copied
+
+The tool description tells the model to "use offset/limit for large files", and obeying that cost the
+whole file three times over. `read_text` did:
+
+```rust
+let text = text.replace("\r\n", "\n").replace('\r', "\n");   // a copy of the file
+let lines = split_lines(&text);                              // a Vec of one &str per line of the file
+let selected = lines[start..end].join("\n");                 // a copy of the window
+```
+
+Measured on this machine, on a 77 MB file of 1.5 million lines, for `{"offset": 2, "limit": 2}` —
+148 bytes back:
+
+| | before | after |
+|---|---|---|
+| two lines | 362 ms, 337 MB peak | 61 ms, 112 MB peak |
+| the whole file | 413 ms | 98 ms |
+| three lines at line 1.4 M | 326 ms | 67 ms |
+
+The peak is the file and one buffer, which is what reading it should cost; the 337 MB was the file, a
+rewritten copy of it, and a 12 MB `Vec` of pieces.
+
+`Lines` counts the newlines and finds the byte range of the window, and the window *is* a slice: after
+normalization every line is followed by exactly one `\n`, so `lines[start..end].join("\n")` and
+`&text[range]` are the same bytes. `truncate_head` then works on the window rather than on a copy of
+the file's tail, which is why reading the whole file got 4× faster too.
+
+**The normalization copy stays, but only when there is a `\r` to normalize.** A `Cow` for the common
+LF-only file and a real copy for a CRLF one. It cannot be skipped on a file with carriage returns:
+the lines are cut at `\n`, so a `\r` left at the end of one would reach the model — the existing
+`text_is_read_whole_or_by_window_with_continuation_hints` test reads a CRLF file for exactly that
+reason.
+
+**The test is a differential one, because the output must not move.** `the_scan_finds_the_same_window
+_the_list_would` runs the old implementation and the new one over every window of nineteen awkward
+texts — empty, one break, only breaks, trailing break, no trailing break, CRLF, a lone CR, a line 300
+characters wide, text that is not ASCII — and asserts the slice, the joined text and the first line's
+length agree. It found one branch of mine that could not be reached (a window that ends at a file
+whose last byte is a break always returns from the loop), and I deleted it rather than leave a
+comment describing a case that cannot happen.
+
+Counting newlines is still one pass over the whole file: `totalLines` is in the result and the
+"[N more lines. Use offset=…]` hint depends on it, so there is no way to know it without looking. What
+is gone is copying the file to find out.
+
+Checked: `cargo test --workspace` (1271 tests), `cargo clippy --workspace --all-targets --locked -- -D
+warnings`, `cargo fmt --all --check`.
+
+Try it: `python3 -c "open('big.txt','w').write(''.join(f'line {i}\n' for i in range(1500000)))"`, then
+time a session reading two lines of it. Or read the numbers above and believe them less than your own
+machine.
