@@ -31,6 +31,20 @@ use crate::thinking::ThinkingLevel;
 /// Longest command line accepted.
 const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
+/// What one read of the client's input produced.
+#[derive(Debug, PartialEq, Eq)]
+enum Received {
+    /// The bytes of a line, without its newline.
+    Text(String),
+    /// More bytes than `MAX_RECORD_BYTES`, which is not a command and is not buffered further.
+    TooLong,
+    /// A line whose bytes are not UTF-8. Kept apart from a line that is text but not JSON, because
+    /// the difference is between "I cannot read what you sent" and "I read it and it is wrong".
+    NotUtf8,
+    /// The input ended.
+    End,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 enum WireBehavior {
     #[serde(rename = "steer")]
@@ -550,12 +564,17 @@ impl Server {
         }
     }
 
+    /// An answer to input that never became a command. There is no id to echo back: the id is
+    /// inside the bytes that could not be read.
+    fn reject(self: &Arc<Self>, message: &str) {
+        self.respond(&Value::Null, "parse", Err(message.to_owned()));
+    }
+
     /// Read one line. Commands run one at a time through `queue`, in the order they arrived;
     /// the few that must be heard while another runs get their own task.
     fn dispatch(self: &Arc<Self>, line: &str, queue: &mpsc::UnboundedSender<Queued>) {
-        if line.len() > MAX_RECORD_BYTES {
-            return self.respond(&Value::Null, "parse", Err("The command is longer than 16 MiB".to_owned()));
-        }
+        // The bound is applied where the bytes arrive, in `read_line`, so a line that reached here
+        // is one that was actually read.
         let value: Value = match serde_json::from_str(line) {
             Ok(Value::Object(object)) => Value::Object(object),
             Ok(_) => return self.respond(&Value::Null, "parse", Err("A command must be a JSON object".to_owned())),
@@ -582,8 +601,53 @@ impl Server {
     }
 }
 
+/// One line of the client's input, read to the bound and no further.
+///
+/// Not `AsyncBufReadExt::lines`, for two reasons. That iterator fails when a line is not UTF-8, and
+/// `serve` passed the failure on, which ended an RPC session that had done nothing wrong: one stray
+/// byte from a client -- a terminal that sent a control character, a script that piped a whole
+/// directory of files at it -- took the run down with it, with no answer written and no session
+/// closed. And `MAX_RECORD_BYTES` was checked *after* the whole line had been buffered, so the
+/// limit on a command was really a limit on how much memory a client could ask Tau to hold. The
+/// bytes are counted as they arrive here, and the rest of an over-long line is read and thrown away
+/// so that the next command is still found.
+async fn read_line(input: &mut (impl AsyncBufRead + Unpin), buffer: &mut Vec<u8>, limit: usize) -> std::io::Result<Received> {
+    buffer.clear();
+    let mut too_long = false;
+    loop {
+        let (finished, consumed) = {
+            let available = input.fill_buf().await?;
+            if available.is_empty() {
+                // The input ended with a line that had no newline. It was sent to be read.
+                if buffer.is_empty() {
+                    return Ok(Received::End);
+                }
+                (true, 0)
+            } else {
+                let newline = available.iter().position(|byte| *byte == b'\n');
+                let text_end = newline.unwrap_or(available.len());
+                let room = limit.saturating_sub(buffer.len());
+                let take = text_end.min(room);
+                buffer.extend_from_slice(&available[..take]);
+                too_long |= take < text_end;
+                (newline.is_some(), text_end + usize::from(newline.is_some()))
+            }
+        };
+        input.consume(consumed);
+        if finished {
+            if too_long {
+                return Ok(Received::TooLong);
+            }
+            return Ok(match String::from_utf8(std::mem::take(buffer)) {
+                Ok(text) => Received::Text(text),
+                Err(_) => Received::NotUtf8,
+            });
+        }
+    }
+}
+
 /// Serve `session` over JSON lines until the input ends.
-pub async fn serve<R, W>(session: CodingSession, input: R, mut output: W) -> std::io::Result<()>
+pub async fn serve<R, W>(session: CodingSession, mut input: R, mut output: W) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -619,11 +683,17 @@ where
         })
     };
 
-    let mut input = input.lines();
-    while let Some(line) = input.next_line().await? {
-        let line = line.trim();
-        if !line.is_empty() {
-            server.dispatch(line, &queue);
+    let mut buffer = Vec::new();
+    loop {
+        match read_line(&mut input, &mut buffer, MAX_RECORD_BYTES).await? {
+            Received::End => break,
+            Received::Text(line) => {
+                if !line.trim().is_empty() {
+                    server.dispatch(&line, &queue);
+                }
+            }
+            Received::TooLong => server.reject("The command is longer than 16 MiB"),
+            Received::NotUtf8 => server.reject("The command is not valid UTF-8"),
         }
     }
     // The client is gone. Finish the commands it sent, then stop the agent, let it settle,
@@ -817,6 +887,63 @@ mod tests {
         let forked = response(&written, 3)["data"]["sessionId"].as_str().unwrap();
         assert_ne!(forked, first);
         assert_eq!(response(&written, 4)["data"]["sessionId"], forked);
+    }
+
+    /// The bytes of the input, read to a bound of one's own.
+    async fn received(bytes: &[&[u8]], limit: usize) -> (Received, Received) {
+        let joined: Vec<u8> = bytes.concat();
+        let mut input = BufReader::new(&joined[..]);
+        let mut buffer = Vec::new();
+        let first = read_line(&mut input, &mut buffer, limit).await.unwrap();
+        let second = read_line(&mut input, &mut buffer, limit).await.unwrap();
+        (first, second)
+    }
+
+    #[tokio::test]
+    async fn the_line_bound_is_applied_while_the_bytes_arrive() {
+        // A line over the bound is refused, and the line after it is still found -- which is what
+        // makes this a bound rather than a refusal to read anything more.
+        assert_eq!(received(&[b"aaaaaaaaaaaaaaaaaaaa\nbbbb\n"], 8).await, (Received::TooLong, Received::Text("bbbb".to_owned())));
+        // The bound counts the bytes of one line, not of the stream.
+        assert_eq!(received(&[b"aaaa\nbbbb\n"], 8).await, (Received::Text("aaaa".to_owned()), Received::Text("bbbb".to_owned())));
+        // Exactly at the bound is not over it.
+        assert_eq!(received(&[b"aaaaaaaa\n"], 8).await, (Received::Text("aaaaaaaa".to_owned()), Received::End));
+        // A last line with no newline after it was still sent to be read.
+        assert_eq!(received(&[b"tail"], 8).await, (Received::Text("tail".to_owned()), Received::End));
+        assert_eq!(received(&[], 8).await, (Received::End, Received::End));
+        // Not UTF-8 is its own answer: the difference between "I cannot read what you sent" and "I
+        // read it and it is not a command" is the difference between a client bug and a typo.
+        assert_eq!(received(&[&[0xff, 0xfe, b'\n'], b"{\"type\":\"get_state\",\"id\":\"x\"}\n"], 128).await.0, Received::NotUtf8);
+    }
+
+    /// One stray byte from a client used to end the session. `AsyncBufReadExt::lines` fails on bytes
+    /// that are not UTF-8, `serve` passed that error on, and everything after the byte -- the
+    /// command that was next, the session's close, its last events -- never happened. The client saw
+    /// a broken pipe, and Tau had stopped listening to a client that had done nothing worse than
+    /// send a byte.
+    #[tokio::test]
+    async fn a_line_that_is_not_utf8_is_answered_and_the_session_carries_on() {
+        let root = tempfile::tempdir().unwrap();
+        let session = session(root.path(), vec![FakeTurn::text("ok")]).await;
+        let (mut client, server_input) = duplex(1 << 16);
+        let (server_output, mut client_output) = duplex(1 << 16);
+        let server = tokio::spawn(serve(session, BufReader::new(server_input), server_output));
+
+        client.write_all(&[0xff, 0xfe, b'\n']).await.unwrap();
+        let asked = json!({"type": "get_session_stats", "id": "after"});
+        client.write_all(format!("{asked}\n").as_bytes()).await.unwrap();
+        drop(client);
+        let mut text = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(30), client_output.read_to_string(&mut text))
+            .await
+            .expect("the server never stopped writing")
+            .unwrap();
+        let written: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let refused: Vec<&Value> = written.iter().filter(|value| value["command"] == "parse" && value["success"] == false).collect();
+        assert_eq!(refused.len(), 1, "the bad bytes were answered, once: {written:?}");
+        assert!(refused[0]["error"].to_string().contains("not valid UTF-8"), "{:?}", refused[0]);
+        assert!(written.iter().any(|value| value["id"] == "after"), "the command after the bad bytes was answered");
+        assert!(server.await.unwrap().is_ok(), "and the session closed rather than failed");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
