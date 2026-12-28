@@ -64,6 +64,14 @@ impl Sandbox {
             .env("TAU_HOME", self.root.path().join("user/.tau"))
             .env("TAU_NO_HANDOVER", "1")
             .env("TAU_FAKE_PROVIDER", &path);
+        // Winsock needs the Windows system directory even for a loopback HTTP client. The
+        // sandbox deliberately clears the rest of the environment so tests stay isolated.
+        #[cfg(windows)]
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         command
     }
 
