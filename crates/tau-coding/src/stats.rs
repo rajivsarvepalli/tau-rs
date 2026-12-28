@@ -38,22 +38,22 @@ impl SessionStats {
     /// touched a cache, so providers without caching do not show a permanent 0%.
     pub fn cache_hit_rate(&self) -> Option<f64> {
         let cached = self.cached_input_tokens > 0 || self.cache_write_tokens > 0;
-        (self.input_tokens > 0 && cached).then(|| self.cached_input_tokens as f64 / self.input_tokens as f64)
+        (self.input_tokens > 0 && cached).then_some(self.cached_input_tokens as f64 / self.input_tokens as f64)
     }
 
     /// The same share for the newest request alone.
     pub fn latest_cache_hit_rate(&self) -> Option<f64> {
         let cached = self.cached_input_tokens > 0 || self.cache_write_tokens > 0;
-        (self.latest_prompt_tokens > 0 && cached).then(|| self.latest_cached_input_tokens as f64 / self.latest_prompt_tokens as f64)
+        (self.latest_prompt_tokens > 0 && cached).then_some(self.latest_cached_input_tokens as f64 / self.latest_prompt_tokens as f64)
     }
 
     /// Output speed over the responses that were timed, weighted by their size.
     pub fn output_tokens_per_second(&self) -> Option<f64> {
-        (self.timed_output_tokens > 0 && self.response_duration_ms > 0).then(|| self.timed_output_tokens as f64 * 1000.0 / self.response_duration_ms as f64)
+        (self.timed_output_tokens > 0 && self.response_duration_ms > 0).then_some(self.timed_output_tokens as f64 * 1000.0 / self.response_duration_ms as f64)
     }
 
     pub fn average_time_to_first_output_ms(&self) -> Option<f64> {
-        (self.timed_first_output_count > 0).then(|| self.time_to_first_output_ms as f64 / self.timed_first_output_count as f64)
+        (self.timed_first_output_count > 0).then_some(self.time_to_first_output_ms as f64 / self.timed_first_output_count as f64)
     }
 }
 
