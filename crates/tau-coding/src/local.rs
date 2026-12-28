@@ -114,6 +114,29 @@ pub enum ModelStatus {
     Unknown,
 }
 
+/// Format a router transfer as a percentage and sizes a person can read.
+/// The server can report done larger than total while a transfer is changing;
+/// never show more than 100 percent.
+pub fn format_transfer([done, total]: [u64; 2]) -> String {
+    let done = done.min(total);
+    if total == 0 {
+        return format!("{} / {}", format_bytes(done), format_bytes(total));
+    }
+    let percent = ((done as u128 * 100) / total as u128) as u64;
+    format!("{percent}% · {} / {}", format_bytes(done), format_bytes(total))
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
 impl ModelStatus {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -270,8 +293,8 @@ impl Snapshot {
         }
         for row in &self.models {
             let _ = write!(text, "\n{}  {}", row.id, row.status.as_str());
-            if let Some([done, total]) = row.transfer {
-                let _ = write!(text, " ({done} / {total} bytes)");
+            if let Some(transfer) = row.transfer {
+                let _ = write!(text, " ({})", format_transfer(transfer));
             }
         }
         text
@@ -361,7 +384,18 @@ impl Mutation {
 /// Discover one server. A failed request never replaces the snapshot.
 pub async fn refresh(paths: &TauPaths, endpoint: Endpoint, signal: &CancellationToken) -> Result<Snapshot, LocalError> {
     let key = endpoint.key(&CredentialStore::new(paths.credentials_file()));
-    router::Server::new(endpoint, key.as_deref())?.snapshot(signal).await?.save(paths, signal).await
+    let server = router::Server::new(endpoint.clone(), key.as_deref())?;
+    let snapshot = server.snapshot(signal).await.map_err(|error| {
+        if signal.is_cancelled() {
+            error
+        } else {
+            LocalError::new(format!(
+                "Could not refresh llama.cpp at {}: {error} Check that llama-server is running, the endpoint is correct, and the API key is valid.",
+                endpoint.root()
+            ))
+        }
+    })?;
+    snapshot.save(paths, signal).await
 }
 
 /// Carry out the exact operation a frontend confirmed, then read the real state once.

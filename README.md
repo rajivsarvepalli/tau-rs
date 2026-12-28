@@ -172,8 +172,8 @@ A provider needs credentials. Any of these works:
   `tau login local --url`. The same table corrects a provider's models, its context window and its
   thinking levels.
 - **Local models.** An independently running llama.cpp server is a provider of its own, and
-  `tau local` asks it what is loaded, searches Hugging Face for GGUF files, and downloads, loads and
-  unloads them ([local models](docs/guides/local-models.md)).
+  `tau local setup` guides the connection, while `tau local` asks it what is loaded, searches Hugging
+  Face for GGUF files, and downloads, loads and unloads them ([local models](docs/guides/local-models.md)).
 - **Choosing what answers.** `-m provider/model` and `/model`; thinking levels from `off` to `max`
   (`-t`, `/thinking`, Shift+Tab); favorite models that Ctrl+P and Alt+P step through (`/favorites`);
   `tau update --models` to refresh the public lists; `tau models --probe` to ask an OpenAI-compatible

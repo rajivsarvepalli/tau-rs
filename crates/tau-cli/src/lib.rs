@@ -18,6 +18,7 @@
 mod args;
 mod harness_command;
 mod install;
+mod local_setup;
 mod login;
 mod output;
 mod print;

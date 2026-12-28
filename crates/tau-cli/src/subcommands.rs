@@ -1074,6 +1074,9 @@ async fn local(paths: &TauPaths, action: Option<String>, target: Vec<String>, ye
         config.offline = Some(true);
     }
     let line = action.into_iter().chain(target).collect::<Vec<_>>().join(" ");
+    if line == "setup" {
+        return crate::local_setup::run(paths, config, yes).await;
+    }
     let command = LocalCommand::parse(&line).map_err(|error| error.to_string())?;
     if command.needs_network() && config.model_discovery_offline() {
         return Err("Local model discovery and management are disabled in offline mode.".to_owned());

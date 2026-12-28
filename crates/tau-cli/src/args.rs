@@ -303,7 +303,7 @@ pub enum Command {
     },
     /// Discover and manage models on an independently run llama.cpp server.
     Local {
-        /// status, refresh, search, load, unload, download, or cancel-download.
+        /// status, refresh, setup, search, load, unload, download, or cancel-download.
         #[arg(value_hint = clap::ValueHint::Other)]
         action: Option<String>,
         /// An exact model ID, Hugging Face repository reference, or search query.

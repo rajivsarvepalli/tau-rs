@@ -5467,3 +5467,24 @@ warnings`, `cargo fmt --all --check`.
 
 Try it: `tau harness validate` on any OpenCode-shaped component tree. Before this it said "no components";
 now it lists eight and tells you that the `.ts` is inert here.
+
+### 128. Local models have an interactive setup path
+
+`tau local setup` is a terminal walkthrough for an independently run llama.cpp server. It asks for
+the endpoint, checks the server properties and model list, explains inference-only versus router
+management, and can offer a confirmed GGUF download. It never installs or starts `llama-server`,
+and it never rewrites the user's `config.toml`; a different endpoint produces a line to add by hand.
+
+Accepted downloads are watched by refreshing status rather than repeating the mutation. Progress is
+shown as a percentage and readable byte counts in setup, cached status, and the terminal picker.
+Refresh failures now name the endpoint and the things to check, while cancellation remains a
+cancellation rather than being mislabeled as a connection problem.
+
+The CLI tests use a local mock server for both an inference-only server and a router download. The
+latter proves that setup prints progress and sends exactly one POST. Offline setup is refused before
+it asks for input.
+
+Checked: `cargo test --workspace`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+`cargo fmt --all --check`.
+
+Try it: start `llama-server` with a model, then run `tau local setup`.

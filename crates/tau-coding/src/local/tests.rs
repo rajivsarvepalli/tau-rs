@@ -107,6 +107,14 @@ fn endpoint_validation_and_key_names_are_bound_to_one_server() {
     assert_eq!(credentials.api_key(&other.credential_name()), None);
 }
 
+#[test]
+fn transfer_progress_is_readable_and_never_exceeds_one_hundred_percent() {
+    assert_eq!(format_transfer([0, 2048]), "0% · 0 B / 2.0 KiB");
+    assert_eq!(format_transfer([1024, 2048]), "50% · 1.0 KiB / 2.0 KiB");
+    assert_eq!(format_transfer([4096, 2048]), "100% · 2.0 KiB / 2.0 KiB");
+    assert_eq!(format_transfer([0, 0]), "0 B / 0 B");
+}
+
 #[tokio::test]
 async fn no_startup_probe_and_only_usable_rows_go_into_the_catalog() {
     let (_root, paths) = scratch();
@@ -193,6 +201,7 @@ async fn redirects_are_not_followed_and_a_failed_list_never_replaces_the_cache()
     let before = std::fs::read(paths.local_models_file()).unwrap();
     let error = refresh(&paths, endpoint, &signal).await.unwrap_err();
     assert!(error.to_string().contains("307"), "{error}");
+    assert!(error.to_string().contains("Check that llama-server is running"), "{error}");
     assert_eq!(requests.await.unwrap().len(), 1);
     assert!(timeout(Duration::from_millis(80), second.accept()).await.is_err());
     assert_eq!(std::fs::read(paths.local_models_file()).unwrap(), before);

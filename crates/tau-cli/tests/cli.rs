@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -64,6 +64,14 @@ impl Sandbox {
             .env("TAU_HOME", self.root.path().join("user/.tau"))
             .env("TAU_NO_HANDOVER", "1")
             .env("TAU_FAKE_PROVIDER", &path);
+        // Winsock needs the Windows system directory even for a loopback HTTP client. The
+        // sandbox deliberately clears the rest of the environment so tests stay isolated.
+        #[cfg(windows)]
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         command
     }
 
@@ -107,6 +115,41 @@ impl Sandbox {
     }
 }
 
+fn mock_local_server(replies: Vec<String>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for body in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header == "\r\n" || header.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut request_body = vec![0; length];
+            reader.read_exact(&mut request_body).unwrap();
+            requests.push(line.trim().to_owned());
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+        requests
+    });
+    (endpoint, server)
+}
+
 #[test]
 fn a_prompt_option_that_names_a_missing_file_says_it_used_the_text() {
     // The option takes text or the path of a file, and reading a file is opportunistic: a typo is
@@ -134,6 +177,57 @@ fn a_prompt_option_that_names_a_missing_file_says_it_used_the_text() {
     let read = sandbox.tau(&["the answer"], &["-p", "--system-prompt", "prompt.md", "/system"], None);
     assert!(read.stderr.is_empty(), "{:?}", read.stderr);
     assert!(read.stdout.contains("always answer in haiku"), "{}", read.stdout);
+}
+
+#[test]
+fn local_setup_checks_an_inference_only_server() {
+    let (endpoint, server) = mock_local_server(vec![r#"{"role":"model"}"#.to_owned(), r#"{"data":[{"id":"fixture.gguf","context_length":16000}]}"#.to_owned()]);
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(sandbox.tau_home().join("config.toml"), format!("llama_base_url = \"{endpoint}\"\n")).unwrap();
+    let run = sandbox.tau(&[], &["local", "setup"], Some("\n"));
+    assert_eq!(run.status, 0, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("fixture.gguf"), "{}", run.stdout);
+    assert!(run.stdout.contains("inference-only"), "{}", run.stdout);
+    assert!(run.stdout.contains("Next steps"), "{}", run.stdout);
+    assert_eq!(server.join().unwrap(), ["GET /props HTTP/1.1", "GET /v1/models HTTP/1.1"]);
+}
+
+#[test]
+fn local_setup_watches_a_confirmed_download_without_repeating_it() {
+    let props = r#"{"role":"router","build_info":"b10000-abc"}"#.to_owned();
+    let empty = r#"{"data":[]}"#.to_owned();
+    let downloading = r#"{"data":[{"id":"owner/model:Q4_K_M","status":{"value":"downloading","progress":{"shard":{"done":1024,"total":2048}}}}]}"#.to_owned();
+    let unloaded = r#"{"data":[{"id":"owner/model:Q4_K_M","status":{"value":"unloaded"}}]}"#.to_owned();
+    let (endpoint, server) = mock_local_server(vec![
+        props.clone(),
+        empty.clone(),
+        props.clone(),
+        empty,
+        r#"{"success":true}"#.to_owned(),
+        props.clone(),
+        downloading,
+        props.clone(),
+        unloaded,
+    ]);
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.tau_home()).unwrap();
+    std::fs::write(sandbox.tau_home().join("config.toml"), format!("llama_base_url = \"{endpoint}\"\n")).unwrap();
+    let run = sandbox.tau(&[], &["local", "setup", "--yes"], Some("\ny\nowner/model:Q4_K_M\n"));
+    assert_eq!(run.status, 0, "stdout: {}\nstderr: {}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("50% · 1.0 KiB / 2.0 KiB"), "{}", run.stdout);
+    assert!(run.stdout.contains("owner/model:Q4_K_M  unloaded"), "{}", run.stdout);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.iter().filter(|line| line.starts_with("POST ")).count(), 1, "{requests:?}");
+}
+
+#[test]
+fn local_setup_refuses_offline_mode_before_asking_for_input() {
+    let sandbox = Sandbox::new();
+    let run = sandbox.tau(&[], &["local", "setup", "--offline"], None);
+    assert_eq!(run.status, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("offline mode"), "{}", run.stderr);
+    assert!(!run.stdout.contains("Server URL"), "an offline setup must not start a prompt: {}", run.stdout);
 }
 
 #[test]

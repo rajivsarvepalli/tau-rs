@@ -36,6 +36,28 @@ contact the server. If a refresh fails, it leaves the last snapshot alone. The r
 still has to accept the next prompt. Offline mode disables discovery and management, but a
 prompt explicitly aimed at a cached model still goes to its server.
 
+## Guided setup
+
+Run `tau local setup` in a terminal for an interactive walkthrough. Tau asks for the server URL
+(defaulting to the configured endpoint), checks the server properties and model list, and explains
+whether the server is inference-only or supports router management. It does not install or start
+`llama-server`, and it does not rewrite `config.toml`.
+
+If you enter a different URL, setup prints the `llama_base_url` line to add to your own
+`config.toml` for future runs. A failed check includes what to verify: the server is running, the
+endpoint is correct, and the API key is valid.
+
+On a compatible router, setup can offer a GGUF download after showing the exact operation for
+confirmation. It then refreshes the server status and prints readable percentage and byte progress
+without repeating the download request. Ctrl+C stops waiting; it does not cancel an operation the
+server has already accepted. `--yes` skips that final confirmation, and `--offline` refuses the
+network flow.
+
+```bash
+tau local setup
+tau local setup --yes
+```
+
 ## Manage a router
 
 Tau enables management only when `/props` identifies a router in the upstream-tested llama.cpp
@@ -63,7 +85,7 @@ read the confirmation (scroll if needed) and press **y**. In a script, `--yes` i
 acknowledged request can still be loading or downloading. When the outcome is unknown,
 refresh status before trying again. Esc in the interface stops waiting; it does not undo a
 request the server has already received. A download can continue on the server. Refresh to
-see the number of bytes it reports or explicitly cancel it.
+see the percentage and readable byte counts it reports, refresh status, or explicitly cancel it.
 
 Only the inventory and observed status are saved in `local-models.json`. Changing the
 configured server does not reuse the last server's list or saved key. For a different local
