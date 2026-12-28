@@ -233,9 +233,10 @@ fixed route settings.
 
 **Models and providers**
 
-- **Additional llama.cpp flow details**: the Python version's interactive endpoint setup,
-  live download progress and inference/tool probes are not repeated here. [Local models](guides/local-models.md)
-  explains the configuration, explicit refresh, model actions, and public GGUF search that work here.
+- **Python-specific llama.cpp flow details**: the Python version's inference/tool probes are not
+  repeated here. Tau's own `tau local setup` provides interactive endpoint setup and readable
+  download progress. [Local models](guides/local-models.md) explains the configuration, explicit
+  refresh, model actions, and public GGUF search that work here.
 - **`tau setup` and `/login custom`**. A provider of your own is a `[[providers]]` table in
   `config.toml`.
 - **Updating the binary**, the check for a newer release, and release notes after an upgrade.

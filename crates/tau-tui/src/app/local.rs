@@ -22,7 +22,7 @@ impl App {
         if let Some(snapshot) = &snapshot {
             items.extend(snapshot.models.iter().enumerate().map(|(index, row)| {
                 let name = row.name.as_deref().filter(|name| *name != row.id).map_or_else(String::new, |name| format!("{name} · "));
-                let transfer = row.transfer.map_or_else(String::new, |[done, total]| format!(" · {done} / {total} bytes"));
+                let transfer = row.transfer.map_or_else(String::new, |transfer| format!(" · {}", local::format_transfer(transfer)));
                 item(&row.id, format!("{name}{}{transfer}", row.status.as_str()), index.to_string())
             }));
         }
