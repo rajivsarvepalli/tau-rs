@@ -114,8 +114,8 @@ harness's own standing files, the project's `AGENTS.md`, the index of skills, th
 working directory. A harness that restates those is charged for them twice.
 
 **`guardrails.md`** is what must happen, or must not, whatever the task says. It is prose, and the
-model can ignore prose. The `hands-off` and `permission-gate` extensions exist because a rule that
-holds is a hook, not a paragraph.
+model can ignore prose. A rule that must hold is a hook, not a paragraph: an extension can enforce
+it with `before_tool_call`.
 
 **`memory.md`** is durable facts about the work: hostnames, conventions, where things live. It is
 paid for on every request, so it holds what applies to every request — which is the opposite of the
@@ -141,9 +141,9 @@ than its answer. Front matter takes `description:`, `tools:` (comma separated) a
 the body is the whole brief the child is given, and it is not in the parent's context.
 
 Nothing in stock Tau delegates. Definitions mount, are listed by `tau harness components`, and
-produce a warning naming the [`subagents` extension](extensions.md), which registers the tool that
-would read them. That warning is the point: a harness whose subagents are unreachable is a harness
-with a hole in it, and the difference is invisible from the prompt.
+produce a warning when no tool in the run can read them. An extension can register a delegation
+tool to make them reachable. That warning is the point: a harness whose subagents are unreachable
+is a harness with a hole in it, and the difference is invisible from the prompt.
 
 ## scripts/
 
@@ -171,8 +171,8 @@ A `.md` file whose front matter names an extension:
 
 ```markdown
 ---
-extension: permission-gate
-description: Ask before writing anything
+extension: keep-secrets
+description: Keep sensitive files out of the conversation
 ---
 ```
 

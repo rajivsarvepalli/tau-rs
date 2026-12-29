@@ -138,13 +138,8 @@ two problems, and the other two could not be shown from its code:
 - **Flags**: `-c` to continue the last session, `--no-session`, `--tools`, `--no-tools`,
   `--no-skills`, `--no-context-files`, `--max-turns`, `--without-extension` and `--only-extension`. `--offline` is new as a flag only: the
   Python version has the switch as the variable `TAU_OFFLINE`, which works here too.
-- **Extensions that guard the machine**: `permission-gate` holds back shell commands that are hard
-  to undo, and `keep-secrets` holds a model's read of `.env`, a private key, or a saved login
-  altogether. Neither is in the Python version, and neither is on by default here.
-
-- **Gates on files, not only on commands**: `hands-off` keeps the agent out of paths the project
-  pins in `.tau/pins` or with `/pin`. The Python version has no equivalent, and it is not on by
-  default here either.
+- **A guard for sensitive files**: `keep-secrets` holds a model's read of `.env`, a private key, or
+  a saved login altogether. It is not in the Python version, and it is not on by default here.
 
 - **Slash commands**: `/fork`, `/label`, `/trust`, `/copy`, `/edit`, `/retry`, `/context`, `/resources`, `/find`, `/later`
   (also `/queue`), `/help` (also `/?`), and `/status` as another name for `/session`.
@@ -207,7 +202,6 @@ two problems, and the other two could not be shown from its code:
 | Without a terminal | Refuses to start unless `-p` or `--mode` is given. | Answers the prompt in print mode. | So that `tau "question" \| less` works as it is written. |
 | Project instructions | `AGENTS.md`. The project starts at the nearest directory with `.git`, `pyproject.toml`, `uv.lock`, `setup.py` or `package.json`. | `AGENTS.md`, or `CLAUDE.md` where there is none. The project starts at the top of the Git repository; outside one, at the nearest directory with a project file. | A repository's instructions hold for all of it, also below a package inside it, and a project that has a `CLAUDE.md` works as it is. |
 | The trust question | Opens on "Trust this folder". Esc leaves Tau. | Opens on "Not now", takes no key until the keyboard has been still for a moment, and typing does not filter it. Esc is "Not now": Tau starts without the project's instructions. | An Enter that was on its way to the prompt must not trust a folder. The question is asked inside the interface, where closing it is not leaving. |
-| The example gate | `permission-gate` matches six patterns against the whole command line. | It cuts the line into commands the way a shell does and looks at what each one runs. Text in quotes is read as a command line too, except where it is given to a program that only prints or searches it (`echo`, `grep`, a commit message). | A guarded word that nothing runs holds no command back (`git commit -m 'no more rm -rf'`), and more ways of writing a guarded command are caught. |
 | Commands inside the session | Return a result with some thirty optional fields. | Return one of three things: text, an action for the frontend, or "not a command". | A frontend handles three cases instead of guessing which fields are set. |
 
 ### Hugging Face routing
@@ -254,13 +248,10 @@ fixed route settings.
 **Extensions**
 
 - Loading the Python version's extensions. An extension has to be written again in Rust;
-  [the guide](guides/extensions.md) shows how. The Python version's own six examples are all here, in
-  four crates: three of them were single-shape demos and are now one file,
-  [`extensions/examples/shapes`](guides/extensions.md), and the other three are `ask-user-question`,
-  `structured-output` and `permission-gate`. The remaining sixteen of the twenty examples are things this
-  version's examples do that it has no equivalent for: `search`, `checkpoints`, `background`,
-  `plan-mode`, `tasks`, `budget`, `changes`, `git-context`, `seen-before-write`, `keep-secrets`,
-  `format-on-write`, `hands-off`, `handoff`, `memory`, `subagents` and `browser`.
+  [the guide](guides/extensions.md) shows how. Of the ten examples in this tree, nine are
+  installable extensions and one is the `shapes` demo, which combines the three small demos:
+  `ask-user-question`, `browser`, `budget`, `changes`, `checkpoints`, `git-context`, `keep-secrets`,
+  `memory`, and `tasks`.
 
 
 - Replacing the main view. An extension can draw one line above the input (`register_widget`),

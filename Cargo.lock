@@ -2406,18 +2406,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tau-ext-background"
-version = "0.5.0"
-dependencies = [
- "serde",
- "serde_json",
- "tau-ai",
- "tau-coding",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "tau-ext-browser"
 version = "0.5.0"
 dependencies = [
@@ -2465,43 +2453,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "tau-ext-format-on-write"
-version = "0.5.0"
-dependencies = [
- "serde_json",
- "tau-ai",
- "tau-coding",
- "tempfile",
- "tokio",
- "toml",
-]
-
-[[package]]
 name = "tau-ext-git-context"
 version = "0.5.0"
 dependencies = [
  "serde_json",
- "tau-coding",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-handoff"
-version = "0.5.0"
-dependencies = [
- "serde_json",
- "tau-coding",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-hands-off"
-version = "0.5.0"
-dependencies = [
- "serde_json",
- "tau-agent",
  "tau-coding",
  "tempfile",
  "tokio",
@@ -2527,77 +2482,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "tau-ext-permission-gate"
-version = "0.5.0"
-dependencies = [
- "tau-coding",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-plan-mode"
-version = "0.5.0"
-dependencies = [
- "serde_json",
- "tau-coding",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-search"
-version = "0.5.0"
-dependencies = [
- "globset",
- "ignore",
- "regex",
- "serde",
- "serde_json",
- "tau-ai",
- "tau-coding",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-seen-before-write"
-version = "0.5.0"
-dependencies = [
- "serde_json",
- "tau-agent",
- "tau-ai",
- "tau-coding",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "tau-ext-shapes"
 version = "0.5.0"
 dependencies = [
  "tau-coding",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-structured-output"
-version = "0.5.0"
-dependencies = [
- "serde",
- "tau-coding",
- "tokio",
-]
-
-[[package]]
-name = "tau-ext-subagent"
-version = "0.5.0"
-dependencies = [
- "serde",
- "serde_json",
- "tau-agent",
- "tau-ai",
- "tau-coding",
- "tempfile",
  "tokio",
 ]
 

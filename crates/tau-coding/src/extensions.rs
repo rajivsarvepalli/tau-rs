@@ -160,9 +160,9 @@ pub struct ToolResultView<'a> {
     pub name: &'a str,
     /// The text of the result, which is what the model was given.
     pub text: &'a str,
-    /// The structured payload the tool attached, or `Value::Null`. This is what a tool like
-    /// `structured_output` carries its answer in: `text` is the rendering for the model, `details` is
-    /// the data for the person reading a terminal that can draw shapes.
+    /// The structured payload the tool attached, or `Value::Null`. A tool that submits a structured
+    /// answer carries it here: `text` is the rendering for the model, `details` is the data for the
+    /// person reading a terminal that can draw shapes.
     pub details: &'a Value,
     /// True when the tool ended the run with this result — it *is* the answer rather than a step
     /// towards it. A renderer can give that line the weight of an answer instead of a log entry.
@@ -497,8 +497,8 @@ impl<'a> ExtensionApi<'a> {
     ///
     /// The name is the tool's, as the model calls it: `bash`, `read`, or the name an extension
     /// registered its own tool under. Any tool can be drawn, including a built-in one and one
-    /// this extension did not provide — which is the point: the extension that adds a search
-    /// tool is the one that knows what a good line for its result looks like.
+    /// this extension did not provide — which is the point: the extension that adds a tool is the
+    /// one that knows what a good line for its result looks like.
     /// Draw one line of your own in the strip above the input. Order is registration order.
     pub fn register_widget(&mut self, widget: impl Widget + 'static) {
         self.registrations.widgets.push(Arc::new(widget));

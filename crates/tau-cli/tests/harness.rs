@@ -205,11 +205,11 @@ fn complete_harness(scratch: &Scratch) {
     scratch.write("harness/system-prompt.md", "You are an agent working in this directory.\n");
     scratch.write("harness/guardrails.md", "# Guardrails\n\nNo force pushes.\n");
     scratch.write("harness/memory.md", "# Memory\n\nThe deploy script is `scripts/deploy.sh`.\n");
-    scratch.write("harness/tool-guidance.md", "# Tool guidance\n\nPrefer `search` over `bash grep`.\n");
+    scratch.write("harness/tool-guidance.md", "# Tool guidance\n\nPrefer `read` over `bash cat`.\n");
     scratch.write("harness/skills/release-notes/SKILL.md", "---\ndescription: Write release notes\n---\n\nFill in template.md.\n");
     scratch.write("harness/subagents/reviewer/AGENT.md", "---\ndescription: Review a diff\n---\n\nRead the diff, name the risks.\n");
     scratch.write("harness/scripts/deploy.sh", "#!/bin/sh\n# Deploy to staging.\necho deploying\n");
-    scratch.write("harness/plugin/permission-gate.md", "---\nextension: permission-gate\ndescription: Ask before writing\n---\n");
+    scratch.write("harness/plugin/keep-secrets.md", "---\nextension: keep-secrets\ndescription: Keep sensitive files out of the conversation\n---\n");
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn components_names_every_component_and_what_it_costs() {
         "skill          release-notes",
         "subagent       reviewer",
         "script         deploy.sh",
-        "plugin         permission-gate",
+        "plugin         keep-secrets",
     ] {
         assert!(listed.stdout.contains(line), "{line} is missing from:\n{}", listed.stdout);
     }
@@ -374,7 +374,7 @@ fn a_harness_that_asks_for_an_extension_this_build_lacks_says_so() {
     // the claim to hold is that the declaration is read and named at all.
     let listed = scratch.json(&["harness", "components"]);
     let plugin = listed["components"].as_array().unwrap().iter().find(|component| component["kind"] == "plugin").unwrap();
-    assert_eq!(plugin["name"], "permission-gate");
+    assert_eq!(plugin["name"], "keep-secrets");
     assert_eq!(plugin["activation"], "in the loop");
 }
 

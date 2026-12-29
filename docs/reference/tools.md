@@ -110,20 +110,8 @@ registering a tool with its name — [tasks](../../extensions/tasks/src/lib.rs),
 adds `tasks`, the list of steps being kept for the job. `tau --tools read,bash` limits a run to the tools named,
 and `tau --no-tools` gives the model none.
 
-The [search](../../extensions/search/src/lib.rs) example adds two tools of its own, `search`
-and `find_files`: a regular expression over the text of the project, and the same walk by file
-name. Both skip what the project's own ignore rules skip, and stop at a bound rather than fill
-the context. It is the usual shape of a tool that is worth having and not worth putting in the
-core.
-
 An extension can also take one of these four away: a `before_tool_call` gate that blocks a tool
 names what it holds back and why, and the model reads the reason as the result of its call.
-[plan-mode](../../extensions/plan-mode/src/lib.rs) is that gate -- `/plan` holds `write` and
-`edit` back while the model works out what it would do, and announces a command asked of `bash`
-before it runs.
-
-The [background](../../extensions/background/src/lib.rs) example answers the other limit of
-`bash`: it waits. `bg_start` begins a command that keeps running and answers with an id at once;
-`bg_output`, `bg_wait`, `bg_stop` and `bg_list` read it, wait for it, stop it and name what is
-going. Commands are started by the same code as `bash` starts them, so they get the same
-environment and the same process group.
+[budget](../../extensions/budget/src/lib.rs) is that gate: once the session reaches its limit it
+holds `write`, `edit` and `bash` back, while `read` and other read-only tools remain available so
+the model can explain what it has done.
