@@ -85,7 +85,7 @@ fn a_harness_that_carries_nothing_mounts_as_nothing() {
 fn what_a_run_cannot_mount_is_said_rather_than_left_out() {
     let root = tempfile::tempdir().unwrap();
     full(root.path());
-    let names = ["keep-secrets".to_owned(), "subagents".to_owned()];
+    let names = ["keep-secrets".to_owned()];
     let spelt: Vec<&str> = names.iter().map(String::as_str).collect();
 
     // Nothing in the run answers to `keep-secrets`, and nothing can delegate to the auditor.
@@ -95,7 +95,7 @@ fn what_a_run_cannot_mount_is_said_rather_than_left_out() {
     assert!(messages.iter().any(|message| message.contains("`keep-secrets`") && message.contains("not in this build")), "{messages:?}");
     assert!(messages.iter().any(|message| message.contains("subagent definition") && message.contains("nothing in this run can delegate")), "{messages:?}");
 
-    // With the extension that delegates, and the extension the plugin names, both are silent.
+    // With the plugin's extension and a tool that can delegate, both are silent.
     let mut mounted = Mount::load(root.path()).unwrap();
     mounted.check(Availability { tools: &[tool("read"), tool("subagent")], extensions: &spelt });
     assert!(mounted.diagnostics.is_empty(), "{:?}", mounted.diagnostics);

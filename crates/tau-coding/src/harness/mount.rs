@@ -107,14 +107,14 @@ impl Mount {
             return;
         }
         // A definition is only reachable through something that can delegate. Tau's own tools do
-        // not; the `subagents` example extension does, and registers the tool that would read them.
+        // not; an extension can register a delegation tool and read them.
         let delegated = available.tools.iter().any(|tool| DELEGATING_TOOLS.contains(&tool.name.as_str()));
         if !delegated {
             self.diagnostics.push(ResourceDiagnostic::new(
                 "harness",
                 Severity::Warning,
                 format!(
-                    "{} subagent definition(s) are mounted and nothing in this run can delegate to them: the `subagents` extension registers the tool that reads them",
+                    "{} subagent definition(s) are mounted and nothing in this run can delegate to them: an extension must register a delegation tool to read them",
                     self.subagents.len()
                 ),
             )

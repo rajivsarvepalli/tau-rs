@@ -489,7 +489,7 @@ fn usage(paths: &TauPaths, all: bool, archived: bool, days: Option<i64>, by: Usa
     }
     if report.recorded_responses > 0 {
         notes.push(format!(
-            "{} of these answers were paid for in a session that was never saved — a subagent's run, asked by one that was. They are counted here because the session that asked for them kept the figures, and nowhere else keeps them.",
+            "{} of these answers were paid for in a session that was never saved — a child run recorded by an extension. They are counted here because the session that asked for them kept the figures, and nowhere else keeps them.",
             report.recorded_responses
         ));
     }

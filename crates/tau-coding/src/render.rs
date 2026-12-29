@@ -286,7 +286,7 @@ mod tests {
         // nothing to print. Silence with exit 0 is the worst shape this could take.
         let submitted = SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
             tool_call_id: "1".into(),
-            tool_name: "structured_output".into(),
+            tool_name: "submit".into(),
             result: AgentToolResult::text("Headline here\n\nThe summary.\n- one\n- two")
                 .with_details(serde_json::json!({"headline": "Headline here"}))
                 .terminating(),
@@ -300,7 +300,7 @@ mod tests {
         // it is the only place it appears, since nothing streamed to stdout to close with.
         let (out, err, _) = run(OutputMode::Transcript, std::slice::from_ref(&submitted));
         assert_eq!(out, "", "transcript streams assistant text, and there was none: {out:?}");
-        assert!(err.starts_with("✓ structured_output\n  Headline here"), "the answer is shown under the call: {err:?}");
+        assert!(err.starts_with("✓ submit\n  Headline here"), "the answer is shown under the call: {err:?}");
         // JSON mode is unchanged: the event is the payload, verbatim.
         let (out, _, _) = run(OutputMode::Json, &[submitted]);
         assert!(out.contains("\"type\":\"tool_execution_end\"") && out.contains("Headline here"), "{out}");
@@ -308,7 +308,7 @@ mod tests {
         // print, and prints nothing, rather than handing back the error text as the submission.
         let failed = SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
             tool_call_id: "2".into(),
-            tool_name: "structured_output".into(),
+            tool_name: "submit".into(),
             result: AgentToolResult::text("could not finish").terminating(),
             is_error: true,
         });

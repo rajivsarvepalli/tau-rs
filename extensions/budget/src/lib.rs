@@ -17,9 +17,9 @@
 //! - it is said in the conversation, where the model reads it on its next request: finish by
 //!   describing what is done and what is left. A limit that only blocks leaves the model
 //!   wondering why its tools stopped working, and a wondering model tries again.
-//! - the tools that *do* something are held back — `write`, `edit`, `bash`, and a background
-//!   command from the background extension. `read` and searching keep working, because a wrap-up
-//!   often has to look something up in order to describe it.
+//! - the tools that *do* something are held back — `write`, `edit` and `bash`. `read` and other
+//!   read-only tools keep working, because a wrap-up often has to look something up in order to
+//!   describe it.
 //!
 //! What it is not: a kill switch, or a bill. The answer in progress finishes; **Esc** stops it now.
 //! The estimate is the same estimate `/session` shows — priced from the model catalogue, or from
@@ -32,10 +32,10 @@ use std::sync::{Arc, Mutex};
 use tau_coding::extensions::prelude::*;
 use tau_coding::stats::SessionStats;
 
-/// The tools whose job is to change something outside the conversation, or to start something
-/// running. `read` and the search tools are deliberately absent: reading is how a model finds out
-/// what it has done well enough to say so.
-const DOING: [&str; 4] = ["write", "edit", "bash", "bg_start"];
+/// The built-in tools whose job is to change something outside the conversation.
+/// Read-only tools are deliberately absent: reading is how a model finds out what it has done
+/// well enough to say so.
+const DOING: [&str; 3] = ["write", "edit", "bash"];
 
 /// What a session is being limited by.
 #[derive(Debug, Clone, Copy, PartialEq)]

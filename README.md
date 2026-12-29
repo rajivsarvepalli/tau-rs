@@ -221,14 +221,13 @@ A provider needs credentials. Any of these works:
 - `tau install` builds a `tau` with an extension in it and `tau uninstall` takes it out again;
   `tau extensions` says which are in the binary; `--without-extension`, `[extensions] off` in your own
   settings and the same table in a trusted project's `.tau/config.toml` say which are out of a run.
-- Twenty worked examples are in [extensions](extensions), from a two-minute tool to a headless
-  browser. Among them: `search` and `find_files` over the project, `checkpoints` with `/undo`,
-  `background` for commands that keep running, `plan-mode`, `budget`, `subagents`, `tasks`, `changes`,
-  `git-context` and `memory` across sessions, `handoff`, and the guards — `permission-gate`,
-  `keep-secrets`, `hands-off` with `/pin`, `seen-before-write`, `format-on-write`. None of them is on
-  by default, and they are written to be read as much as installed: [which ones to
-  install](docs/guides/extensions.md#which-ones-to-install) names four worth having first, and
-  `tau extensions` says what each one costs the model on every request.
+- Ten worked examples are in [extensions](extensions), from a two-minute tool to a headless
+  browser: nine installable extensions and the [`shapes`](extensions/examples/shapes) demo. They
+  include `checkpoints` with `/undo`, `budget`, `tasks`, `changes`, `git-context`, `keep-secrets`,
+  `memory`, `browser`, and `ask-user-question`. None of them is on by default, and they are written
+  to be read as much as installed: [which ones to install](docs/guides/extensions.md#which-ones-to-install)
+  names four worth having first, and `tau extensions` says what each one costs the model on every
+  request.
 
 ### When something goes wrong
 

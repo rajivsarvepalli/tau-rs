@@ -407,8 +407,8 @@ mod tests {
         assert_eq!(report.total.responses, 1);
     }
 
-    /// What the session that asked keeps about a run that has no file of its own: the shape the
-    /// subagents extension writes, which is the convention `recorded_spend` reads.
+    /// What the session that asked keeps about a run that has no file of its own: the shape an
+    /// extension writes for a child run, which is the convention `recorded_spend` reads.
     fn recorded(model: &str, at: i64, responses: u64, input: u64, output: u64, cost: Option<f64>) -> SessionEntry {
         let data = serde_json::json!({
             "task": "how does the retry loop actually work",

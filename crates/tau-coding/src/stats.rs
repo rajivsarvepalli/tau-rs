@@ -225,7 +225,7 @@ const SPEND_MODEL: &str = "model";
 
 /// The work another session did, as recorded by the entries that speak for it.
 ///
-/// A subagent answering one question in a context of its own is never saved: its own session file
+/// A child run answering one question in a context of its own is never saved: its own session file
 /// does not exist, and the figures live in the parent's file as a custom entry. So a total that
 /// reads the files on disk and looks only at messages is missing whatever the children spent — a
 /// cost the person paid with no record anywhere. This is the reading that closes that hole.

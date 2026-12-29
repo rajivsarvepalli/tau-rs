@@ -14,7 +14,7 @@ tau install path/to/extension           # a directory with an extension crate
 tau install https://example.com/some/extension.git
 tau install git:github.com/someone/extension@v1.2   # short form, pinned to a tag
 tau extensions                          # what is installed, and what this tau has
-tau uninstall tau-ext-hello-tool        # by package name, as `tau extensions` shows it
+tau uninstall tau-ext-shapes            # by package name, as `tau extensions` shows it
 tau install                             # rebuild, for example after updating Tau
 ```
 
@@ -34,53 +34,25 @@ A source pinned with `@` has a clone of its own. Installing it again follows a b
 where the repository has it now; a tag or a commit stays where it was, also when the
 repository has moved the tag since.
 
-Nineteen extensions are in [`extensions/`](../../extensions), and three more — the demos — live one level
-down in [`extensions/examples/`](../../extensions/examples), because they are there to be read rather
-than installed. Six show one shape each:
-`hello-tool` (now in [`shapes`](../../extensions/examples/shapes/src/lib.rs)) is a tool,
-`prompt-section` (now in [`shapes`](../../extensions/examples/shapes/src/lib.rs)) prompt text,
-`sidebar-status` (now in [`shapes`](../../extensions/examples/shapes/src/lib.rs)) a status line,
-[ask-user-question](../../extensions/ask-user-question/src/lib.rs) a tool that asks the person a
-question, [structured-output](../../extensions/structured-output/src/lib.rs) a run that ends with a
-structured answer, and [permission-gate](../../extensions/permission-gate/src/lib.rs) a gate that
-holds back shell commands that are hard to undo. The rest are named for what they are for:
+Nine extensions are in [`extensions/`](../../extensions), and one more — the
+[`shapes`](../../extensions/examples/shapes/src/lib.rs) demo — lives one level down in
+[`extensions/examples/`](../../extensions/examples), because it is there to be read rather than
+installed. The examples show the API's shapes: `shapes` combines a tool, prompt text and a status
+line; [ask-user-question](../../extensions/ask-user-question/src/lib.rs) asks the person a question;
+[budget](../../extensions/budget/src/lib.rs) limits what a session may spend; and
+[checkpoints](../../extensions/checkpoints/src/lib.rs) puts a file back with `/undo`.
 
-- [search](../../extensions/search/src/lib.rs) finds text and file names across the project by its
-  own ignore rules, and adds a `/search` command with them.
-- [checkpoints](../../extensions/checkpoints/src/lib.rs) copies a file aside before `write` or `edit`
-  changes it, and gives you `/undo`. `/checkpoints prune` clears the folders of sessions that are
-  gone, and only those.
-- [background](../../extensions/background/src/lib.rs) starts a command that keeps running — a dev
-  server, a watch-mode test run — and lets the model read it, wait for it, and stop it by its id.
-- [plan-mode](../../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit`
-  are held back and a command is announced before it runs.
-- [subagents](../../extensions/subagents/src/lib.rs) asks one question of a *second* session with a
-  context of its own, and hands back only what it concluded: the forty files it read on the way never
-  enter yours. The child is a clean room — not saved, no project instructions, skills, memory or
-  other extensions, no tools beyond the four built into Tau, and no children of its own — with a turn
-  limit and a time limit that are reported when hit rather than hidden. Each run is written into the
-  session that asked for it — the question, the outcome, the tokens and the cost — because the child
-  is not saved anywhere and Tau's own totals read the files on disk; `/subagents` reads those records
-  back and adds them up, saying plainly that `/session` does not include them and `tau usage` does.
+The other examples are named for what they are for:
+
 - [tasks](../../extensions/tasks/src/lib.rs) keeps the steps of a job as a checklist the person
   can see, and reads it back from the conversation so a resume does not lose it.
 - [changes](../../extensions/changes/src/lib.rs) answers "which files did we touch" from the
   conversation itself, so it follows the branch you are on.
-- [budget](../../extensions/budget/src/lib.rs) holds the doing tools back once a session has spent
-  what you said it may.
 - [git-context](../../extensions/git-context/src/lib.rs) tells the model which repository it is
   in, and only what can be known about it.
-- [seen-before-write](../../extensions/seen-before-write/src/lib.rs) will not let a `write` cover
-  a file nobody has been shown.
 - [keep-secrets](../../extensions/keep-secrets/src/lib.rs) keeps the contents of files whose
   names, or the directories they live in, say what they hold — `.env`, `~/.ssh/id_ed25519`,
   `~/.config/gh/hosts.yml`, `~/.kube/config`, `*.tfstate` — out of the conversation.
-- [format-on-write](../../extensions/format-on-write/src/lib.rs) formats what the agent writes
-  and tells it when the file moved.
-- [hands-off](../../extensions/hands-off/src/lib.rs) keeps the agent out of the paths a project
-  pins in `.tau/pins` or with `/pin`.
-- [handoff](../../extensions/handoff/src/lib.rs) writes the session out as a digest a person can
-  hand to someone else, made from the record rather than from a summary.
 - [browser](../../extensions/browser/src/lib.rs) reads a live web page through a real headless Chrome.
   It starts the Chrome or Chromium it can find, or the one `TAU_BROWSER_EXECUTABLE` names, which is how
   a machine whose browser sits under another name gets it to work; when neither starts, the tool says
@@ -88,8 +60,8 @@ holds back shell commands that are hard to undo. The rest are named for what the
 - [memory](../../extensions/memory/src/lib.rs) keeps notes the agent carries between sessions —
   one fact is one note, whatever spelling of it arrives second.
 
-Most are one short file with their tests. Browser, memory, search, checkpoints and background
-are larger and bring in a crate of their own.
+Most are one short file with their tests. Browser, memory and checkpoints are larger and bring in a
+crate of their own.
 
 ## Leaving one out
 
@@ -101,7 +73,7 @@ out; none can add one:
 # ~/.tau/config.toml            every project
 [extensions]
 off = ["browser"]           # leave these out
-only = ["memory", "search"] # …or keep these and leave out the rest
+only = ["memory", "tasks"]  # …or keep these and leave out the rest
 ```
 
 ```toml
@@ -112,7 +84,7 @@ off = ["browser"]
 
 ```text
 tau --without-extension browser "..."      this run only
-tau --only-extension memory --only-extension search "..."
+tau --only-extension memory --only-extension tasks "..."
 ```
 
 `only` is not an `on` list, and there is no such thing. `tau install` decided what exists by choosing
@@ -137,40 +109,35 @@ does not uninstall it; it is still in the binary and still in the file.
 
 ## Which ones to install
 
-The twenty-two are written to be **read**. Each is a small, complete answer to one design question,
-and together they are the extension API's documentation — which is why three of them are toys. So start
-from what you want back, install one at a time, and read `tau extensions` afterwards to see what it
-added to every request.
+The ten are written to be **read**. Each is a small, complete answer to one design question,
+and together they are the extension API's documentation. So start from what you want back, install
+one at a time, and read `tau extensions` afterwards to see what it added to every request.
 
 | Want | Install | What it costs |
 |---|---|---|
-| The project searched properly, by text and by name | `search` | two tools and one command, and the built-in tools answer neither question |
-| Work that outlives one answer: a dev server, a watch run | `background` | five tools (`bg_start`, `bg_output`, `bg_wait`, `bg_stop`, `bg_list`), and `bash` cannot do any of it because `bash` waits |
-| A question answered in a context that is not yours | `subagents` | one tool, and the only way to spend tokens without spending your context |
 | Notes that survive the session | `memory` | three tools, plus a block of remembered notes in the prompt of every session |
+| A checklist the person can see | `tasks` | one tool and one command, with the list stored in the session |
+| A bad edit that can be put back | `checkpoints` | snapshots before `write` and `edit`, plus `/undo` |
+| A live page rather than raw HTML | `browser` | three browser tools and a local Chrome or Chromium process |
 
-Then, when the work asks for it: `checkpoints` for `/undo`, `plan-mode` for sessions that read before
-they write, `permission-gate`, `keep-secrets`, `hands-off` and `seen-before-write` as guards. None of
+Then, when the work asks for it: `keep-secrets` for a guard on sensitive files, `git-context` and
+`changes` for orientation, and `budget` and `ask-user-question` for their one shape each. None of
 them is on unless you install it, and a guard you did not install costs nothing until the moment you
-wish it had been: weigh them by what you cannot afford to have happen, not by their token cost. `git-context` and `changes` for orientation, and `tasks`, `budget`, `handoff`,
-`format-on-write`, `structured-output` and `ask-user-question` for their one shape each.
+wish it had been: weigh it by what you cannot afford to have happen, not by its token cost.
 
-And leave the three under `extensions/examples/` alone: `hello-tool`, `prompt-section` and
-`sidebar-status`. They show the shape of a tool, of prompt text and of a widget in the fewest possible
-lines, and that is their entire job, which is why they live one directory down rather than among the
-extensions you might install. Installing `hello-tool` buys a `hello` function that the model is charged
-for on every turn of every session and never calls. If you are here to learn the API they are the three
-to open; if you are here to fill an install list they are not on the list.
+The `shapes` example under `extensions/examples/` combines a tool, prompt text and a status line in
+the fewest possible lines. It is the place to start if you are here to learn the API; if you are here
+to fill an install list, it is not on the list.
 
 Nothing is enforced, because the right set is the work's. Four tools is a good default for coding; a
-browser session wants `browser`, and a project that must not touch `main` wants `hands-off` and
-`permission-gate` whatever they cost.
+browser session wants `browser`, and a project that must keep secrets out of the conversation wants
+`keep-secrets`.
 
 ## What one costs
 
 A tool is not free to add. Its name, its description and its argument schema go to the model on every
 request of every session that has the extension, whether or not the model ever calls it — a
-description written at length is a tax paid on every turn. Twenty small tools can weigh more than the
+description written at length is a tax paid on every turn. Many small tools can weigh more than the
 conversation you are having, and on a local model with an 8k window that is room taken from the work.
 
 `tau extensions` says what the extensions in the binary cost, tool by tool, and `/tools` says it for
@@ -179,7 +146,7 @@ use the same estimate `/session` uses for the rest of the context, so the figure
 already shown there. The prompt text extensions add — guidelines and sections — has a total of its
 own, because it is charged the same way and is easy to forget.
 
-Read those numbers before installing another, and before deciding that all twenty-two belong in one
+Read those numbers before installing another, and before deciding that all ten belong in one
 project. Nothing here is enforced, because the right set depends on the work: a `browser` that is used
 every session earns its tokens, and a demo tool left in by habit does not.
 
@@ -405,43 +372,17 @@ fn before_tool_call<'a>(&'a self, call: &'a ToolCall, _context: &'a ExtensionCon
 }
 ```
 
-A gate can read the conversation as well as the call. The
-[seen-before-write](../../extensions/seen-before-write/src/lib.rs) example holds back a `write`
-whose file has not been shown, and answers that by walking `context.session.messages()` for the
-readings of that file, newest first, and comparing the moment of the newest one with the moment the
-file was last written. It keeps nothing of its own, which is what makes a resumed session know what
-it was shown before it was saved, and what makes a reading on a branch nobody is on stop counting:
-the question is asked of the conversation each time, so the conversation is the only thing that has
-to be right.
+A gate can read the conversation as well as the call when an earlier message is part of the decision.
+Keep any state it needs in the session record, rather than only in a private field, so a resumed
+session makes the same decision.
 
-A gate can hold a *place* as well as a command.
-[hands-off](../../extensions/hands-off/src/lib.rs) refuses `write` and `edit` on paths listed in
-`.tau/pins` or given to `/pin`, and the refusal says which of the two set it, because "who said no" is
-the first thing a person asks and the first thing a model needs in order to route the question. Three
-rules in it are worth copying in any gate that works on paths:
+A gate can hold a *place* as well as a command. Resolve paths against the project before comparing
+them, and do not let a guard that stops `read` hide the reason a write was refused. A shell can write
+anything, so a path gate is a speed bump against an honest mistake, not a sandbox.
 
-- The path a call names and the path a pin holds are both resolved against the project and folded, so
-  `db/x.sql`, `./db/x.sql` and `db/../db/x.sql` are one file. A gate that compared strings would hold
-  back writes it had every reason to allow, which is the failure that makes a guard get uninstalled.
-- A file that does not exist yet is still pinned. Much of the point is a file that must never be
-  created, and a check that starts by asking the file system has already answered the wrong question.
-- Reading is never held back, and the reason is in the header rather than implied: looking is not what
-  a pin is for, and a guard that stopped `read` would leave the model unable to find out why its own
-  change was refused.
-
-What it does not claim is the useful part of the documentation. A shell can write anything, so `bash`
-is not covered; a pin is a speed bump against an honest mistake, and the sentence in the refusal that
-says *do not make a copy under another name* is there because the failure mode of a refused write is a
-cleverer refused write, which no gate can see coming.
-
-A command that writes something about the session should write what the *record* says.
-[handoff](../../extensions/handoff/src/lib.rs) produces a Markdown digest of the session — the first
-prompt, the files a tool reported changing and in what order, the last thing the model said — from the
-conversation itself, with nothing generated. That is what makes it safe to act on: a summary a model
-wrote can leave out the one constraint that matters and nobody can tell, and a hand-off that leaves it
-out is worse than no hand-off. Two details carry the rest of the design: it recognises its own marker
-line and will not overwrite a `HANDOFF.md` it did not write, and a section with nothing in it says so
-in words rather than being dropped, because a blank reads as "nothing changed".
+A command that writes something about the session should write what the *record* says, not what a
+model remembers. A digest generated from the conversation can be checked against the session file; a
+summary generated by the model cannot.
 
 Ordinary hooks are called in the order the extensions were installed. If one panics, Tau reports
 it, and what the hook was handling does not pass, because a hook that can change something
@@ -456,25 +397,23 @@ may be there to hold it back:
 | `transform_context` | The request is not sent. The agent's turn ends with an error, and so does a summary. If only the naming request fails and the run succeeds, Tau uses the first words of your prompt. |
 
 Only the first three failures of an extension are shown; one that fails on every event would
-otherwise bury the conversation. [permission-gate](../../extensions/permission-gate/src/lib.rs)
-is a whole extension built on `before_tool_call`.
+otherwise bury the conversation. A gate built on `before_tool_call` can hold back shell commands that
+are hard to undo.
 
 `before_tool_call` and `after_tool_call` both get the arguments the tool runs with: checked
 against the tool's schema, with the small repairs that check makes (a number where a string
 was asked for). The `bash` tool runs your [`shell_command_prefix`](../reference/configuration.md)
 before the command; a gate sees the command, not the prefix, which is your own setting.
 
-A gate holds tools back by name and argument. So a tool of yours that runs a command is a tool a
-`bash` gate will not see: [permission-gate](../../extensions/permission-gate/src/lib.rs) guards
-the tool named `bash`, and [background](../../extensions/background/src/lib.rs) starts commands
-under `bg_start`. Guard both names, or do not guard commands.
+A gate holds tools back by name and argument. A tool of yours that runs a command is a tool a
+`bash` gate will not see, so guard every tool that can start one.
 
 A gate can act on a number as well as on a pattern: [budget](../../extensions/budget/src/lib.rs)
-holds `write`, `edit`, `bash` and `bg_start` back once the session's own estimate has passed the
-limit you set, and says so in the conversation so the model finishes instead of trying the next
-tool. Reading is never held back, because a wrap-up often has to look something up to describe it.
-A tool gate that blocks without an alternative gets the same call again, from a different tool if
-nothing else comes to mind.
+holds `write`, `edit` and `bash` back once the session's own estimate has passed the limit you set,
+and says so in the conversation so the model finishes instead of trying the next tool. Reading is
+never held back, because a wrap-up often has to look something up to describe it. A tool gate that
+blocks without an alternative gets the same call again, from a different tool if nothing else comes
+to mind.
 
 A gate can also stand between the model and a file on the machine.
 [keep-secrets](../../extensions/keep-secrets/src/lib.rs) holds back any tool call that names a
@@ -491,14 +430,10 @@ file reaching the model by another route. Two decisions in it are worth copying:
 It is a speed bump, not a sandbox, and the documentation of it says so: a shell line cannot be
 proved to do nothing with a file, so the gate reads the plain cases and not the clever ones.
 
-A hook that comes *after* a tool can add to what the model is told, and
-[format-on-write](../../extensions/format-on-write/src/lib.rs) is that extension: it runs the
-project's formatter over a file `write` or `edit` has just put down, compares the bytes, and adds one
-line to the result when they differ — *the file on disk is not byte-for-byte what you wrote; read it
-before an edit that depends on exact text*. The note is the feature. Formatting a file and saying
-nothing would leave the model holding a picture of a file that no longer exists, which is exactly the
-state `edit` is careful about everywhere else. When the formatter changes nothing, nothing is said: a
-note that fires every write is a note the model learns to ignore.
+A hook that comes *after* a tool can add to what the model is told when the tool changed something
+outside its result. Include that change in the result: otherwise the model edits from a picture of the
+file that no longer exists, which is exactly the state `edit` is careful about everywhere else. When
+nothing changed, nothing needs to be said.
 
 Tau reads extension names once when the session opens. Of two with the same name, only
 the first is used. An extension whose name panics is skipped. `/resources` reports both problems.
@@ -670,7 +605,7 @@ result. It is keyed by the tool's name, so an extension can draw its own tool, a
 `read`, `bash`, or a tool another extension added.
 
 ```rust
-impl ToolRenderer for SearchRenderer {
+impl ToolRenderer for ExampleRenderer {
     fn render_call(&self, call: &ToolCallView) -> Option<String> {
         let pattern = call.arguments.get("pattern")?.as_str()?;
         Some(format!("{} \"{pattern}\"", call.name))
@@ -698,9 +633,8 @@ Four things about the contract:
   the result *is* the answer rather than a step towards it. Tau already stops folding it; a renderer that
   wants to weigh it differently — a headline in bold, say — can branch on it.
 - The **model is shown the real arguments and the real result.** This draws the transcript, not the
-  conversation. [search](../../extensions/search/src/lib.rs) uses it for exactly that: a search
-  that returns two hundred lines is two hundred lines for the model and one line for the person
-  until they ask.
+  conversation. A tool that returns two hundred lines is two hundred lines for the model and one
+  line for the person until they ask.
 
 A renderer that panics is caught, its answer dropped, and the tool is drawn the plain way. The
 guard is in one place (`DrawOpinions`), so every front end behaves the same about it.
@@ -713,14 +647,14 @@ typing:
 ```rust
 use tau_coding::extensions::prelude::*;
 
-struct PlanWidget {
-    on: Arc<AtomicBool>,
+struct StatusWidget {
+    enabled: Arc<AtomicBool>,
 }
 
-impl Widget for PlanWidget {
+impl Widget for StatusWidget {
     fn render(&self, view: &WidgetView) -> Option<String> {
         // `None` means no row at all, which is what an idle state should return.
-        self.on.load(Ordering::SeqCst).then(|| format!("plan mode on -- {}", if view.running { "writing the plan" } else { "read-only" }))
+        self.enabled.load(Ordering::SeqCst).then(|| format!("status on -- {}", if view.running { "working" } else { "idle" }))
     }
 }
 ```
@@ -756,7 +690,7 @@ Three limits are the design, not the fine print:
 
 A widget that panics draws nothing, like a renderer, and the rest of the strip still draws.
 
-[`plan-mode`](../../extensions/plan-mode/src/lib.rs) uses one to show the mode without being asked.
+[tasks](../../extensions/tasks/src/lib.rs) uses a status line to show its checklist.
 
 ### Taking a key
 
@@ -808,7 +742,7 @@ binding.
 
 `on_key` returns before anything is awaited, so it can only do what is finished by the time it
 returns. That rules out more than it first looks like. A key that turns a mode on and off *for the
-model* — the way `plan-mode`'s `/plan` does — is not one of them: the command tells the conversation
+model* — for example through a slash command — is not one of them: the command tells the conversation
 the rules changed, and a hook that cannot `await` cannot send that message. What you would get is an
 extension that flips its own flag and leaves the model working under the old rules, which is worse
 than no key at all: the person believes something happened that the model never heard about.
@@ -859,7 +793,7 @@ build Tau your own way:
 ```rust
 fn main() -> std::process::ExitCode {
     let mut extensions = tau_cli::builtin_extensions();
-    extensions.push(tau_ext_hello_tool::extension());
+    extensions.push(tau_ext_shapes::extension());
     tau_cli::main_with(extensions)
 }
 ```

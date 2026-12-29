@@ -1638,7 +1638,7 @@ async fn the_edit_command_composes_a_template_that_does_not_ask_for_it() {
     assert!(sent.iter().any(|prompt| prompt.contains("Review src/parser.rs for correctness")), "{sent:?}");
 }
 
-/// An extension with one widget, so the strip can be tested without dragging `plan-mode` in.
+/// An extension with one widget, so the strip can be tested with a small local fixture.
 struct WidgetExtension {
     lines: Vec<&'static str>,
 }

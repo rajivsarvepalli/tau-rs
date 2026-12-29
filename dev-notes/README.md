@@ -4,6 +4,9 @@ How the rewrite was built, phase by phase: what was added, why, how it maps to t
 version, and how to try it. These notes are for people who work on Tau. The documentation
 for people who use it is in [docs](../docs/quickstart.md).
 
+These sections are a build journal. Where an older phase names an extension that is no longer in
+the tree, the passage is historical context rather than a current installation instruction.
+
 The reference was the Python version at release 0.4.12 (commit `775ed05`), with its open
 issues and pull requests read beforehand. The differences that came out of it are listed in
 [How this differs from the Python version](../docs/upstream.md).
@@ -429,7 +432,7 @@ answer "where is this name?", which is the first thing one wants in a codebase o
 seen. `bash` with `grep` was the only way, and it depends on what the machine happens to have:
 this repository's own machine has no `rg` installed.
 
-[extensions/search](../extensions/search/src/lib.rs) is the answer, and it stays an extension:
+`extensions/search` is the answer, and it stays an extension:
 the four tools are what this version shares with the Python one, and a fifth would be a change
 to what the model is told about every project. Two tools and a command:
 
@@ -482,7 +485,7 @@ that, and it is in the guide's table of what an extension can reach.
 
 `bash` waits. That is right for a build and wrong for a dev server: the command does not finish,
 so the tool call does not, so the run sits there until the model interrupts it -- which kills the
-server it wanted to keep. [extensions/background](../extensions/background/src/lib.rs) adds
+server it wanted to keep. `extensions/background` adds
 `bg_start`, `bg_output`, `bg_wait`, `bg_stop` and `bg_list`: a command that outlives the question,
 read by line number, stopped by id.
 
@@ -510,7 +513,7 @@ model draws a different conclusion from each.
 
 ### 15. Plan mode
 
-The agent's first answer to an unfamiliar problem is sometimes an edit. [extensions/plan-mode](../extensions/plan-mode/src/lib.rs) is `/plan`: while it is on, `write` and `edit` are held back by
+The agent's first answer to an unfamiliar problem is sometimes an edit. `extensions/plan-mode` is `/plan`: while it is on, `write` and `edit` are held back by
 `before_tool_call`, and the block reason tells the model what to do instead -- name the file, the
 place, and the text, and let the person decide. A refusal without an alternative gets the same call
 again.
@@ -5488,3 +5491,19 @@ Checked: `cargo test --workspace`, `cargo clippy --workspace --all-targets --loc
 `cargo fmt --all --check`.
 
 Try it: start `llama-server` with a model, then run `tau local setup`.
+
+### 129. Ten extensions removed
+
+The requested cleanup removes `format-on-write`, `hands-off`, `handoff`, `permission-gate`,
+`plan-mode`, `search`, `seen-before-write`, `structured-output`, `subagents` and `background` from
+the workspace and the current guides. Nine installable extensions remain, plus the `shapes` example;
+`tasks` stays. The `budget` extension now gates only `write`, `edit` and `bash`, rather than naming
+the removed background tool.
+
+The harness's `subagents/` file components are unchanged: they are harness data, not the removed
+extension. Current extension counts and links were updated, and older journal passages are marked as
+historical rather than current installation instructions.
+
+Checked: `cargo fmt --all --check`, `cargo test --workspace --locked`, `cargo test --workspace
+--locked --all-targets`, `cargo test --workspace --locked --doc`, and `cargo clippy --workspace
+--all-targets --locked -- -D warnings`.

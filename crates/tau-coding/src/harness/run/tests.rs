@@ -280,7 +280,7 @@ async fn the_extensions_in_the_build_are_part_of_the_conditions() {
     let project = tempfile::tempdir().unwrap();
     let workspace = Workspace::create(&task, &root.path().join("runs"), "base").unwrap();
     let mut options = base(project.path(), &provider);
-    options.extensions = vec![Arc::new(Named("keep-secrets")), Arc::new(Named("subagents"))];
+    options.extensions = vec![Arc::new(Named("keep-secrets")), Arc::new(Named("tasks"))];
     let record = execute(&task, &harness, &workspace, &options, &RunConfig::default()).await.unwrap();
-    assert_eq!(record.conditions.extensions, ["keep-secrets", "subagents"]);
+    assert_eq!(record.conditions.extensions, ["keep-secrets", "tasks"]);
 }

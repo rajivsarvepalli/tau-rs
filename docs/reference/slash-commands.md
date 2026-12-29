@@ -89,15 +89,13 @@ Not slash commands, but typed in the same place:
 
 Extensions can add commands. `/help` lists them under "From extensions", and they complete
 like the built-in ones. A command of an extension cannot take the name of a built-in command.
-The [search](../guides/extensions.md) example, once installed, adds `/search <pattern> [path]`,
-which looks for plain text in the project and answers without a request to the model. The
+The [tasks](../guides/extensions.md) example adds `/tasks`, which shows the checklist the model
+is keeping for this session. The
 [checkpoints](../guides/extensions.md) example adds `/undo [--force] [count]` and
 `/checkpoints [prune]`, which put back what `write` and `edit` changed and clear the copies
 of sessions that no longer exist. Both name the word they could not read and do nothing instead of
 guessing at it — a grace period misread as a different number is a prune that deletes the wrong
 files. The
-[plan-mode](../guides/extensions.md) example adds `/plan [on|off]`, which holds `write` and `edit`
-back while the model works out what it would do. The
 [budget](../guides/extensions.md) example adds `/budget [$2.50 | 2m | off]`, which limits what a
 session may spend and holds the doing tools back when it is spent. The
 [changes](../guides/extensions.md) example adds `/changes [text]`: the files this session wrote or

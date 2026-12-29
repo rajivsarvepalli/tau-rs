@@ -958,13 +958,13 @@ mod tests {
         let mut transcript = Transcript::new(Path::new("/work"));
         transcript.apply(&end(AgentMessage::user("summarise this")), &Renderers::default());
         transcript.apply(
-            &SessionEvent::Agent(AgentEvent::ToolExecutionStart { tool_call_id: "s1".into(), tool_name: "structured_output".into(), args: Default::default() }),
+            &SessionEvent::Agent(AgentEvent::ToolExecutionStart { tool_call_id: "s1".into(), tool_name: "submit".into(), args: Default::default() }),
             &Renderers::default(),
         );
         transcript.apply(
             &SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
                 tool_call_id: "s1".into(),
-                tool_name: "structured_output".into(),
+                tool_name: "submit".into(),
                 result: AgentToolResult::text(answer.clone()).with_details(serde_json::json!({"headline": "Answer"})).terminating(),
                 is_error: false,
             }),
@@ -1008,7 +1008,7 @@ mod tests {
         transcript.apply(
             &SessionEvent::Agent(AgentEvent::ToolExecutionEnd {
                 tool_call_id: "s1".into(),
-                tool_name: "structured_output".into(),
+                tool_name: "submit".into(),
                 result: AgentToolResult::text("Headline here\n\nThe summary.")
                     .with_details(serde_json::json!({"headline": "Headline here", "actionItems": ["a", "b"]}))
                     .terminating(),
@@ -1019,7 +1019,7 @@ mod tests {
         // A hand-built context uses the no-op renderers, so this one asks the real ones.
         let view = RenderContext { width: 60, theme: &theme, show_thinking: false, expanded: false, renderers: &renderers };
         let shown = transcript.text(&view);
-        assert_eq!(*seen.lock().unwrap(), ["structured_output/true/2"], "the renderer was told what this result is");
+        assert_eq!(*seen.lock().unwrap(), ["submit/true/2"], "the renderer was told what this result is");
         assert!(shown.iter().any(|line| line.contains("Headline here ▸ 2 next steps")), "the renderer's own shape was not drawn: {shown:?}");
         assert!(!shown.iter().any(|line| line.contains("The summary.")), "and it replaced the flattened text: {shown:?}");
     }

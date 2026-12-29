@@ -15,7 +15,7 @@ Tau also runs in print mode whenever its input or output is not a terminal, so
 
 | Mode | Standard output | Standard error |
 |---|---|---|
-| `text` (default) | The final answer, once the run is over — including an answer a tool *submitted* (`structured_output`), which ends the run without a closing message of its own. | Warnings and errors. |
+| `text` (default) | The final answer, once the run is over — including an answer a tool *submitted*, which ends the run without a closing message of its own. | Warnings and errors. |
 | `transcript` | The answer as it streams. | Tool calls, their output, retries, compaction. |
 | `json` | Every [event](../reference/events.md) as one JSON line. The first is `session_start`, with the session's id. | Warnings before the run. |
 | `rpc` | See [RPC](../reference/rpc.md). | |
